@@ -5,12 +5,8 @@ package integration
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
-	"sort"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,16 +45,20 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 		return nil, fmt.Errorf("postgres dsn: %w", err)
 	}
 
+	migDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("open migration connection: %w", err)
+	}
+	if err := ApplyMigrations(migDB, "postgres", MigrationsDir()); err != nil {
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("apply migrations: %w", err)
+	}
+
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		_ = container.Terminate(ctx)
 		return nil, fmt.Errorf("postgres pool: %w", err)
-	}
-
-	if err := ApplyMigrations(ctx, pool); err != nil {
-		pool.Close()
-		_ = container.Terminate(ctx)
-		return nil, fmt.Errorf("apply migrations: %w", err)
 	}
 
 	return &Postgres{DSN: dsn, Pool: pool, container: container}, nil
@@ -138,41 +138,4 @@ func (r *Redis) Close(ctx context.Context) {
 		return
 	}
 	_ = r.container.Terminate(ctx)
-}
-
-// ApplyMigrations 按文件名顺序执行 backend/migrations 下所有 *.up.sql。
-func ApplyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-	dir := MigrationsDir()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Strings(files)
-
-	for _, name := range files {
-		sqlBytes, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return err
-		}
-		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-	}
-	return nil
-}
-
-// MigrationsDir 返回 backend/migrations 绝对路径。
-func MigrationsDir() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return "migrations"
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", "migrations"))
 }

@@ -12,16 +12,16 @@ package pg
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"backend/internal/repo"
+	"backend/internal/testutil/integration"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -55,16 +55,20 @@ func TestMain(m *testing.M) {
 		log.Fatalf("connection string: %v", err)
 	}
 
+	migDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		log.Fatalf("open migration connection: %v", err)
+	}
+	if err := integration.ApplyMigrations(migDB, "postgres", integration.MigrationsDir()); err != nil {
+		_ = container.Terminate(ctx)
+		log.Fatalf("apply migrations: %v", err)
+	}
+
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		_ = container.Terminate(ctx)
 		log.Fatalf("connect pool: %v", err)
-	}
-
-	if err := applyMigrations(ctx, pool); err != nil {
-		pool.Close()
-		_ = container.Terminate(ctx)
-		log.Fatalf("apply migrations: %v", err)
 	}
 
 	testStore = NewStore(pool)
@@ -74,34 +78,6 @@ func TestMain(m *testing.M) {
 	pool.Close()
 	_ = container.Terminate(ctx)
 	os.Exit(code)
-}
-
-// applyMigrations 按文件名顺序执行 migrations 目录下所有 *.up.sql。
-func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-	dir := filepath.Join("..", "..", "..", "migrations")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Strings(files)
-
-	for _, name := range files {
-		sqlBytes, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return err
-		}
-		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // strPtr 返回字符串指针，方便构造可空字段。

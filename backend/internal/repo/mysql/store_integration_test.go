@@ -18,49 +18,49 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"backend/internal/config"
 	"backend/internal/repo"
 	"backend/internal/store"
+	"backend/internal/testutil/integration"
 
+	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/testcontainers/testcontainers-go"
 	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
-
-// migrationsFile 相对本包目录（backend/internal/repo/mysql）向上三层。
-// 注意不是 ../../ —— 那会指到并不存在的 backend/internal/migrations。
-const migrationsFile = "../../../migrations/mysql/000001_init_schema.up.sql"
 
 var testStorage repo.Storage
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 
-	// 先自检脚本路径：路径写错时 testcontainers 只会抛一个含糊的 copy 错误，
-	// 这里提前给出可直接定位的信息（CI annotation 里只显示输出尾部）。
+	// 先自检迁移目录：路径写错时要给出可直接定位的信息（CI annotation 只显示输出尾部），
+	// 而不是等容器起来后由 migrate 报一个含糊的加载错误。
 	abs, err := os.Getwd()
 	if err != nil {
 		log.Fatalf("getwd: %v", err)
 	}
-	if _, err := os.Stat(migrationsFile); err != nil {
-		log.Fatalf("migration script %s unavailable from %s: %v", migrationsFile, abs, err)
+	migrationsDir := filepath.Join(integration.MigrationsDir(), "mysql")
+	if _, err := os.Stat(migrationsDir); err != nil {
+		log.Fatalf("mysql migrations dir %s unavailable from %s: %v", migrationsDir, abs, err)
 	}
 
 	container, err := tcmysql.Run(ctx, "mysql:8.4",
 		tcmysql.WithDatabase("app_test"),
 		tcmysql.WithUsername("test"),
 		tcmysql.WithPassword("test"),
-		tcmysql.WithScripts(migrationsFile),
 		// 模块默认策略就是 wait.ForLog("port: 3306  MySQL Community Server")，
-		// 这里沿用同一标记但把启动窗口放宽到 3 分钟：mysql:8.4 首次 initdb
-		// 再执行 initdb.d 里的迁移，在 CI runner 上可能超过默认 60s。
+		// 这里沿用同一标记但把启动窗口放宽到 3 分钟：mysql:8.4 首次初始化
+		// 在 CI runner 上可能超过默认 60s。
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("port: 3306  MySQL Community Server").
 				WithStartupTimeout(3*time.Minute),
@@ -81,6 +81,22 @@ func TestMain(m *testing.M) {
 		_ = container.Terminate(ctx)
 		log.Fatalf("normalize dsn: %v", err)
 	}
+
+	migrationDSN, err := mysqlMigrationDSN(dsn)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		log.Fatalf("build migration dsn: %v", err)
+	}
+	migDB, err := sql.Open("mysql", migrationDSN)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		log.Fatalf("open migration connection: %v", err)
+	}
+	if err := integration.ApplyMigrations(migDB, "mysql", migrationsDir); err != nil {
+		_ = container.Terminate(ctx)
+		log.Fatalf("apply migrations: %v", err)
+	}
+
 	db, err := store.NewMySQL(ctx, dsn, store.MySQLOptions{MaxOpenConns: 4}, nil)
 	if err != nil {
 		_ = container.Terminate(ctx)
@@ -96,6 +112,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "terminate mysql: %v\n", err)
 	}
 	os.Exit(code)
+}
+
+// mysqlMigrationDSN 为迁移连接打开 multiStatements：生产 migrate 容器通过 URL 形式
+// 自动设置该选项，而 WithInstance 不会，而 000001 是单文件多语句。
+func mysqlMigrationDSN(normalized string) (string, error) {
+	cfg, err := drivermysql.ParseDSN(normalized)
+	if err != nil {
+		return "", err
+	}
+	cfg.MultiStatements = true
+	return cfg.FormatDSN(), nil
 }
 
 func createTestUser(t *testing.T, phone string) *repo.User {
