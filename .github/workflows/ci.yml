@@ -129,6 +129,12 @@ jobs:
         # 与 PG 侧同源的关键行为：OAuth JOIN、UTC 时间戳、CHECK 约束
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mysql-integration go test -tags=integration -count=1 ./internal/repo/mysql/...
 
+      - name: Integration tests (schema parity PG vs MySQL)
+        # 两侧迁移终态的结构对齐：表/列/语义类型/可空性/主键/索引列序/FK 动作。
+        # 类型等价对（UUID↔CHAR(36)、TIMESTAMPTZ↔DATETIME(6)、BOOLEAN↔TINYINT(1)、
+        # JSONB↔JSON）见 internal/schemaparity/parity.go；PG 独有索引（表达式/部分）白名单见集成测试文件头。
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" schema-parity go test -tags=integration -count=1 ./internal/schemaparity/...
+
       - name: Integration tests (app startup/health/shutdown)
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" app-integration go test -tags=integration -count=1 ./internal/app/...
 
