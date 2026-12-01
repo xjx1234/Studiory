@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"backend/internal/auth"
 	"backend/internal/oauth"
@@ -31,8 +32,59 @@ func (s *AuthServiceImpl) Login(ctx context.Context, req *auth.LoginRequest) (*a
 	}
 }
 
+// LoginFailureFloor 是密码登录失败响应的目标总耗时（固定填充，不含随机抖动）。
+//
+// 为什么需要：dummy hash 与真实 hash 都是 cost 12 时，三条失败分支的计算量已经一致；
+// 但存量用户的 hash 可能还是 cost 10（升级发生在成功登录时），「存量账号 + 密码错」
+// 会比「账号不存在」少约 3/4 次 bcrypt，耗时差 150–300ms，足以单次请求判断账号是否存在。
+// 因此把三条失败分支都补齐到同一个固定预算。
+//
+// 取值推导：生产最慢机型（2 vCPU 共享型）上 cost 12 一次比较的上界约 600–800ms，
+// 加上一次用户查询、两次 Redis 往返（约 50ms）与调度抖动，再留约 50% 余量，取 1200ms。
+//
+// 不变量：T 必须大于「最慢生产机型上目标 cost 的一次 bcrypt + DB/Redis + 调度抖动」。
+// 换机型、调高 auth.PasswordHashCost、或更换哈希算法都必须重新校准 T，
+// 否则填充会被真实计算“穿透”，时序差异重新暴露（只在日志里可见，见 padLoginFailure）。
+const LoginFailureFloor = 1200 * time.Millisecond
+
+// loginFailureFloorDefault 是 New 的默认填充预算。
+// 测试在 TestMain 里置零，避免每个失败用例真实等待；验证填充的用例显式注入。
+var loginFailureFloorDefault = LoginFailureFloor
+
+// sleepCtx 睡眠 d，但允许请求 ctx 提前结束：客户端断开后不必再陪睡。
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// padLoginFailure 把一次密码登录失败的总耗时补齐到 loginFailureFloor。
+// 成功路径不填充：响应码与内容已经能区分成功/失败，填充只会无谓增加延迟。
+func (s *AuthServiceImpl) padLoginFailure(ctx context.Context, start time.Time) {
+	if s.loginFailureFloor <= 0 {
+		return
+	}
+	elapsed := s.loginNow().Sub(start)
+	remaining := s.loginFailureFloor - elapsed
+	if remaining <= 0 {
+		// 预算已被真实计算穿透：说明 T 对当前机型/配置不再保守，需要重新校准。
+		if s.Logger != nil {
+			s.Logger.Warn("login failure latency exceeded floor",
+				zap.Duration("floor", s.loginFailureFloor),
+				zap.Duration("elapsed", elapsed),
+			)
+		}
+		return
+	}
+	s.loginSleep(ctx, remaining)
+}
+
 func (s *AuthServiceImpl) loginWithPassword(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
 	account := loginAccountID(req.Phone, req.Email, req.Account)
+	start := s.loginNow()
 
 	// 检查账号是否处于锁定状态
 	if s.isLoginLocked(ctx, account) {
@@ -45,8 +97,9 @@ func (s *AuthServiceImpl) loginWithPassword(ctx context.Context, req *auth.Login
 	}
 
 	// 账号不存在时也完整跑一次 bcrypt（dummy hash）：否则「查不到」比「密码错」少一次
-	// cost 10 的比较（约 45–100ms），单次请求就能用来枚举账号。
+	// cost 12 的比较（约 200–400ms），单次请求就能用来枚举账号。
 	// 用户存在但没有密码（纯 OAuth 账号）同样走 dummy，三种失败分支计算量一致。
+	// 存量低 cost hash 更快的情况由 padLoginFailure 统一补齐到固定预算。
 	var hash string
 	if user != nil && user.PasswordHash != nil {
 		hash = *user.PasswordHash
@@ -54,6 +107,7 @@ func (s *AuthServiceImpl) loginWithPassword(ctx context.Context, req *auth.Login
 	if !verifyPassword(hash, req.Password) {
 		// 查不到账号同样记失败：不存在的账号也会触发锁定，429 因此不泄露存在性。
 		s.recordLoginFail(ctx, account)
+		s.padLoginFailure(ctx, start)
 		if svcErr != nil {
 			return nil, svcErr
 		}

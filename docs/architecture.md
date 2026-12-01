@@ -154,6 +154,29 @@ cd backend && sqlc generate
 | 多设备（`multi_device_enabled=true`，默认） | 新建 session，各设备互不影响 |
 | 单设备（`false`） | 新登录前 `RevokeAll` 踢掉旧会话 |
 
+#### 密码登录失败的等时处理（时序侧信道）
+
+密码登录有三条失败分支：账号不存在、账号存在但无密码（纯 OAuth 账号）、密码错误。实现上分两层把它们拉平：
+
+1. **计算量对齐**：前两条分支对 `dummyPasswordHash` 跑一次 bcrypt，cost 与线上 hash 相同（当前 12），因此「有没有账号」不再决定是否付费。
+2. **固定预算填充**：`dummy` 已是 12，但存量用户的 hash 可能仍是旧的 cost 10（升级发生在下一次成功登录时）。这段混合成本期里，真实账号的密码比较比 dummy 快 3/4，足以按耗时区分账号是否存在。因此三条失败分支在返回前统一补齐到 `authservice.LoginFailureFloor`（`1200ms`），**用 sleep 补齐、不加随机抖动**；成功路径不填充（响应码已能区分成败）。
+
+**不变量**：`T = LoginFailureFloor` 必须大于「最慢生产机型上目标 cost 的一次 bcrypt + 一次用户查询 + 两次 Redis 往返 + 调度抖动」。
+
+- 换机型（更慢的 CPU/更小的配额）、调高 `auth.PasswordHashCost`、或更换哈希算法，都必须重新校准 `T`；`TestLoginFailureFloorIsConservative` 会在 cost 被调高而 `T` 未跟进时失败。
+- 校准方式：在生产最慢机型上对 cost 12 的 hash 做一次 `bcrypt.CompareHashAndPassword` 并叠加 DB/Redis 观测耗时，取该值的 1.5–2 倍作为 `T`。
+
+**残余限制**：
+
+- 填充的安全性完全依赖 `T` 的保守性。若某台机器慢到单次真实比较超过 `T`，填充会被「穿透」，差异重新暴露——此时 `padLoginFailure` 会打一条 `login failure latency exceeded floor` 的 warn（带 `floor`/`elapsed`），应据此上调 `T`。
+- `T` 是常量而非配置项，避免部署时被误调到不安全的值；调整需改代码并走评审。
+- 只覆盖密码登录。验证码登录与 OAuth 登录没有 bcrypt 成本差异，不需要填充；但它们的失败响应同样保持同码同文案。
+
+**已知代价（有意的取舍，不是实现缺陷）**：
+
+- **真实用户的失败体验变慢**：输错密码的响应从 60–400ms（取决于机型与 hash 的 cost）变成约 1.2s。这是把「失败路径耗时不可区分」放在「单次失败的手感」之上的结果；一起成功登录不受影响。若某个部署更看重失败响应速度，只能通过降低 `T` 来换，代价是时序侧信道重新变窄而不是消失——需要显式评审。
+- **失败请求会多占资源**：每个失败请求在补齐期间要占用一条连接、一个 goroutine 和一个 timer 约 1.2 秒。分布式攻击下这会被放大（N 个并发失败请求 ≈ N 个 goroutine·1.2s）。当前的缓冲是更严的登录/注册专用限流（`rate_limit.auth_per_minute`，默认 20/min/IP，见「配置」与 N-9）：限流先于填充生效，超限请求直接 429，不会进入等待。这也意味着**不要**为了「省资源」把限流额度调回公共桶的量级——两者是一组配套的控制。
+
 ### 刷新
 
 `POST /api/v1/auth/refresh` 轮换 refresh token 时**保持同一 `sid`**，不新建 session。旧 refresh token 写入黑名单。

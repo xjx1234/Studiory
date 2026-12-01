@@ -11,6 +11,7 @@ package authservice
 import (
 	"context"
 	"strings"
+	"time"
 
 	"backend/internal/auth"
 	"backend/internal/oauth"
@@ -70,6 +71,14 @@ type AuthServiceImpl struct {
 	// requireCodeForPasswordRegister 密码注册是否必须带一次性验证码（证明手机号/邮箱归属）。
 	// 默认 true；关闭只适合无公网注册入口的开发/内网部署，production 由配置校验强制为 true。
 	requireCodeForPasswordRegister bool
+
+	// loginFailureFloor 是密码登录失败响应的目标总耗时，<=0 表示关闭填充（测试用）。
+	// 见 LoginFailureFloor 的推导与不变量。
+	loginFailureFloor time.Duration
+	// loginNow / loginSleep 是时间接缝：测试注入可控时钟与记录型 sleeper，
+	// 生产用 time.Now / sleepCtx。这样「等时填充」的断言不依赖真实时间。
+	loginNow   func() time.Time
+	loginSleep func(context.Context, time.Duration)
 }
 
 type Option func(*AuthServiceImpl)
@@ -86,6 +95,10 @@ func New(users repo.UserRepo, cache CacheStore, opts ...Option) Service {
 		failOpen:              true, // 默认 fail-open（可用性优先）
 
 		requireCodeForPasswordRegister: true, // 默认要求验证码，安全优先
+
+		loginFailureFloor: loginFailureFloorDefault,
+		loginNow:          time.Now,
+		loginSleep:        sleepCtx,
 	}
 	for _, opt := range opts {
 		opt(s)
