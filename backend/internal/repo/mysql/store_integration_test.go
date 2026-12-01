@@ -18,24 +18,15 @@ package mysql
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"testing"
 	"time"
 
-	"backend/internal/config"
 	"backend/internal/repo"
 	"backend/internal/store"
 	"backend/internal/testutil/integration"
-	"backend/migrations"
-
-	drivermysql "github.com/go-sql-driver/mysql"
-	"github.com/testcontainers/testcontainers-go"
-	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 var (
@@ -47,53 +38,15 @@ var (
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 
-	container, err := tcmysql.Run(ctx, "mysql:8.4",
-		tcmysql.WithDatabase("app_test"),
-		tcmysql.WithUsername("test"),
-		tcmysql.WithPassword("test"),
-		// 模块默认策略就是 wait.ForLog("port: 3306  MySQL Community Server")，
-		// 这里沿用同一标记但把启动窗口放宽到 3 分钟：mysql:8.4 首次初始化
-		// 在 CI runner 上可能超过默认 60s。
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("port: 3306  MySQL Community Server").
-				WithStartupTimeout(3*time.Minute),
-		),
-	)
+	mysqlEnv, err := integration.StartMySQL(ctx)
 	if err != nil {
 		log.Fatalf("start mysql: %v", err)
 	}
+	testMigrationDSN = mysqlEnv.MigrationDSN
 
-	// 与生产同款路径：容器裸 DSN → NormalizeMySQLDSN（parseTime/loc/time_zone）→ store.NewMySQL
-	rawDSN, err := container.ConnectionString(ctx)
+	db, err := store.NewMySQL(ctx, mysqlEnv.DSN, store.MySQLOptions{MaxOpenConns: 4}, nil)
 	if err != nil {
-		_ = container.Terminate(ctx)
-		log.Fatalf("mysql dsn: %v", err)
-	}
-	dsn, err := config.NormalizeMySQLDSN(rawDSN)
-	if err != nil {
-		_ = container.Terminate(ctx)
-		log.Fatalf("normalize dsn: %v", err)
-	}
-
-	migrationDSN, err := mysqlMigrationDSN(dsn)
-	if err != nil {
-		_ = container.Terminate(ctx)
-		log.Fatalf("build migration dsn: %v", err)
-	}
-	testMigrationDSN = migrationDSN
-	migDB, err := sql.Open("mysql", migrationDSN)
-	if err != nil {
-		_ = container.Terminate(ctx)
-		log.Fatalf("open migration connection: %v", err)
-	}
-	if err := integration.ApplyMigrations(migDB, "mysql", migrations.FS, "mysql"); err != nil {
-		_ = container.Terminate(ctx)
-		log.Fatalf("apply migrations: %v", err)
-	}
-
-	db, err := store.NewMySQL(ctx, dsn, store.MySQLOptions{MaxOpenConns: 4}, nil)
-	if err != nil {
-		_ = container.Terminate(ctx)
+		mysqlEnv.Close(ctx)
 		log.Fatalf("connect mysql: %v", err)
 	}
 
@@ -102,21 +55,8 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	db.Close()
-	if err := container.Terminate(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "terminate mysql: %v\n", err)
-	}
+	mysqlEnv.Close(ctx)
 	os.Exit(code)
-}
-
-// mysqlMigrationDSN 为迁移连接打开 multiStatements：生产 migrate 容器通过 URL 形式
-// 自动设置该选项，而 WithInstance 不会；迁移驱动对每个文件只做一次 Exec。
-func mysqlMigrationDSN(normalized string) (string, error) {
-	cfg, err := drivermysql.ParseDSN(normalized)
-	if err != nil {
-		return "", err
-	}
-	cfg.MultiStatements = true
-	return cfg.FormatDSN(), nil
 }
 
 func createTestUser(t *testing.T, phone string) *repo.User {

@@ -10,10 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/config"
 	"backend/migrations"
 
+	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
+	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -86,6 +89,94 @@ func (p *Postgres) Close(ctx context.Context) {
 	if p.container != nil {
 		_ = p.container.Terminate(ctx)
 	}
+}
+
+// MySQL 封装临时 MySQL 容器（迁移链已应用）。
+// 镜像版本 / 等待策略只在这里定义，repo 集成测试与结构对齐检查共用同一份，
+// 避免两侧跑在不同 MySQL 版本上得出不同结论。
+type MySQL struct {
+	// DSN 应用用连接串：parseTime / loc / time_zone 已由 config.NormalizeMySQLDSN 归一。
+	DSN string
+	// MigrationDSN 打开 multiStatements，供迁移与结构查询直连（与生产 migrate 容器同款）。
+	MigrationDSN string
+	container    *tcmysql.MySQLContainer
+}
+
+// StartMySQL 启动 MySQL 8.4 并执行 migrations/mysql 迁移链。
+func StartMySQL(ctx context.Context) (*MySQL, error) {
+	container, err := tcmysql.Run(ctx, "mysql:8.4",
+		tcmysql.WithDatabase("app_test"),
+		tcmysql.WithUsername("test"),
+		tcmysql.WithPassword("test"),
+		// 模块默认策略就是 wait.ForLog("port: 3306  MySQL Community Server")，
+		// 这里沿用同一标记但把启动窗口放宽到 3 分钟：mysql:8.4 首次初始化
+		// 在 CI runner 上可能超过默认 60s。
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("port: 3306  MySQL Community Server").
+				WithStartupTimeout(3*time.Minute),
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("start mysql: %w", err)
+	}
+
+	rawDSN, err := container.ConnectionString(ctx)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("mysql dsn: %w", err)
+	}
+	dsn, err := config.NormalizeMySQLDSN(rawDSN)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("normalize dsn: %w", err)
+	}
+	migrationDSN, err := mysqlMigrationDSN(dsn)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("build migration dsn: %w", err)
+	}
+
+	migDB, err := sql.Open("mysql", migrationDSN)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("open migration connection: %w", err)
+	}
+	if err := ApplyMigrations(migDB, "mysql", migrations.FS, "mysql"); err != nil {
+		_ = migDB.Close()
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("apply mysql migrations: %w", err)
+	}
+	_ = migDB.Close()
+
+	return &MySQL{DSN: dsn, MigrationDSN: migrationDSN, container: container}, nil
+}
+
+// MustStartMySQL 同 StartMySQL，失败时终止测试。
+func MustStartMySQL(ctx context.Context, t *testing.T) *MySQL {
+	t.Helper()
+	m, err := StartMySQL(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func (m *MySQL) Close(ctx context.Context) {
+	if m == nil || m.container == nil {
+		return
+	}
+	_ = m.container.Terminate(ctx)
+}
+
+// mysqlMigrationDSN 为迁移连接打开 multiStatements：生产 migrate 容器通过 URL 形式
+// 自动设置该选项，而 WithInstance 不会；迁移驱动对每个文件只做一次 Exec。
+func mysqlMigrationDSN(normalized string) (string, error) {
+	cfg, err := drivermysql.ParseDSN(normalized)
+	if err != nil {
+		return "", err
+	}
+	cfg.MultiStatements = true
+	return cfg.FormatDSN(), nil
 }
 
 // Redis 封装临时 Redis 容器。
