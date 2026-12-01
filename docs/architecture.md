@@ -170,7 +170,7 @@ cd backend && sqlc generate
 
 - 填充的安全性完全依赖 `T` 的保守性。若某台机器慢到单次真实比较超过 `T`，填充会被「穿透」，差异重新暴露——此时 `padLoginFailure` 会打一条 `login failure latency exceeded floor` 的 warn（带 `floor`/`elapsed`），应据此上调 `T`。
 - `T` 是常量而非配置项，避免部署时被误调到不安全的值；调整需改代码并走评审。
-- 只覆盖密码登录。验证码登录与 OAuth 登录没有 bcrypt 成本差异，不需要填充；但它们的失败响应同样保持同码同文案。
+- 只覆盖密码登录。验证码登录与 OAuth 登录没有 bcrypt 成本差异，不需要填充。验证码登录在验证码有效但账号不存在时返回 404 `err_user_not_found`，与验证码错误的 400 `err_invalid_code` 不同码——但该分支只有持有该手机号/邮箱的有效一次性验证码才可达，归属已证明，不构成匿名枚举 oracle；OAuth 登录没有账号存在性分支。
 
 **已知代价（有意的取舍，不是实现缺陷）**：
 
