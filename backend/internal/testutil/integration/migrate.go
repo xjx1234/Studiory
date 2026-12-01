@@ -6,39 +6,38 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
+	"io/fs"
+	"strconv"
+	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
 	mysqlmigrate "github.com/golang-migrate/migrate/v4/database/mysql"
-	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
+	postgresmigrate "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // 注册 database/sql 驱动 "pgx"，供调用方 sql.Open
+	_ "github.com/lib/pq" // 注册 database/sql 驱动 "postgres"，供调用方 sql.Open
 )
 
 // ApplyMigrations 用与生产（migrate/migrate:v4.17.0 容器）相同的 golang-migrate
-// 引擎把 dir 下的完整迁移链应用到 db，并维护 schema_migrations 版本表。
+// 引擎把 fsys 中 root 目录下的完整迁移链应用到 db，维护 schema_migrations 版本表，
+// 并在结束时断言版本表可见且正确：dirty=false、version 等于目录中的最新版本。
+//
+// PG 走 database/postgres（部署侧 `migrate -database postgres://` 用的同一驱动）：
+// 整文件一次 ExecContext，多语句由 lib/pq 的简单查询协议承载；不启用
+// x-multi-statement——它会把文件拆成逐句执行（非原子），与生产行为相反。
+// MySQL 走 database/mysql，同样整文件一次 Exec，DSN 必须带 multiStatements=true
+// （CLI 的 URL 形式自动打开该选项，WithInstance 不会）。
 //
 // db 由本函数在结束时关闭（migrate 驱动会关闭底层连接池），调用方不得复用。
-// driver 支持 "postgres"（pgx/v5 驱动）与 "mysql"。MySQL 的 DSN 必须带
-// multiStatements=true：驱动对单个迁移文件只做一次 Exec，而 CLI 的 URL 形式会
-// 自动打开该选项，WithInstance 不会。
-func ApplyMigrations(db *sql.DB, driver, dir string) error {
-	if _, err := os.Stat(dir); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("migrations dir %q unavailable: %w", dir, err)
-	}
-
+func ApplyMigrations(db *sql.DB, driver string, fsys fs.FS, root string) error {
 	var (
 		dbDriver database.Driver
 		err      error
 	)
 	switch driver {
 	case "postgres":
-		dbDriver, err = pgxmigrate.WithInstance(db, &pgxmigrate.Config{})
+		dbDriver, err = postgresmigrate.WithInstance(db, &postgresmigrate.Config{})
 	case "mysql":
 		dbDriver, err = mysqlmigrate.WithInstance(db, &mysqlmigrate.Config{})
 	default:
@@ -50,10 +49,10 @@ func ApplyMigrations(db *sql.DB, driver, dir string) error {
 		return fmt.Errorf("open %s migration driver: %w", driver, err)
 	}
 
-	src, err := iofs.New(os.DirFS(dir), ".")
+	src, err := iofs.New(fsys, root)
 	if err != nil {
 		_ = dbDriver.Close()
-		return fmt.Errorf("load migrations from %q: %w", dir, err)
+		return fmt.Errorf("load migrations from %q: %w", root, err)
 	}
 
 	m, err := migrate.NewWithInstance("iofs", src, driver, dbDriver)
@@ -65,16 +64,62 @@ func ApplyMigrations(db *sql.DB, driver, dir string) error {
 	defer func() { _, _ = m.Close() }()
 
 	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("apply migrations from %q: %w", dir, err)
+		return fmt.Errorf("apply migrations from %q: %w", root, err)
+	}
+
+	version, dirty, err := m.Version()
+	if err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	latest, err := latestVersion(fsys, root)
+	if err != nil {
+		return err
+	}
+	if dirty {
+		return fmt.Errorf("schema_migrations version %d is dirty after Up", version)
+	}
+	if version != latest {
+		return fmt.Errorf("schema_migrations version = %d, want latest migration %d", version, latest)
 	}
 	return nil
 }
 
-// MigrationsDir 返回 backend/migrations 绝对路径。
-func MigrationsDir() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return "migrations"
+// latestVersion 返回 root 目录（不含子目录）中 .up.sql 文件名前缀的最大版本号。
+func latestVersion(fsys fs.FS, root string) (uint, error) {
+	var (
+		latest uint
+		found  bool
+	)
+	err := fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != root {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".up.sql") {
+			return nil
+		}
+		prefix, _, _ := strings.Cut(name, "_")
+		v, err := strconv.ParseUint(prefix, 10, 64)
+		if err != nil {
+			return fmt.Errorf("migration %s: version prefix %q is not numeric: %w", p, prefix, err)
+		}
+		if uint(v) > latest {
+			latest = uint(v)
+		}
+		found = true
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("scan migrations in %q: %w", root, err)
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", "migrations"))
+	if !found {
+		return 0, fmt.Errorf("no *.up.sql migrations under %q", root)
+	}
+	return latest, nil
 }

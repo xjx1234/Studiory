@@ -22,6 +22,7 @@ import (
 
 	"backend/internal/repo"
 	"backend/internal/testutil/integration"
+	"backend/migrations"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -55,12 +56,12 @@ func TestMain(m *testing.M) {
 		log.Fatalf("connection string: %v", err)
 	}
 
-	migDB, err := sql.Open("pgx", dsn)
+	migDB, err := sql.Open("postgres", dsn)
 	if err != nil {
 		_ = container.Terminate(ctx)
 		log.Fatalf("open migration connection: %v", err)
 	}
-	if err := integration.ApplyMigrations(migDB, "postgres", integration.MigrationsDir()); err != nil {
+	if err := integration.ApplyMigrations(migDB, "postgres", migrations.FS, "."); err != nil {
 		_ = container.Terminate(ctx)
 		log.Fatalf("apply migrations: %v", err)
 	}

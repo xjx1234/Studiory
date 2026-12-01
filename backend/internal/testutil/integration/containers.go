@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"backend/migrations"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -45,12 +47,12 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 		return nil, fmt.Errorf("postgres dsn: %w", err)
 	}
 
-	migDB, err := sql.Open("pgx", dsn)
+	migDB, err := sql.Open("postgres", dsn)
 	if err != nil {
 		_ = container.Terminate(ctx)
 		return nil, fmt.Errorf("open migration connection: %w", err)
 	}
-	if err := ApplyMigrations(migDB, "postgres", MigrationsDir()); err != nil {
+	if err := ApplyMigrations(migDB, "postgres", migrations.FS, "."); err != nil {
 		_ = container.Terminate(ctx)
 		return nil, fmt.Errorf("apply migrations: %w", err)
 	}

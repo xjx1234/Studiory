@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -31,6 +30,7 @@ import (
 	"backend/internal/repo"
 	"backend/internal/store"
 	"backend/internal/testutil/integration"
+	"backend/migrations"
 
 	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/testcontainers/testcontainers-go"
@@ -42,17 +42,6 @@ var testStorage repo.Storage
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
-
-	// 先自检迁移目录：路径写错时要给出可直接定位的信息（CI annotation 只显示输出尾部），
-	// 而不是等容器起来后由 migrate 报一个含糊的加载错误。
-	abs, err := os.Getwd()
-	if err != nil {
-		log.Fatalf("getwd: %v", err)
-	}
-	migrationsDir := filepath.Join(integration.MigrationsDir(), "mysql")
-	if _, err := os.Stat(migrationsDir); err != nil {
-		log.Fatalf("mysql migrations dir %s unavailable from %s: %v", migrationsDir, abs, err)
-	}
 
 	container, err := tcmysql.Run(ctx, "mysql:8.4",
 		tcmysql.WithDatabase("app_test"),
@@ -92,7 +81,7 @@ func TestMain(m *testing.M) {
 		_ = container.Terminate(ctx)
 		log.Fatalf("open migration connection: %v", err)
 	}
-	if err := integration.ApplyMigrations(migDB, "mysql", migrationsDir); err != nil {
+	if err := integration.ApplyMigrations(migDB, "mysql", migrations.FS, "mysql"); err != nil {
 		_ = container.Terminate(ctx)
 		log.Fatalf("apply migrations: %v", err)
 	}
@@ -115,7 +104,7 @@ func TestMain(m *testing.M) {
 }
 
 // mysqlMigrationDSN 为迁移连接打开 multiStatements：生产 migrate 容器通过 URL 形式
-// 自动设置该选项，而 WithInstance 不会，而 000001 是单文件多语句。
+// 自动设置该选项，而 WithInstance 不会；迁移驱动对每个文件只做一次 Exec。
 func mysqlMigrationDSN(normalized string) (string, error) {
 	cfg, err := drivermysql.ParseDSN(normalized)
 	if err != nil {
