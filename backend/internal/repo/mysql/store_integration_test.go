@@ -38,7 +38,11 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-var testStorage repo.Storage
+var (
+	testStorage repo.Storage
+	// testMigrationDSN 打开 multiStatements，供迁移升级路径测试直连（与生产迁移同款）。
+	testMigrationDSN string
+)
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
@@ -76,6 +80,7 @@ func TestMain(m *testing.M) {
 		_ = container.Terminate(ctx)
 		log.Fatalf("build migration dsn: %v", err)
 	}
+	testMigrationDSN = migrationDSN
 	migDB, err := sql.Open("mysql", migrationDSN)
 	if err != nil {
 		_ = container.Terminate(ctx)

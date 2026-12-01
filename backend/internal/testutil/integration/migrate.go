@@ -71,7 +71,7 @@ func ApplyMigrations(db *sql.DB, driver string, fsys fs.FS, root string) error {
 	if err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	latest, err := latestVersion(fsys, root)
+	latest, err := LatestVersion(fsys, root)
 	if err != nil {
 		return err
 	}
@@ -84,8 +84,8 @@ func ApplyMigrations(db *sql.DB, driver string, fsys fs.FS, root string) error {
 	return nil
 }
 
-// latestVersion 返回 root 目录（不含子目录）中 .up.sql 文件名前缀的最大版本号。
-func latestVersion(fsys fs.FS, root string) (uint, error) {
+// LatestVersion 返回 fsys 中 root 目录（不含子目录）里 .up.sql 文件名前缀的最大版本号。
+func LatestVersion(fsys fs.FS, root string) (uint, error) {
 	var (
 		latest uint
 		found  bool
