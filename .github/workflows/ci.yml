@@ -55,6 +55,14 @@ jobs:
           version: v2.15.0
           working-directory: backend
 
+      - name: golangci-lint (integration tag)
+        # 常规 run 看不到 //go:build integration 的文件，补一遍带标签扫描
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          working-directory: backend
+          args: --build-tags=integration
+
   vuln:
     runs-on: ubuntu-latest
     defaults:
