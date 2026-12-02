@@ -131,7 +131,8 @@ func TestNormalizeEmail(t *testing.T) {
 }
 
 // TestNormalizeEmailGoldenTable 与 MySQL 000003 升级回放共用一份黄金表：
-// Go 归一化、PG 000005、MySQL 000003 三方口径一起锁死，任一端漂移都会变红。
+// Go 归一化与 MySQL 升级口径逐行锁死。PG 000005 目前只由 dbparity 行为回放
+// 覆盖单一样例，尚未逐行消费本表。
 func TestNormalizeEmailGoldenTable(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "email_normalization_golden.tsv"))
 	if err != nil {
