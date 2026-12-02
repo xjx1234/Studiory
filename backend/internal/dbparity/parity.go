@@ -1,4 +1,7 @@
-// Package dbparity 校验 PostgreSQL 与 MySQL 两套迁移终态的结构对齐。
+// Package dbparity 校验 PostgreSQL 与 MySQL 两套迁移终态的对齐：结构同形
+// （本文件）与行为同义（behavior_integration_test.go）。结构对齐证明不了
+// 语义等价——PG 000005 与 MySQL 000003 之间的邮箱清洗缺口期间，结构比对
+// 一直是绿的——所以行为断言按「同一场景跑两引擎、比对结果」单独覆盖。
 //
 // 本文件只含纯逻辑（类型归一、结构比对），不依赖 Docker；查询两侧
 // information_schema 的集成测试在 parity_integration_test.go（//go:build integration）。

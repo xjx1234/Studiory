@@ -31,35 +31,9 @@ import (
 //
 // db 由本函数在结束时关闭（migrate 驱动会关闭底层连接池），调用方不得复用。
 func ApplyMigrations(db *sql.DB, driver string, fsys fs.FS, root string) error {
-	var (
-		dbDriver database.Driver
-		err      error
-	)
-	switch driver {
-	case "postgres":
-		dbDriver, err = postgresmigrate.WithInstance(db, &postgresmigrate.Config{})
-	case "mysql":
-		dbDriver, err = mysqlmigrate.WithInstance(db, &mysqlmigrate.Config{})
-	default:
-		_ = db.Close()
-		return fmt.Errorf("unsupported migration driver %q (want postgres or mysql)", driver)
-	}
+	m, err := openMigrator(db, driver, fsys, root)
 	if err != nil {
-		_ = db.Close()
-		return fmt.Errorf("open %s migration driver: %w", driver, err)
-	}
-
-	src, err := iofs.New(fsys, root)
-	if err != nil {
-		_ = dbDriver.Close()
-		return fmt.Errorf("load migrations from %q: %w", root, err)
-	}
-
-	m, err := migrate.NewWithInstance("iofs", src, driver, dbDriver)
-	if err != nil {
-		_ = src.Close()
-		_ = dbDriver.Close()
-		return fmt.Errorf("init migrator: %w", err)
+		return err
 	}
 	defer func() { _, _ = m.Close() }()
 
@@ -82,6 +56,71 @@ func ApplyMigrations(db *sql.DB, driver string, fsys fs.FS, root string) error {
 		return fmt.Errorf("schema_migrations version = %d, want latest migration %d", version, latest)
 	}
 	return nil
+}
+
+// ApplyMigrationsTo 把迁移链应用到 target 版本为止（等价于 migrate CLI 的
+// `migrate up <target>`），供行为回放测试构造「停在修复迁移之前的老库」：
+// 先迁到旧版本、写入存量脏数据，再用 ApplyMigrations 续跑到 HEAD。
+//
+// 断言与 ApplyMigrations 同款：dirty=false、version == target；
+// db 同样在结束时关闭，调用方不得复用。
+func ApplyMigrationsTo(db *sql.DB, driver string, fsys fs.FS, root string, target uint) error {
+	m, err := openMigrator(db, driver, fsys, root)
+	if err != nil {
+		return err
+	}
+	defer func() { _, _ = m.Close() }()
+
+	if err := m.Migrate(target); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		return fmt.Errorf("migrate %q to version %d: %w", root, target, err)
+	}
+
+	version, dirty, err := m.Version()
+	if err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if dirty {
+		return fmt.Errorf("schema_migrations version %d is dirty after Migrate(%d)", version, target)
+	}
+	if version != target {
+		return fmt.Errorf("schema_migrations version = %d, want target %d", version, target)
+	}
+	return nil
+}
+
+// openMigrator 按 driver 组装 golang-migrate 实例；失败时负责关闭 db。
+func openMigrator(db *sql.DB, driver string, fsys fs.FS, root string) (*migrate.Migrate, error) {
+	var (
+		dbDriver database.Driver
+		err      error
+	)
+	switch driver {
+	case "postgres":
+		dbDriver, err = postgresmigrate.WithInstance(db, &postgresmigrate.Config{})
+	case "mysql":
+		dbDriver, err = mysqlmigrate.WithInstance(db, &mysqlmigrate.Config{})
+	default:
+		_ = db.Close()
+		return nil, fmt.Errorf("unsupported migration driver %q (want postgres or mysql)", driver)
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open %s migration driver: %w", driver, err)
+	}
+
+	src, err := iofs.New(fsys, root)
+	if err != nil {
+		_ = dbDriver.Close()
+		return nil, fmt.Errorf("load migrations from %q: %w", root, err)
+	}
+
+	m, err := migrate.NewWithInstance("iofs", src, driver, dbDriver)
+	if err != nil {
+		_ = src.Close()
+		_ = dbDriver.Close()
+		return nil, fmt.Errorf("init migrator: %w", err)
+	}
+	return m, nil
 }
 
 // LatestVersion 返回 fsys 中 root 目录（不含子目录）里 .up.sql 文件名前缀的最大版本号。

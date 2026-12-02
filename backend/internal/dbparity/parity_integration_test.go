@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"backend/internal/testutil/integration"
-
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/lib/pq"
 )
@@ -28,28 +26,13 @@ var allowedPGOnlyIndexes = map[string]string{
 	"users_email_lower_key": "000005 的 lower(email) 表达式 + WHERE email IS NOT NULL 部分索引；MySQL 侧由 utf8mb4_unicode_ci 排序规则实现同等语义",
 }
 
-// TestSchemaParity 分别启动 PG/MySQL 容器、应用各自的完整迁移链，然后
-// 对比两侧终态结构。差异（表/列/类型/可空性/主键/索引/FK 动作）即失败。
+// TestSchemaParity 对比 PG/MySQL 两侧完整迁移链后的终态结构。
+// 差异（表/列/类型/可空性/主键/索引/FK 动作）即失败。
+// 容器由 TestMain 统一启动，与应用同一套迁移链。
 func TestSchemaParity(t *testing.T) {
 	ctx := context.Background()
-
-	// 依次启动：两个容器一起跑在 2 vCPU runner 上初始化会互相拖慢，
-	// 顺序启动的墙钟时间反而更稳（PG ~30s + MySQL ~60-90s）。
-	pgEnv := integration.MustStartPostgres(ctx, t)
-	t.Cleanup(func() { pgEnv.Close(ctx) })
-	myEnv := integration.MustStartMySQL(ctx, t)
-	t.Cleanup(func() { myEnv.Close(ctx) })
-
-	pgDB, err := sql.Open("postgres", pgEnv.DSN)
-	if err != nil {
-		t.Fatalf("open postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = pgDB.Close() })
-	myDB, err := sql.Open("mysql", myEnv.MigrationDSN)
-	if err != nil {
-		t.Fatalf("open mysql: %v", err)
-	}
-	t.Cleanup(func() { _ = myDB.Close() })
+	pgDB := openPG(t)
+	myDB := openMySQL(t)
 
 	pgSchema, err := dumpPostgresSchema(ctx, pgDB)
 	if err != nil {

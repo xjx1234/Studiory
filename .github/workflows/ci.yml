@@ -130,9 +130,10 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mysql-integration go test -tags=integration -count=1 ./internal/repo/mysql/...
 
       - name: Integration tests (db parity PG vs MySQL)
-        # 两侧迁移终态的结构对齐：表/列/语义类型/可空性/主键/索引列序/FK 动作。
+        # 结构同形：表/列/语义类型/可空性/主键/索引列序/FK 动作（internal/dbparity/parity.go）。
+        # 行为同义：存量脏数据升级回放、邮箱大小写查重、删除用户的级联/置空（behavior_integration_test.go）。
         # 类型等价对（UUID↔CHAR(36)、TIMESTAMPTZ↔DATETIME(6)、BOOLEAN↔TINYINT(1)、
-        # JSONB↔JSON）见 internal/dbparity/parity.go；PG 独有索引（表达式/部分）白名单见集成测试文件头。
+        # JSONB↔JSON）见 parity.go；PG 独有索引（表达式/部分）白名单见集成测试文件头。
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" db-parity go test -tags=integration -count=1 ./internal/dbparity/...
 
       - name: Integration tests (app startup/health/shutdown)
