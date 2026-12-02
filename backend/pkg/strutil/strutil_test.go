@@ -130,6 +130,57 @@ func TestNormalizeEmail(t *testing.T) {
 	}
 }
 
+// TestNormalizeEmailGoldenTable 与 MySQL 000003 升级回放共用一份黄金表：
+// Go 归一化、PG 000005、MySQL 000003 三方口径一起锁死，任一端漂移都会变红。
+func TestNormalizeEmailGoldenTable(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "email_normalization_golden.tsv"))
+	if err != nil {
+		t.Fatalf("read golden table: %v", err)
+	}
+
+	seen := make(map[string]string)
+	cases := 0
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		cases++
+
+		cols := strings.SplitN(line, "\t", 2)
+		if len(cols) != 2 {
+			t.Fatalf("line %d: want 2 tab-separated columns, got %q", i+1, line)
+		}
+		in := unescapeGoldenField(cols[0])
+		want := unescapeGoldenField(cols[1])
+		// 空串在 TSV 里无法用空行表达，两列都用 (empty) 占位。
+		if in == "(empty)" {
+			in = ""
+		}
+		if want == "(empty)" {
+			want = ""
+		}
+		if prev, ok := seen[in]; ok {
+			t.Fatalf("line %d: duplicate input %q (previous expected %q)", i+1, in, prev)
+		}
+		seen[in] = want
+
+		t.Run(fmt.Sprintf("line_%d", i+1), func(t *testing.T) {
+			got := NormalizeEmail(in)
+			if got != want {
+				t.Fatalf("NormalizeEmail(%q) = %q, want %q", in, got, want)
+			}
+			if again := NormalizeEmail(got); again != got {
+				t.Fatalf("not idempotent: %q -> %q", got, again)
+			}
+		})
+	}
+
+	if cases == 0 {
+		t.Fatal("golden table is empty")
+	}
+}
+
 func TestNormalizePhoneGoldenTable(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "phone_normalization_golden.tsv"))
 	if err != nil {
@@ -179,7 +230,7 @@ func TestNormalizePhoneGoldenTable(t *testing.T) {
 	}
 }
 
-// unescapeGoldenField 只识别黄金样例表文档里约定的 \t 与 \n，其他反斜杠序列原样保留。
+// unescapeGoldenField 只识别黄金样例表文档里约定的 \t、\n 与 \s，其他反斜杠序列原样保留。
 func unescapeGoldenField(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -192,6 +243,10 @@ func unescapeGoldenField(s string) string {
 				continue
 			case 't':
 				b.WriteByte('\t')
+				i++
+				continue
+			case 's':
+				b.WriteByte(' ')
 				i++
 				continue
 			}

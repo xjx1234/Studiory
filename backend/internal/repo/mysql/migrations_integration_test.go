@@ -47,14 +47,17 @@ func forceVersion(t *testing.T, db *sql.DB, version uint) {
 }
 
 // resetSchemaState 把共享库恢复到干净的 HEAD 状态，避免影响同包其他用例：
-// 清空 users（级联子表；TRUNCATE 会因外键被拒）、删掉预检存储过程、版本表回 (head, clean)。
+// 清空 users（级联子表；TRUNCATE 会因外键被拒）、删掉各迁移的预检存储过程、
+// 版本表回 (head, clean)。
 func resetSchemaState(t *testing.T, db *sql.DB, head uint) {
 	t.Helper()
 	if _, err := db.Exec(`DELETE FROM users`); err != nil {
 		t.Fatalf("clear users: %v", err)
 	}
-	if _, err := db.Exec(`DROP PROCEDURE IF EXISTS tmp_assert_no_phone_collision`); err != nil {
-		t.Fatalf("drop probe procedure: %v", err)
+	for _, proc := range []string{"tmp_assert_no_phone_collision", "tmp_assert_no_email_collision"} {
+		if _, err := db.Exec(`DROP PROCEDURE IF EXISTS ` + proc); err != nil {
+			t.Fatalf("drop probe procedure %s: %v", proc, err)
+		}
 	}
 	forceVersion(t, db, head)
 }
@@ -77,10 +80,30 @@ func phoneOf(t *testing.T, db *sql.DB, id string) string {
 	return phone
 }
 
-// decodeGolden 把样例表里的字面量 \t、\n 还原成控制字符（与 migration_upgrade_test.sh 同规则）。
+func insertEmail(t *testing.T, db *sql.DB, raw string) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES (?, ?)`, id, raw); err != nil {
+		t.Fatalf("insert email %q: %v", raw, err)
+	}
+	return id
+}
+
+func emailOf(t *testing.T, db *sql.DB, id string) string {
+	t.Helper()
+	var email string
+	if err := db.QueryRow(`SELECT email FROM users WHERE id = ?`, id).Scan(&email); err != nil {
+		t.Fatalf("select email: %v", err)
+	}
+	return email
+}
+
+// decodeGolden 把样例表里的字面量转义（\t、\n、\s）还原成实际字符
+// （与 strutil_test.unescapeGoldenField 同规则）。
 func decodeGolden(s string) string {
 	s = strings.ReplaceAll(s, `\t`, "\t")
-	return strings.ReplaceAll(s, `\n`, "\n")
+	s = strings.ReplaceAll(s, `\n`, "\n")
+	return strings.ReplaceAll(s, `\s`, " ")
 }
 
 // TestPhoneCanonicalizationUpgradePath 验证 000002 的真实升级路径：
@@ -182,6 +205,119 @@ func TestPhoneCanonicalizationUpgradePath(t *testing.T) {
 		}
 		if got := phoneOf(t, db, id); got != "13800138000" {
 			t.Errorf("重跑后 phone = %q, want 13800138000", got)
+		}
+	})
+}
+
+// goldenEmailFile 与 Go(strutil.NormalizeEmail) 共用同一份样例表：
+// 口径同 PG 000005 的 lower(btrim(email))。
+const goldenEmailFile = "../../../pkg/strutil/testdata/email_normalization_golden.tsv"
+
+// TestEmailCanonicalizationUpgradePath 验证 000003 的真实升级路径：
+// 版本钉回 2 后写入脏邮箱再跑 up，断言清洗结果与黄金样例一致；
+// 撞号时迁移必须中止并把版本表留在 dirty；force 重跑保持幂等。
+func TestEmailCanonicalizationUpgradePath(t *testing.T) {
+	head, err := integration.LatestVersion(migrations.FS, "mysql")
+	if err != nil {
+		t.Fatalf("latest mysql migration version: %v", err)
+	}
+
+	db := openProbeConn(t)
+	t.Cleanup(func() {
+		resetSchemaState(t, db, head)
+		_ = db.Close()
+	})
+
+	// 2 = 000003 的前一个版本；后续版本不触碰 email，回放到 HEAD 的断言依然成立。
+	const beforeEmailMigration = 2
+
+	t.Run("GoldenSamples", func(t *testing.T) {
+		raw, err := os.ReadFile(goldenEmailFile)
+		if err != nil {
+			t.Fatalf("read golden table: %v", err)
+		}
+
+		cases := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			parts := strings.Split(line, "\t")
+			if len(parts) != 2 {
+				t.Fatalf("黄金表行格式错误（期望 input<TAB>expected）: %q", line)
+			}
+			in, want := decodeGolden(parts[0]), decodeGolden(parts[1])
+			if in == "(empty)" {
+				in = ""
+			}
+			if want == "(empty)" {
+				want = ""
+			}
+			cases++
+
+			if _, err := db.Exec(`DELETE FROM users`); err != nil {
+				t.Fatalf("clear users: %v", err)
+			}
+			forceVersion(t, db, beforeEmailMigration)
+			id := insertEmail(t, db, in)
+			if err := applyToHead(t); err != nil {
+				t.Fatalf("upgrade %d->HEAD with %q: %v", beforeEmailMigration, in, err)
+			}
+			if got := emailOf(t, db, id); got != want {
+				t.Errorf("000003 对 %q 清洗 = %q, want %q", in, got, want)
+			}
+		}
+		if cases == 0 {
+			t.Fatal("黄金样例为空")
+		}
+	})
+
+	t.Run("CollisionAbortsWithDirtyVersion", func(t *testing.T) {
+		if _, err := db.Exec(`DELETE FROM users`); err != nil {
+			t.Fatalf("clear users: %v", err)
+		}
+		forceVersion(t, db, beforeEmailMigration)
+		// 行首空格在 utf8mb4_unicode_ci（PAD SPACE）下仍是不同值，两行可共存；
+		// 清洗后落到同一标识，必须中止并指出冲突。
+		insertEmail(t, db, "Alice@Example.com")
+		insertEmail(t, db, " Alice@example.com")
+
+		err := applyToHead(t)
+		if err == nil || !strings.Contains(err.Error(), "email collision after normalization") {
+			t.Fatalf("撞号时 up err = %v, want 包含 email collision after normalization", err)
+		}
+
+		var (
+			version uint
+			dirty   bool
+		)
+		if err := db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil {
+			t.Fatalf("read schema_migrations: %v", err)
+		}
+		if version != head || !dirty {
+			t.Errorf("撞号中止后版本表 = (%d, dirty=%v), want (%d, dirty=true)", version, dirty, head)
+		}
+	})
+
+	t.Run("RerunAfterForceIsIdempotent", func(t *testing.T) {
+		if _, err := db.Exec(`DELETE FROM users`); err != nil {
+			t.Fatalf("clear users: %v", err)
+		}
+		forceVersion(t, db, beforeEmailMigration)
+		id := insertEmail(t, db, " Alice@Example.COM ")
+		if err := applyToHead(t); err != nil {
+			t.Fatalf("first upgrade: %v", err)
+		}
+		if got := emailOf(t, db, id); got != "alice@example.com" {
+			t.Fatalf("清洗后 email = %q, want alice@example.com", got)
+		}
+
+		forceVersion(t, db, beforeEmailMigration)
+		if err := applyToHead(t); err != nil {
+			t.Fatalf("second upgrade: %v", err)
+		}
+		if got := emailOf(t, db, id); got != "alice@example.com" {
+			t.Errorf("重跑后 email = %q, want alice@example.com", got)
 		}
 	})
 }

@@ -1,0 +1,29 @@
+# 邮箱归一化黄金样例：Go(strutil.NormalizeEmail) 与 SQL 清洗（MySQL 000003，
+# 口径同 PG 000005 的 lower(btrim(email))）共用。
+#
+# 格式：input<TAB>expected
+#   - 两列都支持 \t、\n、\s 转义（\s 表示一个 ASCII 空格，用于让行首/行尾
+#     空格可见，避免被编辑器吞掉）；其余反斜杠序列原样保留；
+#   - input / expected 两列都可以写 (empty) 表示空串；
+#     input 的空串只能用 (empty) 表示——真正的空行会被忽略；
+#   - 以 # 开头的行和空行忽略。
+#
+# 口径边界：本表只覆盖三方（Go / PG btrim / MySQL TRIM）一致的部分——
+# 「ASCII 空格外壳 + 大小写」。Go 的 TrimSpace 还会去掉 \t、全角空格等
+# Unicode 空白，而 SQL 侧只去 ASCII 空格；把这类样例放进来会让迁移回放
+# 必然不同口径，属于刻意的取舍，不是遗漏。
+#
+# 消费方：
+#   - backend/pkg/strutil/strutil_test.go TestNormalizeEmailGoldenTable
+#   - backend/internal/repo/mysql/migrations_integration_test.go 000003 升级回放
+# 新增样例必须同时经以上两处验证。
+Alice@Example.com	alice@example.com
+ALICE@EXAMPLE.COM	alice@example.com
+alice@example.com	alice@example.com
+\salice@example.com	alice@example.com
+alice@example.com\s	alice@example.com
+\s\sAlice@Example.COM\s\s	alice@example.com
+alice+news@example.com	alice+news@example.com
+A lice@Example.com	a lice@example.com
+(empty)	(empty)
+\s\s\s	(empty)
