@@ -23,10 +23,19 @@
 | `SERVER_REQUEST_TIMEOUT` | `5s` | 否 | 单请求 context 超时（DB/Redis 调用共享该 ctx）。必须小于 `SERVER_WRITE_TIMEOUT`，超时后统一返回 503 |
 | `SERVER_SEND_CODE_REQUEST_TIMEOUT` | `20s` | 否 | 仅 `/api/v1/auth/send-code` 的请求预算（同步外呼短信/邮件网关）。`0` 或留空 = 沿用 `SERVER_REQUEST_TIMEOUT`。约束：`SERVER_REQUEST_TIMEOUT` ≤ 该值 ≤ `SERVER_WRITE_TIMEOUT`，且 > `SMTP_DIAL_TIMEOUT + SMTP_SEND_TIMEOUT`；不满足则**启动直接失败** |
 | `SERVER_TRUSTED_PROXIES` | 空 | **反代部署必填** | 可信反向代理/LB 的来源 IP 或 CIDR，逗号分隔（如 `10.0.0.0/8,192.168.1.10`）。为空时不信任任何代理：`X-Forwarded-For` 一律忽略，IP 限流与访问日志只认 TCP 对端地址。Gin 出厂默认信任所有代理，客户端因此可伪造 XFF 随意换限流桶，本项目启动时按本配置收紧 |
+| `CONFIG_PATH` | `config` | 否 | 配置目录（`base.yaml` / `{env}.yaml` / `local.yaml` 所在目录），相对进程工作目录。一般无需修改，主要供测试与多环境目录切换 |
 
 ---
 
-## PostgreSQL
+## 数据库
+
+`DB_DRIVER` 选择数据库实现；两种驱动共用 `DATABASE_URL` / 分项配置，但 DSN 格式与迁移目录不同（MySQL 部署细节见 [deploy.md](deploy.md) 的「MySQL 部署」章节）。
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `DB_DRIVER` | `postgres` | 否 | `postgres` / `mysql`。决定仓储实现、DSN 组装与迁移目录（PG：`backend/migrations/`；MySQL：`backend/migrations/mysql/`）；其他值启动校验直接失败 |
+
+### PostgreSQL
 
 **方式一：完整 DSN（优先）**
 
@@ -49,6 +58,19 @@
 | `DB_MAX_CONN_IDLE` | `10m` | 否 | 空闲连接最大存活时间 |
 | `DB_MAX_CONN_LIFE` | `1h` | 否 | 连接最大存活时间 |
 | `DB_STATEMENT_TIMEOUT` | `3s` | 否 | PostgreSQL `statement_timeout`（连接建立时下发），防止慢查询长期占用连接池；`0` 表示不设置。MySQL 驱动下当前不生效 |
+
+### MySQL（`DB_DRIVER=mysql`）
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `DATABASE_URL` | — | 是 | go-sql-driver DSN，如 `app:pass@tcp(host:3306)/app?parseTime=true&loc=UTC&tls=true`。**生产环境必须显式携带 `tls=true`**（启动强制校验，系统 CA 校验；私有 CA 场景当前没有注册自定义 `tls.Config` 的入口）。`parseTime` / `loc` / `time_zone` 即使不写也会被 `NormalizeMySQLDSN` 归一化补齐（DATETIME 与 PG 的 UTC 语义对齐），建议仍显式写出 |
+| `DB_HOST` 等分项 | — | 否 | MySQL 下分项配置会组装成 DSN，但组装结果**不带 `tls` 参数**，无法通过生产校验——生产环境必须使用完整 `DATABASE_URL` |
+
+补充说明：
+
+- `DB_SSL_MODE` 仅对 PostgreSQL 生效；MySQL 的 TLS 由 DSN 的 `tls` 参数控制。
+- `DB_STATEMENT_TIMEOUT` 当前仅对 PostgreSQL 生效。
+- 应用运行期不需要 `multiStatements`（仓储逐条执行）；迁移 CLI 的 `mysql://` URL 形式会自动打开该选项，程序化构造迁移驱动（`WithInstance`）时需在 DSN 显式加 `multiStatements=true`，否则多语句迁移文件只执行第一条。部署、失败处置与迁移账号权限见 [deploy.md](deploy.md) 的「MySQL 部署」章节。
 
 ---
 
@@ -109,7 +131,7 @@
 | `SMTP_PASSWORD` | — | 否 | 密码 |
 | `SMTP_FROM` | `no-reply@example.com` | 否 | 发件人地址 |
 | `SMTP_DIAL_TIMEOUT` | `5s` | 否 | 建立 TCP + TLS 连接的预算。配置了 `SMTP_HOST` 时必须 > 0，且与 `SMTP_SEND_TIMEOUT` 之和小于 `SERVER_SEND_CODE_REQUEST_TIMEOUT` |
-| `SMTP_SEND_TIMEOUT` | `10s` | 否 | 从 EHLO 到 `QUIT` 的预算。配置了 `SMTP_HOST` 时必须 > 0；实际取 `min(该值, 发码请求剩余预算)`，与请求预算**共享而非相加** |
+| `SMTP_SEND_TIMEOUT` | `10s` | 否 | 从 EHLO 到 QUIT 的预算。配置了 `SMTP_HOST` 时必须 > 0；实际取 `min(该值, 发码请求剩余预算)`，与请求预算**共享而非相加** |
 
 ---
 
@@ -178,7 +200,7 @@
 | `OAUTH_WECHAT_APP_ID` | 启用 wechat 登录时必填 |
 | `METRICS_TOKEN` | 启用 metrics 时必填，防止绕过 Ingress 直连暴露指标 |
 | `AUTH_REDIS_FAIL_OPEN` | 生产默认 `false`（安全优先）；需可用性优先可设为 `true` |
-| `DATABASE_URL` / `DB_PASSWORD` | 使用真实数据库凭据；DSN 必须显式携带 `sslmode=require/verify-ca/verify-full`（启动强制校验） |
+| `DATABASE_URL` / `DB_PASSWORD` | 使用真实数据库凭据；PostgreSQL 的 DSN 必须显式携带 `sslmode=require/verify-ca/verify-full`，MySQL 的 DSN 必须显式携带 `tls=true`（均启动强制校验） |
 | `REDIS_URL` / `REDIS_PASSWORD` | 使用真实 Redis 凭据 |
 | `CORS_ALLOW_ORIGINS` | 配置为实际前端域名，不要用 `*` |
 | `SERVER_TRUSTED_PROXIES` | 服务在 nginx / SLB / Ingress 之后时必须填代理网段：留空则所有用户共用代理那一个 IP 限流桶；填 `0.0.0.0/0`（等于 Gin 默认）则任何人都能伪造 XFF 绕过限流 |
