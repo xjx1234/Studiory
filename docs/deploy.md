@@ -95,7 +95,7 @@ make run
 | `RATE_LIMIT_PER_MINUTE` | 必须大于 0（公开路由按 IP） |
 | `RATE_LIMIT_USER_PER_MINUTE` | 可选；未配置时默认与 `RATE_LIMIT_PER_MINUTE` 相同（已鉴权路由按 user_id） |
 | `RATE_LIMIT_AUTH_PER_MINUTE` | 登录/注册按 IP 的独立配额，默认 20；每次请求含一次 bcrypt（cost 12），**不要**调到普通接口的量级。与公共桶解耦，登录与注册共用这一个桶 |
-| `DATABASE_URL` / `REDIS_URL` | 不能为空；`DATABASE_URL` 必须显式携带 `sslmode=require/verify-ca/verify-full`（防止 TLS 被静默绕过） |
+| `DATABASE_URL` / `REDIS_URL` | 不能为空；PostgreSQL 的 `DATABASE_URL` 必须显式携带 `sslmode=require/verify-ca/verify-full`，MySQL 的必须显式携带 `tls=true`（均防 TLS 被静默绕过，启动强制校验） |
 | `AUTH_MULTI_DEVICE_ENABLED` | 按需设置（见下方「多/单设备 Session」） |
 | HTTP 超时 | `read_timeout` ≥ `read_header_timeout`，四项均须 > 0（见下方） |
 | `SERVER_SEND_CODE_REQUEST_TIMEOUT` | 可选；一旦设置须满足 `app.request_timeout` ≤ 该值 ≤ `app.write_timeout`（见下方「HTTP Server 超时」） |
@@ -223,6 +223,9 @@ psql "$DATABASE_URL" -f scripts/check_email_collisions.sql
 K8s 见[部署步骤第 3.5 步](#部署步骤示例)；compose 一键栈见 `docker-compose.yml` 的 `migrate` 服务注释；
 本地开发在 `make migrate-up` 前手动跑一次（命令会提示）。
 
+以上脚本是 PostgreSQL 专用（`psql` + PG 语法）；MySQL 的等价预检内嵌在 `000002`/`000003` 迁移里，
+见下文「MySQL 部署」。
+
 **撞了怎么处置**：人工决定每组保留哪一行——登录频率高、绑定 OAuth、业务数据多的账号优先保留。
 其余账号要么合并（把 `user_oauth`、业务表里的 `user_id` 改指保留行后再删），要么直接停用
 （`status = 'disabled'`）而不是物理删除，避免外键与审计信息丢失。处理完重新跑上面的检查，直到无输出。
@@ -253,6 +256,78 @@ migrate -path backend/migrations -database "$DATABASE_URL" up
 - 跳过 `000007`：数据库停在 version 6，手机号仍是带分隔符/国家码的写法，服务层按裸 11 位查询不到这些账号。
 
 确认要承担后果时才跳过，并在后续版本里补偿。
+
+### MySQL 部署（`DB_DRIVER=mysql`）
+
+通用部分（迁移不可变闸门、`force` 语义、优雅下线等）与 PostgreSQL 相同，这里只列数据库差异。
+
+**连接串**
+
+| 项 | 要求 |
+|----|------|
+| `DB_DRIVER` | 必须为 `mysql`（默认 `postgres`，其他值启动校验直接失败） |
+| `DATABASE_URL` | go-sql-driver DSN，如 `app:pass@tcp(mysql:3306)/app?parseTime=true&loc=UTC&tls=true`。生产启动校验要求 DSN 含字面量 `tls=true`（系统 CA 校验；私有 CA 场景当前没有注册自定义 `tls.Config` 的入口） |
+| 分项配置 | `DB_HOST` / `DB_PORT` 等分项在 MySQL 下会组装成 DSN，但**不带 `tls` 参数** → 生产必须使用完整 `DATABASE_URL` |
+| 时区 | `parseTime` / `loc=UTC` / `time_zone='+00:00'` 由 `NormalizeMySQLDSN` 强制补齐，保证 `DATETIME` 读写与 PG 的 UTC 语义一致；DSN 漏写也不会产生本地时区偏移 |
+| `multiStatements` | 应用运行期不需要（仓储逐条执行）；迁移 CLI 的 `mysql://` URL 形式由驱动自动打开（golang-migrate v4.17.0 `database/mysql` 的 `Open` 无条件设置）；程序化构造驱动（`WithInstance`，如集成测试）必须显式在 DSN 加 `multiStatements=true`——漏掉时多语句迁移文件只会执行第一条 |
+
+**迁移执行**
+
+MySQL 迁移在 `backend/migrations/mysql/`（`000001` 压缩快照 + `000002`/`000003` 清洗），与 PG 的
+`backend/migrations/` 互不影响。K8s 迁移 Job 与本地 CLI 都要把 `-path` 指向该子目录：
+
+```bash
+migrate -path backend/migrations/mysql \
+  -database "mysql://user:pass@tcp(mysql:3306)/app?tls=true" \
+  up
+```
+
+**失败处置（dirty）**
+
+语义与 PG 相同：golang-migrate 在 `Run` 前把「即将执行的那一版」置为 dirty，失败后先 `version`
+确认停在哪一版，再 `force` 到它的**前一版**重跑：
+
+```bash
+migrate -path backend/migrations/mysql \
+  -database "mysql://user:pass@tcp(mysql:3306)/app?tls=true" version
+# 例：2 (dirty) —— 000002 手机号清洗预检撞号中止
+
+migrate ... force 1
+migrate ... up
+```
+
+- 失败版本取决于哪条迁移中止：`000002`（手机号）→ `2 (dirty)`；`000003`（邮箱）→ `3 (dirty)`。
+  示例按 `000002` 失败写成 `force 1`，实际以 `version` 输出为准，不要照抄数字。
+- 不要把 `force` 到失败版本本身当解决办法：跳过 `000002`，存量手机号仍是带分隔符/国家码的写法，
+  服务层按裸 11 位查不到；跳过 `000003`，存量邮箱的前导空格等脏数据不会被清洗
+  （大小写重复由 `utf8mb4_unicode_ci` 唯一键兜住，但空格变体仍查不到）。
+
+**阻塞性预检**
+
+PG 的 `scripts/check_phone_collisions.sql` / `check_email_collisions.sql` 是 psql 专用只读脚本，
+MySQL 部署不适用。MySQL 侧预检内置在 `000002`/`000003` 迁移里：先建临时存储过程做只读检查，
+撞号时 `SIGNAL` 输出归一化后的值与冲突 id 并中止（发生在任何 `UPDATE` 之前），失败即 dirty，
+按上一节处置。
+
+**权限**
+
+迁移账号与应用账号建议分开：
+
+| 账号 | 所需权限 | 推导 |
+|------|----------|------|
+| 迁移账号 | 库级 `CREATE` / `ALTER` / `DROP` / `INDEX` / `REFERENCES`；`schema_migrations` 与业务表上的 `SELECT` / `INSERT` / `UPDATE` / `DELETE`；`CREATE ROUTINE` + `ALTER ROUTINE`。`GRANT ALL PRIVILEGES ON app.*` 一次覆盖 | 建表/索引/外键需要 DDL 与 `REFERENCES`；清洗迁移需要读写 `users`；版本表由驱动维护；`000002`/`000003` 用临时存储过程承载 `SIGNAL` 预检，`CREATE PROCEDURE` / `DROP PROCEDURE` 分别要求 `CREATE ROUTINE` / `ALTER ROUTINE` |
+| 应用账号 | 表级 `SELECT` / `INSERT` / `UPDATE` / `DELETE` | 运行期不执行 DDL，也不调用存储过程 |
+
+**本地与一键栈**
+
+compose 已有 MySQL 分支（与 PG 的 `full` profile 互斥）：
+
+```bash
+docker compose --profile mysql up -d --build   # MySQL + migrate-mysql + api-mysql（宿主机 8081）
+```
+
+本地开发用 `make migrate-up DB_DRIVER=mysql`：Makefile 会把迁移目录切到 `backend/migrations/mysql/`
+并使用本机 root 的 `mysql://` URL。`make run` 前在 `backend/.env` 里设置 `DB_DRIVER=mysql` 与对应 DSN。
 
 ### 迁移不可变闸门（GitHub 侧）
 
