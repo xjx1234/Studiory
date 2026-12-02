@@ -8,6 +8,8 @@
 
 > 完整配置模板见 [`backend/.env.example`](../backend/.env.example)。
 
+> **派生别名（勿依赖）**：viper 的 `AutomaticEnv` 会为每个 YAML 键额外派生大写下划线别名（如 `database.password` → `DATABASE_PASSWORD`、`app.server_addr` → `APP_SERVER_ADDR`），且在查找顺序上**先于**显式绑定被检查——设置了别名变量会覆盖下表中的正式变量。本表只承诺显式绑定的变量名；派生别名是实现副作用，不属于对外契约。
+
 ---
 
 ## 服务
@@ -182,6 +184,23 @@
 |------|--------|------|------|
 | `CORS_ALLOW_ORIGINS` | `http://localhost:5173,http://localhost:3000` | 否 | 允许的跨域来源，逗号分隔 |
 | `CORS_ALLOW_CREDENTIALS` | `true` | 否 | 是否允许携带 Cookie；为 `true` 时 `CORS_ALLOW_ORIGINS` 不能包含 `*`（浏览器规范不允许，启动时校验会拒绝） |
+
+---
+
+## Seed CLI（`cmd/seed` / `make seed`）
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `SEED_ADMIN_PHONE` | — | 否 | admin 手机号；等价于 `--phone`，命令行参数优先 |
+| `SEED_ADMIN_EMAIL` | — | 否 | admin 邮箱；等价于 `--email`，命令行参数优先 |
+| `SEED_ADMIN_PASSWORD` | — | 是 | admin 密码；等价于 `--password` |
+| `SEED_ADMIN_NICKNAME` | `管理员` | 否 | admin 昵称；等价于 `--nickname` |
+
+`--phone` 与 `--email` 至少提供一个。这些变量在 `config.Load()` 加载 `.env` 之前读取，**写在 `.env` 文件里不生效**，需在 shell 中导出，如：
+
+```bash
+SEED_ADMIN_PHONE=13800000000 SEED_ADMIN_PASSWORD=YourStrongPass make seed
+```
 
 ---
 

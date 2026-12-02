@@ -422,7 +422,7 @@
 | N-8 | 审计写入非事务且失败静默 | [admin/service.go#L205-L208](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/admin/service.go#L205-L208) 变更提交后才 `recordAudit`；[#L308-L332](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/admin/service.go#L308-L332) 失败只 `LogInternal` | 变更 + 审计同事务（repo 暴露 tx），或至少 `admin_audit_write_failed_total` + 告警 |
 | N-9 **已修复** | 登录/注册缺专用限流 | 已新增 `middleware.AuthRateLimit`（scope=auth，独立键空间，登录与注册共用额度）：[rate_limit.go#L92-L105](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/middleware/rate_limit.go#L92-L105)、[module.go#L32-L53](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/module.go#L32-L53)（缺中间件直接报错）。额度 `rate_limit.auth_per_minute` 默认 20，见 [config.go#L252-L264](file:///Users/pxiong/Code/personal/Studiory/backend/internal/config/config.go#L252-L264)、`base.yaml`/`production.yaml`；`RATE_LIMIT_AUTH_PER_MINUTE` 已进 `env-vars.md`/`.env.example`/k8s 清单 | 测试：`TestAuthRateLimit_StricterAndSeparateBucket`（共用桶、换 IP 重算、不写 ip 桶键）、`TestAuthModule_AppliesAuthRateLimit`（缺失报错、send-code 不占桶）、`TestLoad_AuthRateLimitEnvBinding`。账号哈希滑动窗口仍未做（本轮未纳入） |
 | N-10 **已修复** | bcrypt 成本固定 10 且无登录时 rehash | 目标 cost 提到 12 并集中为 `auth.PasswordHashCost`（[types.go#L33-L47](file:///Users/pxiong/Code/personal/Studiory/backend/internal/auth/types.go#L33-L47)）；登录成功后 `bcrypt.Cost(hash) < 目标` 才重新生成，经新增 CAS 查询 `UpdateUserPasswordIfUnchanged` 写库（[users.sql#L31-L38](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/sqlc/query/users.sql#L31-L38)），失败只记日志 | 测试：`TestLoginUpgradesLowCostHash`、`TestLoginSkipsUpgradeWhenCostIsCurrent`、`TestLoginSurvivesUpgradeFailure`、`TestUpgradePasswordHashSkipsWhenHashChanged`（并发改密不被回写）。注：改密与注册同样用 12，避免降级抖动 |
-| N-11 **已修复** | 配置项与文档无自动比对 | 实例：`DB_DRIVER` 曾长期未进 `env-vars.md`/`.env.example`；上一批三个 SMTP/发码超时键靠人工同步 | 已改为测试比对：`config/envdocs_test.go` 把 `envBindings`（+ 引导变量 `CONFIG_PATH`）与 `docs/env-vars.md`、`backend/.env.example` 做双向集合比对，漏写与过期均失败（含反向验证） |
+| N-11 **显式绑定项已与文档比对一致** | 配置项与文档无自动比对 | 实例：`DB_DRIVER` 曾长期未进 `env-vars.md`/`.env.example`；上一批三个 SMTP/发码超时键靠人工同步 | 已加测试：`config/envdocs_test.go` 对 `envBindings` + 非测试代码内 `os.Getenv`/`envOr` 字面量 与 `docs/env-vars.md`（只认表格首列）、`backend/.env.example`（仅 API 配置项）做双向集合比对，漏写与过期均失败。AutomaticEnv 派生别名（如 `DATABASE_PASSWORD`）存在且优先于显式绑定，但不在契约内，已在 env-vars.md 注明 |
 | N-12 **已修复** | 覆盖率门槛偏低 | 门槛 50% → 55%（[ci.yml#L176-L184](file:///Users/pxiong/Code/personal/Studiory/.github/workflows/ci.yml#L176-L184)）：按 CI 同款命令（`-race -covermode=atomic ./...`）实测 62.4%，且本机集成/e2e 会 skip，属保守下界；留约 7 个点余量避免轻微改动即红 | 暂不拆模块基线（关键包与整体水位接近，拆分会增加维护成本） |
 
 ### 7.6 建议处理顺序
@@ -432,7 +432,7 @@
 3. **N-7 已完成**（故障语义与可观测性，改动局部）。
 4. **N-8 审计事务化/指标**，同时决定是否把审计失败暴露给调用方。
 5. **P2-1 错误模型**（分模块）、**P2-3 OTel**、**P2-12 分页**按排期推进。
-6. N-11 已完成：配置-文档集合比对（N-9 / N-10 / N-12 此前已完成）。
+6. N-11 显式绑定项已与文档比对一致：覆盖 `envBindings` 与代码内直接读取的字面量；AutomaticEnv 派生别名不在契约内（文档已注明）。N-9 / N-10 / N-12 此前已完成。
 
 > 本节只做评估，未改动任何代码。
 
