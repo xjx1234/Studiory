@@ -115,6 +115,12 @@ func TestPhoneCanonicalizationUpgradePath(t *testing.T) {
 		t.Fatalf("latest mysql migration version: %v", err)
 	}
 
+	// 1 = 000002 的前一版；2 = 手机清洗迁移（也是撞号中止时失败的那一版）。
+	const (
+		beforePhoneMigration  = 1
+		phoneCleanupMigration = 2
+	)
+
 	db := openProbeConn(t)
 	t.Cleanup(func() {
 		resetSchemaState(t, db, head)
@@ -148,7 +154,7 @@ func TestPhoneCanonicalizationUpgradePath(t *testing.T) {
 			if _, err := db.Exec(`DELETE FROM users`); err != nil {
 				t.Fatalf("clear users: %v", err)
 			}
-			forceVersion(t, db, 1)
+			forceVersion(t, db, beforePhoneMigration)
 			id := insertPhone(t, db, in)
 			if err := applyToHead(t); err != nil {
 				t.Fatalf("upgrade 1->HEAD with %q: %v", in, err)
@@ -166,7 +172,7 @@ func TestPhoneCanonicalizationUpgradePath(t *testing.T) {
 		if _, err := db.Exec(`DELETE FROM users`); err != nil {
 			t.Fatalf("clear users: %v", err)
 		}
-		forceVersion(t, db, 1)
+		forceVersion(t, db, beforePhoneMigration)
 		insertPhone(t, db, "138-0013-8000")
 		insertPhone(t, db, "+86 13800138000")
 
@@ -175,7 +181,8 @@ func TestPhoneCanonicalizationUpgradePath(t *testing.T) {
 			t.Fatalf("撞号时 up err = %v, want 包含 phone collision after normalization", err)
 		}
 
-		// golang-migrate 在 Run 前把目标版本置 dirty；失败后版本表应停在 (head, dirty)。
+		// golang-migrate 在 Run 前把「即将执行的那一版」置 dirty；000002 撞号时
+		// 后续版本根本不会开始，版本表停在 (2, dirty=true)，不是 head。
 		var (
 			version uint
 			dirty   bool
@@ -183,8 +190,8 @@ func TestPhoneCanonicalizationUpgradePath(t *testing.T) {
 		if err := db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil {
 			t.Fatalf("read schema_migrations: %v", err)
 		}
-		if version != head || !dirty {
-			t.Errorf("撞号中止后版本表 = (%d, dirty=%v), want (%d, dirty=true)", version, dirty, head)
+		if version != phoneCleanupMigration || !dirty {
+			t.Errorf("撞号中止后版本表 = (%d, dirty=%v), want (%d, dirty=true)", version, dirty, phoneCleanupMigration)
 		}
 	})
 
@@ -228,8 +235,12 @@ func TestEmailCanonicalizationUpgradePath(t *testing.T) {
 		_ = db.Close()
 	})
 
-	// 2 = 000003 的前一个版本；后续版本不触碰 email，回放到 HEAD 的断言依然成立。
-	const beforeEmailMigration = 2
+	// 2 = 000003 的前一个版本；3 = 邮箱清洗迁移（也是撞号中止时失败的那一版）。
+	// 后续版本不触碰 email，回放到 HEAD 的断言依然成立。
+	const (
+		beforeEmailMigration  = 2
+		emailCleanupMigration = 3
+	)
 
 	t.Run("GoldenSamples", func(t *testing.T) {
 		raw, err := os.ReadFile(goldenEmailFile)
@@ -287,6 +298,8 @@ func TestEmailCanonicalizationUpgradePath(t *testing.T) {
 			t.Fatalf("撞号时 up err = %v, want 包含 email collision after normalization", err)
 		}
 
+		// golang-migrate 在 Run 前把「即将执行的那一版」置 dirty；000003 撞号时
+		// 版本表停在 (3, dirty=true)。不写 head：将来新增迁移时失败点不会跟着漂。
 		var (
 			version uint
 			dirty   bool
@@ -294,8 +307,8 @@ func TestEmailCanonicalizationUpgradePath(t *testing.T) {
 		if err := db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil {
 			t.Fatalf("read schema_migrations: %v", err)
 		}
-		if version != head || !dirty {
-			t.Errorf("撞号中止后版本表 = (%d, dirty=%v), want (%d, dirty=true)", version, dirty, head)
+		if version != emailCleanupMigration || !dirty {
+			t.Errorf("撞号中止后版本表 = (%d, dirty=%v), want (%d, dirty=true)", version, dirty, emailCleanupMigration)
 		}
 	})
 
