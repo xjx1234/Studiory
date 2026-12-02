@@ -58,9 +58,11 @@ func ApplyMigrations(db *sql.DB, driver string, fsys fs.FS, root string) error {
 	return nil
 }
 
-// ApplyMigrationsTo 把迁移链应用到 target 版本为止（等价于 migrate CLI 的
-// `migrate up <target>`），供行为回放测试构造「停在修复迁移之前的老库」：
-// 先迁到旧版本、写入存量脏数据，再用 ApplyMigrations 续跑到 HEAD。
+// ApplyMigrationsTo 从当前版本向上应用到 target 为止（等价于 migrate CLI 的
+// `migrate up <target>`）：不会越过 target，也绝不向下迁移——当前版本高于
+// target 时直接报错，而不是像 m.Migrate 那样回退。供行为回放测试构造
+// 「停在修复迁移之前的老库」：先迁到旧版本、写入存量脏数据，再用
+// ApplyMigrations 续跑到 HEAD。
 //
 // 断言与 ApplyMigrations 同款：dirty=false、version == target；
 // db 同样在结束时关闭，调用方不得复用。
@@ -71,8 +73,24 @@ func ApplyMigrationsTo(db *sql.DB, driver string, fsys fs.FS, root string, targe
 	}
 	defer func() { _, _ = m.Close() }()
 
-	if err := m.Migrate(target); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("migrate %q to version %d: %w", root, target, err)
+	curVersion, curDirty, err := m.Version()
+	if errors.Is(err, migrate.ErrNilVersion) {
+		curVersion, curDirty, err = 0, false, nil // 空库，从 nil 版本起迁移
+	}
+	if err != nil {
+		return fmt.Errorf("read current schema version: %w", err)
+	}
+	if curDirty {
+		return fmt.Errorf("schema_migrations version %d is dirty before migrating to %d", curVersion, target)
+	}
+	if curVersion > target {
+		return fmt.Errorf("schema version %d is ahead of target %d; ApplyMigrationsTo only migrates up", curVersion, target)
+	}
+
+	if curVersion < target {
+		if err := m.Migrate(target); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+			return fmt.Errorf("migrate %q to version %d: %w", root, target, err)
+		}
 	}
 
 	version, dirty, err := m.Version()
