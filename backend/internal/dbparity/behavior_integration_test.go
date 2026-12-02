@@ -165,7 +165,7 @@ var (
 		name:     "mysql",
 		driver:   "mysql",
 		root:     "mysql",
-		adminDSN: func() string { return myEnv.MigrationDSN },
+		adminDSN: func() string { return myEnv.AdminDSN },
 		dsnFor:   myDSNFor,
 	}
 )
@@ -180,11 +180,13 @@ func pgDSNFor(t *testing.T, dbName string) string {
 	return u.String()
 }
 
+// myDSNFor 基于 root 的 AdminDSN 切换到回放库：test 用户只在初始库上有授权，
+// 回放库的迁移与查询必须用 root（PG 侧 test 是超级用户，没有这个问题）。
 func myDSNFor(t *testing.T, dbName string) string {
 	t.Helper()
-	cfg, err := drivermysql.ParseDSN(myEnv.MigrationDSN)
+	cfg, err := drivermysql.ParseDSN(myEnv.AdminDSN)
 	if err != nil {
-		t.Fatalf("parse mysql dsn: %v", err)
+		t.Fatalf("parse mysql admin dsn: %v", err)
 	}
 	cfg.DBName = dbName
 	return cfg.FormatDSN()

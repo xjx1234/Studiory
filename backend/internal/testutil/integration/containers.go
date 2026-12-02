@@ -92,14 +92,18 @@ func (p *Postgres) Close(ctx context.Context) {
 }
 
 // MySQL 封装临时 MySQL 容器（迁移链已应用）。
-// 镜像版本 / 等待策略只在这里定义，repo 集成测试与结构对齐检查共用同一份，
+// 镜像版本 / 等待策略只在这里定义，repo 集成测试与结构/行为对齐检查共用同一份，
 // 避免两侧跑在不同 MySQL 版本上得出不同结论。
 type MySQL struct {
 	// DSN 应用用连接串：parseTime / loc / time_zone 已由 config.NormalizeMySQLDSN 归一。
 	DSN string
 	// MigrationDSN 打开 multiStatements，供迁移与结构查询直连（与生产 migrate 容器同款）。
 	MigrationDSN string
-	container    *tcmysql.MySQLContainer
+	// AdminDSN 是 root 连接（同样打开 multiStatements），只供测试内重建数据库：
+	// 官方镜像只把 test 用户授权在初始库（MYSQL_DATABASE）上，行为回放测试需要
+	// CREATE/DROP DATABASE 与回放库内迁移，不能把 test 提成全局管理员。
+	AdminDSN  string
+	container *tcmysql.MySQLContainer
 }
 
 // StartMySQL 启动 MySQL 8.4 并执行 migrations/mysql 迁移链。
@@ -135,6 +139,11 @@ func StartMySQL(ctx context.Context) (*MySQL, error) {
 		_ = container.Terminate(ctx)
 		return nil, fmt.Errorf("build migration dsn: %w", err)
 	}
+	adminDSN, err := mysqlAdminDSN(dsn)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		return nil, fmt.Errorf("build admin dsn: %w", err)
+	}
 
 	migDB, err := sql.Open("mysql", migrationDSN)
 	if err != nil {
@@ -148,7 +157,7 @@ func StartMySQL(ctx context.Context) (*MySQL, error) {
 	}
 	_ = migDB.Close()
 
-	return &MySQL{DSN: dsn, MigrationDSN: migrationDSN, container: container}, nil
+	return &MySQL{DSN: dsn, MigrationDSN: migrationDSN, AdminDSN: adminDSN, container: container}, nil
 }
 
 // MustStartMySQL 同 StartMySQL，失败时终止测试。
@@ -175,6 +184,19 @@ func mysqlMigrationDSN(normalized string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	cfg.MultiStatements = true
+	return cfg.FormatDSN(), nil
+}
+
+// mysqlAdminDSN 把归一化 DSN 切换成 root 连接（同样打开 multiStatements）。
+// 模块 v0.42.0 的 WithDefaultCredentials 在最后执行，会把 MYSQL_ROOT_PASSWORD
+// 设为 MYSQL_PASSWORD，所以 root 口令与 test 相同，这里只需换用户名。
+func mysqlAdminDSN(normalized string) (string, error) {
+	cfg, err := drivermysql.ParseDSN(normalized)
+	if err != nil {
+		return "", err
+	}
+	cfg.User = "root"
 	cfg.MultiStatements = true
 	return cfg.FormatDSN(), nil
 }
