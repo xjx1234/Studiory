@@ -2,29 +2,19 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
-
-// envReadPattern 描述一种「直接读取环境变量」的代码形态。
-// requireInTemplate 表示该变量是否应出现在 backend/.env.example（API 配置模板）：
-// cmd/seed 的 CLI 变量在 .env 加载之前读取、只能从 shell 导出，故只要求进文档。
-type envReadPattern struct {
-	re                *regexp.Regexp
-	requireInTemplate bool
-}
-
-var envReadPatterns = []envReadPattern{
-	// os.Getenv / os.LookupEnv 字面量调用（如 CONFIG_PATH）。
-	{regexp.MustCompile(`os\.(?:Getenv|LookupEnv)\("([A-Z][A-Z0-9_]*)"\)`), true},
-	// cmd/seed 的 envOr 辅助函数（如 SEED_ADMIN_PASSWORD）。
-	{regexp.MustCompile(`envOr\("([A-Z][A-Z0-9_]*)",`), false},
-}
 
 // directEnvReads 保存代码中直接读取的环境变量集合。
 type directEnvReads struct {
@@ -38,7 +28,13 @@ type directEnvReads struct {
 //
 // 覆盖范围（本测试承诺的契约）：
 //   - envBindings 中的显式绑定名；
-//   - 非测试代码里 os.Getenv / os.LookupEnv / envOr 的字面量读取。
+//   - 非测试代码里 os.Getenv / os.LookupEnv / envOr 的字面量读取
+//     （AST 精确匹配调用，注释或字符串里出现的同名文本不算）。
+//
+// 文档侧约定：变量名需出现在表格首列（`NAME` 或 `NAME=value`）；其他单元格
+// 只认无歧义的 `NAME=value` 写法（裸大写词如 `TLS` 可能是术语，不算）；
+// 正文散文不参与。独立 module 检出（无仓库 .git）时跳过 docs 比对，
+// 覆盖降为仅 backend/.env.example。
 //
 // 不在范围内：viper AutomaticEnv 按 YAML 键派生的别名（database.password →
 // DATABASE_PASSWORD 等）。别名真实存在且优先级高于显式绑定，但不属于对外契约，
@@ -51,7 +47,7 @@ func TestEnvVarsDocumented(t *testing.T) {
 	// envBindings」，测试却依旧通过。这里显式防止静默失效。
 	for _, anchor := range []string{"CONFIG_PATH", "SEED_ADMIN_PASSWORD"} {
 		if !direct.all[anchor] {
-			t.Fatalf("扫描未发现直接读取的 %s：envReadPatterns 已失效，请更新测试", anchor)
+			t.Fatalf("扫描未发现直接读取的 %s：scanDirectEnvReads 支持的调用形态已失配，请更新测试", anchor)
 		}
 	}
 
@@ -91,14 +87,21 @@ func TestEnvVarsDocumented(t *testing.T) {
 	})
 }
 
-// scanDirectEnvReads 扫描 backend 模块内非测试 Go 文件中直接读取环境变量的字面量。
-// backend 是独立 module，包目录的上一级（../..）即 module 根。
+// scanDirectEnvReads 用 AST 扫描 backend 模块内非测试 Go 文件中直接读取环境变量的
+// 字面量调用。支持的调用形态：
+//   - os.Getenv("NAME") / os.LookupEnv("NAME") → 须进 docs 与 .env.example；
+//   - envOr("NAME", ...)（cmd/seed 的辅助函数）→ 只要求进 docs
+//     （这些变量在 .env 加载之前读取、只能从 shell 导出）。
+//
+// 新增其他读取封装时需同步扩展本函数，否则新变量对测试不可见（锚点断言只覆盖
+// 已知变量，不能替代这一点）。
 func scanDirectEnvReads(t *testing.T, moduleRoot string) directEnvReads {
 	t.Helper()
 	res := directEnvReads{
 		all:        make(map[string]bool),
 		inTemplate: make(map[string]bool),
 	}
+	fset := token.NewFileSet()
 	err := filepath.WalkDir(moduleRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -113,18 +116,35 @@ func scanDirectEnvReads(t *testing.T, moduleRoot string) directEnvReads {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return err
+			return fmt.Errorf("解析 %s: %w", path, err)
 		}
-		for _, p := range envReadPatterns {
-			for _, m := range p.re.FindAllStringSubmatch(string(raw), -1) {
-				res.all[m[1]] = true
-				if p.requireInTemplate {
-					res.inTemplate[m[1]] = true
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				pkg, ok := fun.X.(*ast.Ident)
+				if !ok || pkg.Name != "os" || (fun.Sel.Name != "Getenv" && fun.Sel.Name != "LookupEnv") {
+					return true
+				}
+				if name, ok := callStringArg(call, 0); ok {
+					res.all[name] = true
+					res.inTemplate[name] = true
+				}
+			case *ast.Ident:
+				if fun.Name != "envOr" {
+					return true
+				}
+				if name, ok := callStringArg(call, 0); ok {
+					res.all[name] = true
 				}
 			}
-		}
+			return true
+		})
 		return nil
 	})
 	if err != nil {
@@ -133,9 +153,26 @@ func scanDirectEnvReads(t *testing.T, moduleRoot string) directEnvReads {
 	return res
 }
 
-// parseDocTableEnvs 只解析 Markdown 表格行首列里反引号包裹的变量名
-// （支持 `NAME` 与 `NAME=value` 两种写法）。正文散文不参与，
-// 避免未来正文出现 `TLS`、`HTTP` 等全大写词时被误判为废弃变量。
+// callStringArg 取调用第 i 个参数；仅接受字符串字面量。
+func callStringArg(call *ast.CallExpr, i int) (string, bool) {
+	if len(call.Args) <= i {
+		return "", false
+	}
+	lit, ok := call.Args[i].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// parseDocTableEnvs 只解析 docs/env-vars.md 的 Markdown 表格：
+//   - 首列认反引号包裹的 `NAME` 与 `NAME=value`（变量必须在此出现才算文档化）；
+//   - 其他列只认 `NAME=value`（裸大写词可能是 `TLS` 这类术语，避免误判为废弃变量）；
+//   - 正文散文不参与。
 //
 // backend 是独立 module：只拷贝 backend 运行时仓库文档不存在，跳过比对；
 // 但仓库根标记（.git）存在而文档缺失，说明文档被移动或改名，必须失败。
@@ -150,10 +187,11 @@ func parseDocTableEnvs(t *testing.T, docsPath string) map[string]bool {
 		if _, statErr := os.Stat(filepath.Join(repoRoot, ".git")); statErr == nil {
 			t.Fatalf("仓库根存在 .git 但 %s 缺失：文档被移动或改名？(%v)", docsPath, err)
 		}
-		t.Skipf("未找到 %s（独立模块检出？），跳过文档比对", docsPath)
+		t.Skipf("未找到 %s 且仓库根无 .git（独立 module 检出）：跳过 docs 比对，本次覆盖降为仅 backend/.env.example", docsPath)
 	}
 
-	token := regexp.MustCompile("`([A-Z][A-Z0-9_]*)(?:=[^`]*)?`")
+	nameOrAssign := regexp.MustCompile("`([A-Z][A-Z0-9_]*)(?:=[^`]*)?`")
+	assignOnly := regexp.MustCompile("`([A-Z][A-Z0-9_]*)=")
 	envs := make(map[string]bool)
 	for _, line := range strings.Split(string(raw), "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
@@ -163,8 +201,13 @@ func parseDocTableEnvs(t *testing.T, docsPath string) map[string]bool {
 		if len(cells) < 3 {
 			continue // 需要至少「首列 + 一个内容列」
 		}
-		for _, m := range token.FindAllStringSubmatch(cells[1], -1) {
+		for _, m := range nameOrAssign.FindAllStringSubmatch(cells[1], -1) {
 			envs[m[1]] = true
+		}
+		for _, cell := range cells[2:] {
+			for _, m := range assignOnly.FindAllStringSubmatch(cell, -1) {
+				envs[m[1]] = true
+			}
 		}
 	}
 	return envs
@@ -187,7 +230,7 @@ func assertEnvSets(t *testing.T, surface string, documented, expected map[string
 	sort.Strings(missing)
 	sort.Strings(stale)
 	if len(missing) > 0 {
-		t.Errorf("%s 缺少代码在用的环境变量（补进文档/模板）：%v", surface, missing)
+		t.Errorf("%s 缺少代码在用的环境变量（文档需出现在表格首列，模板需为 NAME= 行）：%v", surface, missing)
 	}
 	if len(stale) > 0 {
 		t.Errorf("%s 中的环境变量代码已不再使用（删除或核对拼写）：%v", surface, stale)
