@@ -1,6 +1,6 @@
 //go:build integration
 
-package schemaparity
+package dbparity
 
 import (
 	"context"

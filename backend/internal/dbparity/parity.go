@@ -1,4 +1,4 @@
-// Package schemaparity 校验 PostgreSQL 与 MySQL 两套迁移终态的结构对齐。
+// Package dbparity 校验 PostgreSQL 与 MySQL 两套迁移终态的结构对齐。
 //
 // 本文件只含纯逻辑（类型归一、结构比对），不依赖 Docker；查询两侧
 // information_schema 的集成测试在 parity_integration_test.go（//go:build integration）。
@@ -16,7 +16,7 @@
 //     语义由各自的集成测试（TestCheckConstraints）兜底。
 //   - 字符集/排序规则：MySQL utf8mb4_unicode_ci 的天然大小写不敏感
 //     对应 PG 000005 的 lower(email) 表达式索引，属于机制差异而非结构差异。
-package schemaparity
+package dbparity
 
 import (
 	"fmt"

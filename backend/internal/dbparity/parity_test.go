@@ -1,4 +1,4 @@
-package schemaparity
+package dbparity
 
 import (
 	"strings"
