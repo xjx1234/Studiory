@@ -23,18 +23,23 @@ import (
 	"time"
 
 	"backend/internal/repo"
+	"backend/internal/repo/bunstore"
 	"backend/internal/testutil/integration"
 	"backend/migrations"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 )
 
 var (
-	testStore *Store
+	testStore    *Store
+	testBunStore *bunstore.Store
 	// testDB 供共享 conformance 夹具直连 SQL；迁移句柄会被 ApplyMigrations
 	// 关闭，不能复用，因此迁移完成后另行打开。
 	testDB *sql.DB
@@ -87,9 +92,18 @@ func TestMain(m *testing.M) {
 
 	testStore = NewStore(pool)
 
+	bunSQL, err := sql.Open("pgx", dsn)
+	if err != nil {
+		pool.Close()
+		_ = testDB.Close()
+		_ = container.Terminate(ctx)
+		log.Fatalf("open bun connection: %v", err)
+	}
+	testBunStore = bunstore.New(bun.NewDB(bunSQL, pgdialect.New()), testStore)
+
 	code := m.Run()
 
-	pool.Close()
+	testBunStore.Close()
 	_ = testDB.Close()
 	_ = container.Terminate(ctx)
 	os.Exit(code)

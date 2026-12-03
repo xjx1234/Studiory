@@ -23,6 +23,14 @@ func TestRepoConformance(t *testing.T) {
 			WaitForLockWaiters: pollLockWaiters,
 		})
 	})
+	t.Run("bun", func(t *testing.T) {
+		conformance.Run(t, conformance.Env{
+			Storage:            testBunStore,
+			DB:                 testDB,
+			BlockUsers:         blockConformanceUsers,
+			WaitForLockWaiters: pollLockWaiters,
+		})
+	})
 }
 
 func blockConformanceUsers(ctx context.Context, ids ...uuid.UUID) (func() error, error) {
