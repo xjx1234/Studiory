@@ -35,7 +35,8 @@ import (
 
 var (
 	testStore *Store
-	// testDB 是 database/sql 句柄，供迁移与共享 conformance 夹具使用；Store 仍使用 pgxpool。
+	// testDB 供共享 conformance 夹具直连 SQL；迁移句柄会被 ApplyMigrations
+	// 关闭，不能复用，因此迁移完成后另行打开。
 	testDB *sql.DB
 )
 
@@ -71,10 +72,15 @@ func TestMain(m *testing.M) {
 		_ = container.Terminate(ctx)
 		log.Fatalf("apply migrations: %v", err)
 	}
-	testDB = migDB
+	testDB, err = sql.Open("postgres", dsn)
+	if err != nil {
+		_ = container.Terminate(ctx)
+		log.Fatalf("open conformance connection: %v", err)
+	}
 
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
+		_ = testDB.Close()
 		_ = container.Terminate(ctx)
 		log.Fatalf("connect pool: %v", err)
 	}
