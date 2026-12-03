@@ -192,7 +192,7 @@ func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetU
 		case errors.Is(err, repo.ErrNotFound):
 			return nil, errcode.ErrNotFound
 		case errors.Is(err, repo.ErrLastAdmin):
-			// 守卫在 SQL 内完成：会让系统失去最后一个可用管理员的降权被拒绝。
+			// 守卫在仓储层短事务内完成：锁定全部 active admin 后再检查/更新。
 			return nil, errcode.ErrLastAdmin
 		}
 		s.LogInternal(ctx, "UpdateRole update", err,

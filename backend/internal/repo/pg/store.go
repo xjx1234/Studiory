@@ -18,6 +18,7 @@ import (
 type Store struct {
 	pool *pgxpool.Pool
 	q    *sqlcgen.Queries
+	tx   pgx.Tx
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
@@ -28,7 +29,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 func (s *Store) Users() repo.UserRepo {
-	return &userRepo{q: s.q}
+	return &userRepo{q: s.q, pool: s.pool, tx: s.tx}
 }
 
 func (s *Store) OAuth() repo.OAuthRepo {
@@ -78,5 +79,6 @@ func (s *Store) WithTx(tx pgx.Tx) *Store {
 	return &Store{
 		pool: s.pool,
 		q:    s.q.WithTx(tx),
+		tx:   tx,
 	}
 }

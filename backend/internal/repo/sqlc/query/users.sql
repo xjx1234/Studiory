@@ -46,37 +46,20 @@ WHERE id = $1
 RETURNING *;
 
 -- name: UpdateUserRole :one
--- “最后一个管理员”保护：只有「目标当前是 active admin，且目标是唯一的 active admin」
--- 这一种情况才拦截。目标是普通用户 / 已禁用账号时不受限制——否则库里一个 admin 都没有时，
--- 连普通用户的改角色请求都会被拒（集成测试踩到过这个回归）。
-UPDATE users AS target
+-- “最后一个管理员”守卫在 repo 层完成：UpdateRole 先锁定全部 active admin 行，
+-- 再根据当前 active admin 数量决定是否放行。这里只做普通更新。
+UPDATE users
 SET role = $2,
     updated_at = now()
-WHERE target.id = $1
-  AND ($2 = 'admin'
-       OR target.role <> 'admin'
-       OR target.status <> 'active'
-       OR EXISTS (SELECT 1
-                  FROM users AS other
-                  WHERE other.id <> target.id
-                    AND other.role = 'admin'
-                    AND other.status = 'active'))
+WHERE id = $1
 RETURNING *;
 
 -- name: UpdateUserStatus :one
--- 同样只拦截「禁用唯一 active admin」，其余（含禁用普通用户）照常放行。
-UPDATE users AS target
+-- 守卫同样在 repo 层完成，见 UpdateUserRole 的说明。
+UPDATE users
 SET status = $2,
     updated_at = now()
-WHERE target.id = $1
-  AND ($2 = 'active'
-       OR target.role <> 'admin'
-       OR target.status <> 'active'
-       OR EXISTS (SELECT 1
-                  FROM users AS other
-                  WHERE other.id <> target.id
-                    AND other.role = 'admin'
-                    AND other.status = 'active'))
+WHERE id = $1
 RETURNING *;
 
 -- name: ListUsers :many

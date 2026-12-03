@@ -10,6 +10,7 @@ sql:
       - "migrations/000005_identity_canonical.up.sql"
       - "migrations/000006_admin_audit_logs.up.sql"
       - "migrations/000007_identity_canonical_phone.up.sql"
+      - "migrations/000008_users_role_status_index.up.sql"
     queries:
       - "internal/repo/sqlc/query"
     gen:

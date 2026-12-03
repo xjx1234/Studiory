@@ -264,7 +264,8 @@ func TestSetStatus_SelfReactivateAllowed(t *testing.T) {
 }
 
 // TestUpdateRole_RejectsDemotingLastAdmin 降权最后一个 active admin 必须被拒绝。
-// 守卫与 UPDATE 在同一条 SQL 内完成，不存在“先查后改”的竞态窗口。
+// FakeUserRepo 在 UpdateRole 内模拟仓储守卫；真实 repo 用短事务锁定全部 active admin
+// 后检查/更新，不存在“先查后改”的竞态窗口。
 func TestUpdateRole_RejectsDemotingLastAdmin(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	admin := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())

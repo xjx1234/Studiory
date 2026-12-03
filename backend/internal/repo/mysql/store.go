@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"backend/internal/repo"
 
@@ -13,9 +14,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	adminTxMaxAttempts = 3
+	adminTxRetryDelay  = 10 * time.Millisecond
+)
+
 type Store struct {
 	db *sql.DB
 	q  executor
+	tx *sql.Tx
 }
 
 type executor interface {
@@ -26,7 +33,9 @@ type executor interface {
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db, q: db} }
 
-func (s *Store) Users() repo.UserRepo           { return &userRepo{q: s.q} }
+func (s *Store) Users() repo.UserRepo {
+	return &userRepo{db: s.db, q: s.q, tx: s.tx}
+}
 func (s *Store) OAuth() repo.OAuthRepo          { return &oauthRepo{q: s.q} }
 func (s *Store) Todos() repo.TodoRepo           { return &todoRepo{q: s.q} }
 func (s *Store) Audit() repo.AdminAuditRepo     { return &auditRepo{q: s.q} }
@@ -34,12 +43,14 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 func (s *Store) Close()                         { _ = s.db.Close() }
 
 func (s *Store) WithUserOAuthTx(ctx context.Context, fn func(repo.UserRepo, repo.OAuthRepo) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	// 与 withAdminTx 同用 READ COMMITTED：调用方可能在同一事务内执行后台守卫，
+	// 而 OAuth 建号流程不依赖 REPEATABLE READ 的快照语义。
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	txStore := &Store{db: s.db, q: tx}
+	txStore := &Store{db: s.db, q: tx, tx: tx}
 	if err := fn(txStore.Users(), txStore.OAuth()); err != nil {
 		return err
 	}
@@ -67,11 +78,20 @@ func userColumns(prefix string) string {
 	}, ","+prefix)
 }
 
-type userRepo struct{ q executor }
+type userRepo struct {
+	db *sql.DB
+	q  executor
+	tx *sql.Tx
+}
 
 func (r *userRepo) GetByID(ctx context.Context, id uuid.UUID) (*repo.User, error) {
-	return scanUser(r.q.QueryRowContext(ctx, `SELECT `+userColumns("")+` FROM users WHERE id=? LIMIT 1`, id.String()))
+	return r.getByIDOn(ctx, r.q, id)
 }
+
+func (r *userRepo) getByIDOn(ctx context.Context, q executor, id uuid.UUID) (*repo.User, error) {
+	return scanUser(q.QueryRowContext(ctx, `SELECT `+userColumns("")+` FROM users WHERE id=? LIMIT 1`, id.String()))
+}
+
 func (r *userRepo) GetByPhone(ctx context.Context, phone string) (*repo.User, error) {
 	return scanUser(r.q.QueryRowContext(ctx, `SELECT `+userColumns("")+` FROM users WHERE phone=? LIMIT 1`, phone))
 }
@@ -109,44 +129,144 @@ func (r *userRepo) UpdateProfile(ctx context.Context, id uuid.UUID, nickname, av
 	return r.update(ctx, id, `UPDATE users SET nickname=?, avatar=?, updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`, nickname, avatar, id.String())
 }
 func (r *userRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) (*repo.User, error) {
-	// 子查询读取的 users 用派生表包一层：MySQL 不允许 UPDATE 的 WHERE 子查询直接引用目标表
-	// （错误 1093），派生表会被物化，从而既避开限制又能读到同一时刻的其他管理员状态。
-	return r.updateGuarded(ctx, id,
-		`UPDATE users SET role=?, updated_at=CURRENT_TIMESTAMP(6)
-		 WHERE id=?
-		   AND (?='admin' OR role<>'admin' OR status<>'active' OR EXISTS (
-		       SELECT 1 FROM (SELECT id, role, status FROM users) AS other
-		       WHERE other.id<>? AND other.role='admin' AND other.status='active'))`,
-		role, id.String(), role, id.String())
-}
-func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*repo.User, error) {
-	return r.updateGuarded(ctx, id,
-		`UPDATE users SET status=?, updated_at=CURRENT_TIMESTAMP(6)
-		 WHERE id=?
-		   AND (?='active' OR role<>'admin' OR status<>'active' OR EXISTS (
-		       SELECT 1 FROM (SELECT id, role, status FROM users) AS other
-		       WHERE other.id<>? AND other.role='admin' AND other.status='active'))`,
-		status, id.String(), status, id.String())
-}
+	var updated *repo.User
+	err := r.withAdminTx(ctx, func(q executor) error {
+		active, err := lockActiveAdminIDs(ctx, q)
+		if err != nil {
+			return err
+		}
+		if _, isActiveAdmin := active[id.String()]; isActiveAdmin && role != repo.RoleAdmin && len(active) == 1 {
+			return repo.ErrLastAdmin
+		}
 
-// updateGuarded 执行带“最后一个管理员”守卫的更新：
-// 0 行受影响时回查用户，存在则说明守卫拒绝（ErrLastAdmin），不存在则是 ErrNotFound。
-func (r *userRepo) updateGuarded(ctx context.Context, id uuid.UUID, query string, args ...any) (*repo.User, error) {
-	res, err := r.q.ExecContext(ctx, query, args...)
-	if err != nil {
-		return nil, wrapErr(err)
-	}
-	n, err := res.RowsAffected()
+		if _, err := q.ExecContext(ctx,
+			`UPDATE users SET role=?, updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`,
+			role, id.String()); err != nil {
+			return wrapErr(err)
+		}
+		u, err := r.getByIDOn(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		updated = u
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if n == 0 {
-		if _, getErr := r.GetByID(ctx, id); getErr != nil {
-			return nil, getErr
+	return updated, nil
+}
+
+func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*repo.User, error) {
+	var updated *repo.User
+	err := r.withAdminTx(ctx, func(q executor) error {
+		active, err := lockActiveAdminIDs(ctx, q)
+		if err != nil {
+			return err
 		}
-		return nil, repo.ErrLastAdmin
+		if _, isActiveAdmin := active[id.String()]; isActiveAdmin && status != repo.StatusActive && len(active) == 1 {
+			return repo.ErrLastAdmin
+		}
+
+		if _, err := q.ExecContext(ctx,
+			`UPDATE users SET status=?, updated_at=CURRENT_TIMESTAMP(6) WHERE id=?`,
+			status, id.String()); err != nil {
+			return wrapErr(err)
+		}
+		u, err := r.getByIDOn(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		updated = u
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return r.GetByID(ctx, id)
+	return updated, nil
+}
+
+// withAdminTx 在事务内串行化后台角色/状态变更。
+// 所有 active admin 行按 id 顺序加行锁：并发降权/禁用不同管理员时，后一个事务
+// 必须等前一个提交后重新读取「还有多少 active admin」，避免两个事务各自基于
+// 旧快照同时放行，最终把系统里的管理员清零。
+//
+// 本地事务使用 READ COMMITTED：REPEATABLE READ 下「没有任何 active admin」的
+// SELECT ... FOR UPDATE 会留下 gap lock，两个并发晋升普通用户的事务随后各自
+// 插入 active admin 索引项时可能互相死锁（1213）。RC 不取 gap lock，已存在
+// active admin 时的行锁串行化保持不变；剩余死锁由 retryOnDeadlock 重试，
+// 此时整个事务已被 InnoDB 回滚，重跑闭包是安全的。
+func (r *userRepo) withAdminTx(ctx context.Context, fn func(executor) error) error {
+	if r.tx != nil {
+		// 调用方持有事务边界与隔离级别，无法在这里安全地重试整个事务；
+		// 当前 WithUserOAuthTx 也使用 READ COMMITTED，不会走 RR 的 gap-lock 路径。
+		return fn(r.tx)
+	}
+	return retryOnDeadlock(ctx, func() error {
+		return r.runAdminTx(ctx, fn)
+	})
+}
+
+func (r *userRepo) runAdminTx(ctx context.Context, fn func(executor) error) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func retryOnDeadlock(ctx context.Context, fn func() error) error {
+	var err error
+	for attempt := 1; attempt <= adminTxMaxAttempts; attempt++ {
+		err = fn()
+		if !isMySQLDeadlock(err) {
+			return err
+		}
+		if attempt == adminTxMaxAttempts {
+			break
+		}
+
+		timer := time.NewTimer(time.Duration(attempt) * adminTxRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
+}
+
+func isMySQLDeadlock(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1213
+}
+
+// lockActiveAdminIDs 锁定全部 active admin 行并按 id 排序，返回其 id 集合。
+// 锁顺序固定，避免两个并发管理操作以相反顺序加锁而互相等待。
+func lockActiveAdminIDs(ctx context.Context, q executor) (map[string]struct{}, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT id FROM users WHERE role=? AND status=? ORDER BY id FOR UPDATE`,
+		repo.RoleAdmin, repo.StatusActive)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	active := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		active[id] = struct{}{}
+	}
+	return active, rows.Err()
 }
 func (r *userRepo) update(ctx context.Context, id uuid.UUID, query string, args ...any) (*repo.User, error) {
 	if _, err := r.q.ExecContext(ctx, query, args...); err != nil {

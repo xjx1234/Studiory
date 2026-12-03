@@ -42,8 +42,10 @@ type UserRepo interface {
 	List(ctx context.Context, params *ListUsersParams) ([]*User, error)
 	Count(ctx context.Context, keyword, status string) (int64, error)
 	// UpdateRole 修改角色。若目标当前是最后一个 active admin，而 role 又不再是 admin，
-	// 返回 ErrLastAdmin 且不做修改（守卫与更新在同一条 SQL 内完成，避免先查后改的竞态）。
+	// 返回 ErrLastAdmin 且不做修改。规则在 repo 实现内通过锁定全部 active admin 行、
+	// 在短事务中完成检查与更新，避免并发降权不同管理员造成写偏斜。
 	UpdateRole(ctx context.Context, id uuid.UUID, role string) (*User, error)
-	// UpdateStatus 修改状态。禁用最后一个 active admin 同样返回 ErrLastAdmin。
+	// UpdateStatus 修改状态。禁用最后一个 active admin 同样返回 ErrLastAdmin，
+	// 与 UpdateRole 使用同一套 active admin 行锁串行化。
 	UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*User, error)
 }

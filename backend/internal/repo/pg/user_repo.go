@@ -11,14 +11,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type userRepo struct {
-	q *sqlcgen.Queries
+	q    *sqlcgen.Queries
+	pool *pgxpool.Pool
+	tx   pgx.Tx
 }
 
 func (r *userRepo) GetByID(ctx context.Context, id uuid.UUID) (*repo.User, error) {
-	row, err := r.q.GetUserByID(ctx, pgtype.UUID{Bytes: to16(id), Valid: true})
+	return r.getByIDOn(ctx, r.q, id)
+}
+
+func (r *userRepo) getByIDOn(ctx context.Context, q *sqlcgen.Queries, id uuid.UUID) (*repo.User, error) {
+	row, err := q.GetUserByID(ctx, pgtype.UUID{Bytes: to16(id), Valid: true})
 	if err != nil {
 		return nil, wrapErr(err)
 	}
@@ -127,37 +134,120 @@ func (r *userRepo) Count(ctx context.Context, keyword, status string) (int64, er
 }
 
 func (r *userRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) (*repo.User, error) {
-	row, err := r.q.UpdateUserRole(ctx, &sqlcgen.UpdateUserRoleParams{
-		ID:   pgtype.UUID{Bytes: to16(id), Valid: true},
-		Role: role,
+	var updated *repo.User
+	err := r.withAdminTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
+		active, err := lockActiveAdminIDs(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, isActiveAdmin := active[id]; isActiveAdmin && role != repo.RoleAdmin && len(active) == 1 {
+			return repo.ErrLastAdmin
+		}
+
+		row, err := q.UpdateUserRole(ctx, &sqlcgen.UpdateUserRoleParams{
+			ID:   pgtype.UUID{Bytes: to16(id), Valid: true},
+			Role: role,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				u, getErr := r.getByIDOn(ctx, q, id)
+				if getErr != nil {
+					return getErr
+				}
+				updated = u
+				return nil
+			}
+			return wrapErr(err)
+		}
+		updated = userFromRow(row)
+		return nil
 	})
 	if err != nil {
-		return nil, r.updateGuardErr(ctx, id, err)
+		return nil, err
 	}
-	return userFromRow(row), nil
+	return updated, nil
 }
 
 func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*repo.User, error) {
-	row, err := r.q.UpdateUserStatus(ctx, &sqlcgen.UpdateUserStatusParams{
-		ID:     pgtype.UUID{Bytes: to16(id), Valid: true},
-		Status: status,
+	var updated *repo.User
+	err := r.withAdminTx(ctx, func(tx pgx.Tx, q *sqlcgen.Queries) error {
+		active, err := lockActiveAdminIDs(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, isActiveAdmin := active[id]; isActiveAdmin && status != repo.StatusActive && len(active) == 1 {
+			return repo.ErrLastAdmin
+		}
+
+		row, err := q.UpdateUserStatus(ctx, &sqlcgen.UpdateUserStatusParams{
+			ID:     pgtype.UUID{Bytes: to16(id), Valid: true},
+			Status: status,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				u, getErr := r.getByIDOn(ctx, q, id)
+				if getErr != nil {
+					return getErr
+				}
+				updated = u
+				return nil
+			}
+			return wrapErr(err)
+		}
+		updated = userFromRow(row)
+		return nil
 	})
 	if err != nil {
-		return nil, r.updateGuardErr(ctx, id, err)
+		return nil, err
 	}
-	return userFromRow(row), nil
+	return updated, nil
 }
 
-// updateGuardErr 区分 UpdateUserRole/UpdateUserStatus 的两种 0 行情况：
-// 守卫条件不满足与记录不存在在 SQL 层都是“没有匹配行”，必须回查一次才能给出正确语义。
-func (r *userRepo) updateGuardErr(ctx context.Context, id uuid.UUID, err error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		if _, getErr := r.GetByID(ctx, id); getErr != nil {
-			return getErr
-		}
-		return repo.ErrLastAdmin
+// withAdminTx 在事务内串行化后台角色/状态变更。
+// 所有 active admin 行按 id 顺序加行锁：并发降权/禁用不同管理员时，后一个事务
+// 必须等前一个提交后重新读取「还有多少 active admin」，避免两个事务各自基于
+// 旧快照同时放行，最终把系统里的管理员清零。
+func (r *userRepo) withAdminTx(ctx context.Context, fn func(pgx.Tx, *sqlcgen.Queries) error) error {
+	if r.tx != nil {
+		// 已在调用方事务内（例如 WithUserOAuthTx）：复用事务，由调用方提交。
+		return fn(r.tx, r.q)
 	}
-	return wrapErr(err)
+
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(tx, r.q.WithTx(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// lockActiveAdminIDs 锁定全部 active admin 行并按 id 排序，返回其 id 集合。
+// 锁顺序固定，避免两个并发管理操作以相反顺序加锁而互相等待。
+func lockActiveAdminIDs(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]struct{}, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT id FROM users WHERE role = $1 AND status = $2 ORDER BY id FOR UPDATE`,
+		repo.RoleAdmin, repo.StatusActive,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	active := make(map[uuid.UUID]struct{})
+	for rows.Next() {
+		var raw pgtype.UUID
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if raw.Valid {
+			active[uuid.UUID(raw.Bytes)] = struct{}{}
+		}
+	}
+	return active, rows.Err()
 }
 
 // wrapErr 将底层 PostgreSQL/pgx 错误转换为 repo 层稳定错误。
