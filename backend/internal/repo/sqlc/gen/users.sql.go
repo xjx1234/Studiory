@@ -76,11 +76,13 @@ func (q *Queries) CreateUser(ctx context.Context, arg *CreateUserParams) (*User,
 const getUserByEmail = `-- name: GetUserByEmail :one
 SELECT id, phone, email, password_hash, nickname, avatar, role, created_at, updated_at, status
 FROM users
-WHERE email = $1
+WHERE lower(email) = lower($1)
 LIMIT 1
 `
 
-func (q *Queries) GetUserByEmail(ctx context.Context, email pgtype.Text) (*User, error) {
+// 与 000005 的 lower(email) 唯一索引、MySQL 的 utf8mb4_unicode_ci 对齐：
+// 邮箱是大小写不敏感标识，查询也必须用 lower() 归一，不能依赖调用方一定传小写。
+func (q *Queries) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	row := q.db.QueryRow(ctx, getUserByEmail, email)
 	var i User
 	err := row.Scan(

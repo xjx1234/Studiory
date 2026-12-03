@@ -41,7 +41,7 @@ func (r *userRepo) GetByPhone(ctx context.Context, phone string) (*repo.User, er
 }
 
 func (r *userRepo) GetByEmail(ctx context.Context, email string) (*repo.User, error) {
-	row, err := r.q.GetUserByEmail(ctx, pgtype.Text{String: email, Valid: true})
+	row, err := r.q.GetUserByEmail(ctx, email)
 	if err != nil {
 		return nil, wrapErr(err)
 	}

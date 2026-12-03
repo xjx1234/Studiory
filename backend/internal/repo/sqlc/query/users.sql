@@ -11,9 +11,11 @@ WHERE phone = $1
 LIMIT 1;
 
 -- name: GetUserByEmail :one
+-- 与 000005 的 lower(email) 唯一索引、MySQL 的 utf8mb4_unicode_ci 对齐：
+-- 邮箱是大小写不敏感标识，查询也必须用 lower() 归一，不能依赖调用方一定传小写。
 SELECT *
 FROM users
-WHERE email = $1
+WHERE lower(email) = lower(sqlc.arg(email))
 LIMIT 1;
 
 -- name: CreateUser :one

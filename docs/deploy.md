@@ -207,9 +207,10 @@ docker run --rm \
 
 ### 阻塞性迁移的前置检查
 
-**检查什么**：会被唯一索引或迁移预检拦下的历史数据只有两类——归一化后相同的邮箱、归一化后相同的手机号。
+**检查什么**：PostgreSQL 侧会被唯一索引或迁移预检拦下的历史数据有两类——归一化后相同的邮箱、归一化后相同的手机号。
 归一化口径与服务层一致：邮箱是 `lower(btrim(email))`；手机号先去非数字字符，再依次剥 `0086` / `86` 前缀
-（仅当剩余部分匹配 `1[3-9]\d{9}`，避免误改其他国家号码）。
+（仅当剩余部分匹配 `1[3-9]\d{9}`，避免误改其他国家号码）。MySQL 侧另有 `000005` 的 role/status
+大小写枚举预检，见下文「MySQL 部署」。
 
 **发布前怎么跑**：**存在存量库时必须先跑**（每次要执行 000005 / 000007 的环境都要跑，不是一次性动作）。
 两个脚本都是只读查询、口径与迁移预检完全一致，不要在别处复制 SQL：
@@ -223,7 +224,7 @@ psql "$DATABASE_URL" -f scripts/check_email_collisions.sql
 K8s 见[部署步骤第 3.5 步](#部署步骤示例)；compose 一键栈见 `docker-compose.yml` 的 `migrate` 服务注释；
 本地开发在 `make migrate-up` 前手动跑一次（命令会提示）。
 
-以上脚本是 PostgreSQL 专用（`psql` + PG 语法）；MySQL 的等价预检内嵌在 `000002`/`000003` 迁移里，
+以上脚本是 PostgreSQL 专用（`psql` + PG 语法）；MySQL 的等价预检内嵌在 `000002`/`000003`/`000005` 迁移里，
 见下文「MySQL 部署」。
 
 **撞了怎么处置**：人工决定每组保留哪一行——登录频率高、绑定 OAuth、业务数据多的账号优先保留。
@@ -273,7 +274,7 @@ migrate -path backend/migrations -database "$DATABASE_URL" up
 
 **迁移执行**
 
-MySQL 迁移在 `backend/migrations/mysql/`（`000001` 压缩快照 + `000002`/`000003` 清洗），与 PG 的
+MySQL 迁移在 `backend/migrations/mysql/`（`000001` 为压缩快照，之后按版本追加清洗/索引/标识列语义迁移），与 PG 的
 `backend/migrations/` 互不影响。K8s 迁移 Job 与本地 CLI 都要把 `-path` 指向该子目录：
 
 ```bash
@@ -296,18 +297,27 @@ migrate ... force 1
 migrate ... up
 ```
 
-- 失败版本取决于哪条迁移中止：`000002`（手机号）→ `2 (dirty)`；`000003`（邮箱）→ `3 (dirty)`。
+- 失败版本取决于哪条迁移中止：`000002`（手机号）→ `2 (dirty)`；`000003`（邮箱）→ `3 (dirty)`；
+  `000005`（role/status 或 provider 存在旧 ci 语义允许的大小写变体）→ `5 (dirty)`。
   示例按 `000002` 失败写成 `force 1`，实际以 `version` 输出为准，不要照抄数字。
 - 不要把 `force` 到失败版本本身当解决办法：跳过 `000002`，存量手机号仍是带分隔符/国家码的写法，
   服务层按裸 11 位查不到；跳过 `000003`，存量邮箱的前导空格等脏数据不会被清洗
-  （大小写重复由 `utf8mb4_unicode_ci` 唯一键兜住，但空格变体仍查不到）。
+  （大小写重复由 `utf8mb4_unicode_ci` 唯一键兜住，但空格变体仍查不到）；
+  跳过 `000005`，password_hash/open_id/provider/role/status 仍按 ci 比较，CAS 可能命中错误
+  hash、大小写不同的 OAuth 身份会互相覆盖，服务层统一转小写的 provider 也可能查不到历史绑定。
+
+`000005` 会调整 users/user_oauth 身份列的排序规则并重建 CHECK。MySQL 不保证仅改 collation 的
+`MODIFY COLUMN` 一定使用 `INPLACE`/`LOCK=NONE`，尤其列上有索引或唯一键时；上线前应在
+目标版本与数据量上验证实际 DDL 算法和持锁时间，必要时安排维护窗口。该迁移的
+CHECK `DROP`/`ADD` 会先查 `information_schema`：若在 drop 约束后中断，按上面的 dirty
+流程 `force` 到前一版重跑即可，不会因约束已缺失而再次失败。
 
 **阻塞性预检**
 
 PG 的 `scripts/check_phone_collisions.sql` / `check_email_collisions.sql` 是 psql 专用只读脚本，
-MySQL 部署不适用。MySQL 侧预检内置在 `000002`/`000003` 迁移里：先建临时存储过程做只读检查，
-撞号时 `SIGNAL` 输出归一化后的值与冲突 id 并中止（发生在任何 `UPDATE` 之前），失败即 dirty，
-按上一节处置。
+MySQL 部署不适用。MySQL 侧预检内置在 `000002`/`000003`/`000005` 迁移里：先建临时存储过程做只读检查，
+撞号、发现 role/status 大小写变体或非小写 provider 时 `SIGNAL` 输出冲突值并中止（发生在任何
+`UPDATE`/`ALTER` 之前），失败即 dirty，按上一节处置。
 
 **权限**
 
@@ -315,7 +325,7 @@ MySQL 部署不适用。MySQL 侧预检内置在 `000002`/`000003` 迁移里：�
 
 | 账号 | 所需权限 | 推导 |
 |------|----------|------|
-| 迁移账号 | 库级 `CREATE` / `ALTER` / `DROP` / `INDEX` / `REFERENCES`；`schema_migrations` 与业务表上的 `SELECT` / `INSERT` / `UPDATE` / `DELETE`；`CREATE ROUTINE` + `ALTER ROUTINE`。`GRANT ALL PRIVILEGES ON app.*` 一次覆盖 | 建表/索引/外键需要 DDL 与 `REFERENCES`；清洗迁移需要读写 `users`；版本表由驱动维护；`000002`/`000003` 用临时存储过程承载 `SIGNAL` 预检，`CREATE PROCEDURE` / `DROP PROCEDURE` 分别要求 `CREATE ROUTINE` / `ALTER ROUTINE` |
+| 迁移账号 | 库级 `CREATE` / `ALTER` / `DROP` / `INDEX` / `REFERENCES`；`schema_migrations` 与业务表上的 `SELECT` / `INSERT` / `UPDATE` / `DELETE`；`CREATE ROUTINE` + `ALTER ROUTINE`。`GRANT ALL PRIVILEGES ON app.*` 一次覆盖 | 建表/索引/外键需要 DDL 与 `REFERENCES`；清洗迁移需要读写 `users`；版本表由驱动维护；`000002`/`000003`/`000005` 用临时存储过程承载 `SIGNAL` 预检，`CREATE PROCEDURE` / `DROP PROCEDURE` 分别要求 `CREATE ROUTINE` / `ALTER ROUTINE` |
 | 应用账号 | 表级 `SELECT` / `INSERT` / `UPDATE` / `DELETE` | 运行期不执行 DDL，也不调用存储过程 |
 
 **本地与一键栈**

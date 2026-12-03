@@ -17,8 +17,9 @@
 //     时间默认值的表达式写法也不同。
 //   - CHECK 约束：两侧表达同一语义的语法差异大（如 IN 列表 vs 展开），
 //     语义由各自的集成测试（TestCheckConstraints）兜底。
-//   - 字符集/排序规则：MySQL utf8mb4_unicode_ci 的天然大小写不敏感
-//     对应 PG 000005 的 lower(email) 表达式索引，属于机制差异而非结构差异。
+//   - 字符集/排序规则：MySQL 仅 email 保留 utf8mb4_unicode_ci（对应 PG 000005 的
+//     lower(email) 表达式索引）；password_hash/open_id/provider/role/status 使用
+//     utf8mb4_bin，与 PG 的大小写敏感语义一致。
 package dbparity
 
 import (
