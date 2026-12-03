@@ -111,11 +111,11 @@
 | GORM | ❌ | ❌ | ❌ | 内置 `AutoMigrate` 非版本化；官方文档建议切 Atlas 或 gormigrate |
 | sqlc / jet / upper/db / go-zero / xorm | ❌ | ❌ | ❌ | 均不管版本化（xorm 的 `Sync2` 是结构同步，不是迁移） |
 | Atlas（独立） | ✅ | ✅ | ✅ | `atlas.sum` + `migrate lint`（破坏性变更分析） |
-| **本仓库** | ⚠️ | ⚠️ | ⚠️ | PG 7 个版本，MySQL 3 个版本（`000001` 压缩快照 + `000002`/`000003` 清洗迁移）；不可变性靠 tag 闸门脚本，非文件级校验 |
+| **本仓库** | ⚠️ | ⚠️ | ⚠️ | PG 与 MySQL 两套迁移目录分别单调追加（MySQL 从压缩快照起点维护）；不可变性靠 tag 闸门脚本，非文件级校验 |
 
 依据：[bun Migrations](https://bun.uptrace.dev/guide/migrations.html)、[ent Versioned Migrations](https://entgo.io/docs/versioned-migrations/)、[Atlas Migration Directory Integrity](https://atlasgo.dev/concepts/migration-directory-integrity)、[Atlas `migrate hash`](https://atlasgo.io/versioned/new)、[GORM Migration / Atlas 集成](https://gorm.io/docs/migration.html)、[Atlas lint analyzers](https://atlasgo.io/lint/analyzers)。
 
-> 本仓库已有事实：`backend/migrations/` 下有 `000001`~`000007` 的 PG 迁移；`backend/migrations/mysql/` 从压缩快照起点维护（`000001` 对齐 PG 终态，`000002`/`000003` 补齐手机号/邮箱清洗）。结构比对已进 CI 且跑绿（`db-parity`，information_schema dump）；双引擎行为回放已接入同一闸门、待推送后 CI 首次验证。迁移内容仍是两份手写方言文本、无 checksum。
+> 本仓库已有事实：`backend/migrations/`（PG）与 `backend/migrations/mysql/` 各自维护单调迁移链；MySQL 从压缩快照起点追加，后续版本补齐手机号/邮箱清洗、索引与标识列大小写语义。结构比对已进 CI 且跑绿（`db-parity`，information_schema dump）；双引擎行为回放已接入同一闸门、待推送后 CI 首次验证。迁移内容仍是两份手写方言文本、无 checksum。
 
 ### 4.5 多数据源
 

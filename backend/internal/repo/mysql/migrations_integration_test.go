@@ -54,7 +54,7 @@ func resetSchemaState(t *testing.T, db *sql.DB, head uint) {
 	if _, err := db.Exec(`DELETE FROM users`); err != nil {
 		t.Fatalf("clear users: %v", err)
 	}
-	for _, proc := range []string{"tmp_assert_no_phone_collision", "tmp_assert_no_email_collision"} {
+	for _, proc := range []string{"tmp_assert_no_phone_collision", "tmp_assert_no_email_collision", "tmp_assert_identity_enum_lowercase"} {
 		if _, err := db.Exec(`DROP PROCEDURE IF EXISTS ` + proc); err != nil {
 			t.Fatalf("drop probe procedure %s: %v", proc, err)
 		}
@@ -333,4 +333,51 @@ func TestEmailCanonicalizationUpgradePath(t *testing.T) {
 			t.Errorf("重跑后 email = %q, want alice@example.com", got)
 		}
 	})
+}
+
+// TestIdentityCollationPartialCheckDropIsIdempotent 模拟 000005 在「已删掉一个
+// CHECK、还没重建」时中断后的重跑：MySQL 多语句迁移不是事务性的，重跑必须按
+// information_schema 跳过已缺失的约束，继续完成 MODIFY 与重建，而不是再次卡在
+// DROP CHECK 上。
+func TestIdentityCollationPartialCheckDropIsIdempotent(t *testing.T) {
+	head, err := integration.LatestVersion(migrations.FS, "mysql")
+	if err != nil {
+		t.Fatalf("latest mysql migration version: %v", err)
+	}
+
+	db := openProbeConn(t)
+	t.Cleanup(func() {
+		resetSchemaState(t, db, head)
+		_ = db.Close()
+	})
+
+	// 4 = 000005 的前一版。
+	const beforeIdentityCollation = 4
+
+	if _, err := db.Exec(`DELETE FROM users`); err != nil {
+		t.Fatalf("clear users: %v", err)
+	}
+	forceVersion(t, db, beforeIdentityCollation)
+	if _, err := db.Exec(`ALTER TABLE users DROP CHECK chk_users_role`); err != nil {
+		t.Fatalf("simulate partial check drop: %v", err)
+	}
+	if err := applyToHead(t); err != nil {
+		t.Fatalf("rerun 000005 after partial check drop: %v", err)
+	}
+
+	for _, name := range []string{"chk_users_role", "chk_users_status"} {
+		var n int
+		if err := db.QueryRow(`
+			SELECT COUNT(*)
+			  FROM information_schema.table_constraints
+			 WHERE table_schema = DATABASE()
+			   AND table_name = 'users'
+			   AND constraint_name = ?
+			   AND constraint_type = 'CHECK'`, name).Scan(&n); err != nil {
+			t.Fatalf("read constraint %s: %v", name, err)
+		}
+		if n != 1 {
+			t.Errorf("constraint %s count = %d, want 1", name, n)
+		}
+	}
 }

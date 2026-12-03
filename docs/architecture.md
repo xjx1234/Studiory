@@ -80,9 +80,11 @@ Client
 ### 1. 数据库
 
 ```bash
-# 新建 migration：编号取当前最大编号 +1（仓库现有迁移到 000007）
-backend/migrations/000008_orders.up.sql
-backend/migrations/000008_orders.down.sql
+# 新建 migration：编号取当前最大编号 +1（PG 与 mysql/ 两套各自单调）
+#   ls backend/migrations/*.up.sql | sort -V | tail -1
+#   ls backend/migrations/mysql/*.up.sql | sort -V | tail -1
+backend/migrations/<next>_orders.up.sql
+backend/migrations/<next>_orders.down.sql
 ```
 
 执行 `migrate up` 后，把新文件加入 `backend/sqlc.yaml` 的 `schema` 列表。
