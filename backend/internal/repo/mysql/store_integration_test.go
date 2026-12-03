@@ -151,10 +151,15 @@ func disableActiveAdmins(t *testing.T, ctx context.Context) {
 // 用 root 连接读取全局等待；test 用户没有 PROCESS 权限时看不到其他会话。
 func waitForLockWaiters(t *testing.T, ctx context.Context, want int) {
 	t.Helper()
+	if err := pollLockWaiters(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+}
 
+func pollLockWaiters(ctx context.Context, want int) error {
 	db, err := sql.Open("mysql", testAdminDSN)
 	if err != nil {
-		t.Fatalf("open admin connection: %v", err)
+		return err
 	}
 	defer func() { _ = db.Close() }()
 
@@ -165,14 +170,14 @@ func waitForLockWaiters(t *testing.T, ctx context.Context, want int) {
 			SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID)
 			  FROM performance_schema.data_lock_waits`).Scan(&n)
 		if err == nil && n >= want {
-			return
+			return nil
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %d lock waiters: last count = %d, err = %v", want, n, err)
+			return fmt.Errorf("timed out waiting for %d lock waiters: last count = %d, err = %v", want, n, err)
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for lock waiters: %v", ctx.Err())
+			return fmt.Errorf("waiting for lock waiters: %w", ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}

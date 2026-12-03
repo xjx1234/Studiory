@@ -33,7 +33,11 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-var testStore *Store
+var (
+	testStore *Store
+	// testDB 是 database/sql 句柄，供迁移与共享 conformance 夹具使用；Store 仍使用 pgxpool。
+	testDB *sql.DB
+)
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
@@ -67,6 +71,7 @@ func TestMain(m *testing.M) {
 		_ = container.Terminate(ctx)
 		log.Fatalf("apply migrations: %v", err)
 	}
+	testDB = migDB
 
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -79,6 +84,7 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	pool.Close()
+	_ = testDB.Close()
 	_ = container.Terminate(ctx)
 	os.Exit(code)
 }
@@ -155,21 +161,26 @@ func createTestUser(t *testing.T, role string) *repo.User {
 // 不靠固定 sleep 猜测两个请求何时到达数据库。
 func waitForLockWaiters(t *testing.T, ctx context.Context, want int) {
 	t.Helper()
+	if err := pollLockWaiters(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+}
 
+func pollLockWaiters(ctx context.Context, want int) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var n int
 		err := testStore.Pool().QueryRow(ctx,
 			`SELECT COUNT(DISTINCT pid) FROM pg_locks WHERE NOT granted`).Scan(&n)
 		if err == nil && n >= want {
-			return
+			return nil
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %d lock waiters: last count = %d, err = %v", want, n, err)
+			return fmt.Errorf("timed out waiting for %d lock waiters: last count = %d, err = %v", want, n, err)
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for lock waiters: %v", ctx.Err())
+			return fmt.Errorf("waiting for lock waiters: %w", ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
