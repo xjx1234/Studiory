@@ -220,6 +220,9 @@ func (r *userRepo) runAdminTx(ctx context.Context, fn func(executor) error) erro
 	return tx.Commit()
 }
 
+// retryOnDeadlock 只重试 InnoDB 死锁（1213）：死锁时整个事务已被回滚，重跑闭包安全。
+// 锁等待超时（1205）不在此列——它默认要等 innodb_lock_wait_timeout（默认 50s）才返回，
+// 重试只会放大尾延迟；若目标环境调短了超时、需要吸收瞬时锁等待，应单独评估重试上限。
 func retryOnDeadlock(ctx context.Context, fn func() error) error {
 	var err error
 	for attempt := 1; attempt <= adminTxMaxAttempts; attempt++ {

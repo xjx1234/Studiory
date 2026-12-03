@@ -315,6 +315,28 @@ func TestIdentityCaseSensitivity(t *testing.T) {
 	users := testStorage.Users()
 	oauth := testStorage.OAuth()
 
+	// 本用例会写入 'WeChat' 这类混合大小写 provider；删用户会级联清掉绑定，
+	// 避免同包后续的 000005 回放被 provider 预检挡住。
+	var created []uuid.UUID
+	t.Cleanup(func() {
+		if len(created) == 0 {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		placeholders := make([]string, len(created))
+		args := make([]any, len(created))
+		for i, id := range created {
+			placeholders[i] = "?"
+			args[i] = id.String()
+		}
+		if _, err := testDB.ExecContext(cleanupCtx,
+			`DELETE FROM users WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...); err != nil {
+			t.Errorf("cleanup identity users: %v", err)
+		}
+	})
+
 	// CAS：expected hash 仅大小写不同不得命中。
 	hash := "AbC-Hash"
 	phone := uniquePhone()
@@ -324,6 +346,7 @@ func TestIdentityCaseSensitivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create CAS user: %v", err)
 	}
+	created = append(created, u.ID)
 	ok, err := users.UpdatePasswordIfUnchanged(ctx, u.ID, "abc-hash", "wrong-hash")
 	if err != nil {
 		t.Fatalf("CAS(wrong case): %v", err)
@@ -348,7 +371,9 @@ func TestIdentityCaseSensitivity(t *testing.T) {
 
 	// open_id：仅大小写不同的绑定是两个身份，不能互相命中唯一键。
 	u1 := createUserWithRole(t, repo.RoleUser)
+	created = append(created, u1.ID)
 	u2 := createUserWithRole(t, repo.RoleUser)
+	created = append(created, u2.ID)
 	if _, err := oauth.CreateOAuth(ctx, u1.ID, "wechat", "OpenID-Case"); err != nil {
 		t.Fatalf("CreateOAuth(OpenID-Case): %v", err)
 	}
@@ -366,7 +391,9 @@ func TestIdentityCaseSensitivity(t *testing.T) {
 
 	// provider：同样按大小写区分，不能把 'WeChat' 与 'wechat' 当成同一个绑定。
 	u3 := createUserWithRole(t, repo.RoleUser)
+	created = append(created, u3.ID)
 	u4 := createUserWithRole(t, repo.RoleUser)
+	created = append(created, u4.ID)
 	if _, err := oauth.CreateOAuth(ctx, u3.ID, "WeChat", "provider-case-openid"); err != nil {
 		t.Fatalf("CreateOAuth(WeChat): %v", err)
 	}
