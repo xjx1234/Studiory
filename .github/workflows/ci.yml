@@ -125,9 +125,17 @@ jobs:
       - name: Integration tests (repo layer)
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" pg-integration go test -tags=integration -count=1 ./internal/repo/pg/...
 
+      - name: Integration tests (repo factory / PostgreSQL)
+        # factory 的 PG 分支：句柄选择、连接池参数映射、Close 后不可用。
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" factory-pg-integration go test -tags=integration -count=1 -run '^TestFactoryPostgres$' ./internal/repo/factory/...
+
       - name: Integration tests (mysql repo layer)
         # 与 PG 侧同源的关键行为：OAuth JOIN、UTC 时间戳、CHECK 约束
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mysql-integration go test -tags=integration -count=1 ./internal/repo/mysql/...
+
+      - name: Integration tests (repo factory / MySQL)
+        # factory 的 MySQL 分支：Options → MaxOpenConns、句柄生命周期。
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" factory-mysql-integration go test -tags=integration -count=1 -run '^TestFactoryMySQL$' ./internal/repo/factory/...
 
       - name: Integration tests (db parity PG vs MySQL)
         # 结构同形：表/列/语义类型/可空性/主键/索引列序/FK 动作（internal/dbparity/parity.go）。

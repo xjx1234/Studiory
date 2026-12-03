@@ -9,11 +9,12 @@ Client
   → internal/http（Router + Middleware + Handler）
   → internal/service（业务用例）
   → internal/repo（数据访问接口）
-  → internal/repo/pg + sqlcgen（PostgreSQL）
+  → internal/repo/factory（按 DB_DRIVER 装配具体实现）
+  → internal/repo/pg + sqlcgen（PostgreSQL）/ internal/repo/mysql（手写 SQL）
   → Redis / 外部服务（在 service 或 store 层使用）
 ```
 
-装配发生在 `internal/app/app.go`：创建连接 → `pg.NewStore` → 构造各 `Service` → 填入 `http.Deps` → `http.NewRouter`。
+装配发生在 `internal/app/app.go`：调用 `internal/repo/factory.Open` 创建连接与 `repo.Storage` → 构造各 `Service` → 填入 `http.Deps` → `http.NewRouter`。`cmd/seed` 复用同一工厂，不再各自维护驱动分支。
 
 ## 目录职责
 
@@ -35,9 +36,10 @@ Client
 
 管理操作还有两条跨模块约束：
 
-- **最后一个管理员保护**：`UpdateRole` / `UpdateStatus` 的守卫直接写在 SQL 的 `WHERE` 里
-  （降权/禁用后必须仍存在 `role='admin' AND status='active'` 的其他账号），守卫不满足时更新 0 行，
-  repo 返回 `repo.ErrLastAdmin`，service 映射为 409。先查后改会留下竞态窗口，不要把守卫挪回 service。
+- **最后一个管理员保护**：`UpdateRole` / `UpdateStatus` 在 repo 内用短事务锁定全部 active admin 行
+  （按 `id` 排序 `FOR UPDATE`）后检查并更新；仅当仍存在其他 `role='admin' AND status='active'` 账号时
+  才允许降权/禁用，否则返回 `repo.ErrLastAdmin`，service 映射为 409。先查后改或把守卫放回单条 SQL
+  都会留下并发窗口，不要把守卫挪回 service。
 - **操作审计**：改角色 / 改状态成功后向 `admin_audit_logs` 追加一条记录
   （`operator_id`、`target_id`、`action`、`before_value`、`after_value`）。表只追加，不提供 UPDATE/DELETE；
   审计写失败不回滚已生效的业务变更，但会记录内部错误日志，便于事后补录。
@@ -61,8 +63,11 @@ Client
 
 - `types.go`：领域实体（与 DB 解耦的 struct）。
 - `user_repo.go` 等：Repository **接口**。
+- `factory/`：唯一装配点，按 `DB_DRIVER` 选择 `pg` / `mysql`，返回 `repo.Storage`；业务侧不得直接引用具体实现子包。
 - `pg/`：PostgreSQL 实现，内部使用 `sqlcgen.Queries`。
+- `mysql/`：MySQL 实现，手写 SQL。
 - `sqlc/query/*.sql`：手写 SQL，`-- name: Xxx` 注解。
+- 分层约束由 `constraints_test.go` 强制：bun 只允许出现在本层；禁止 `bun/migrate`（迁移仍由 golang-migrate 执行）；`factory` 只允许组合根（`internal/app`、`cmd`）引用；`service`/`http` 不得直接依赖 `internal/store`；`repo.Storage` 方法集冻结。
 
 ### `pkg/`
 
@@ -104,13 +109,14 @@ cd backend && sqlc generate
 ### 3. Repo
 
 - `internal/repo/order_repo.go` — 接口
-- `internal/repo/pg/order_repo.go` — 实现
-- 在 `pg/store.go` 暴露 `Orders() repo.OrderRepo`
+- `internal/repo/pg/order_repo.go` — PG 实现（sqlc）
+- `internal/repo/mysql/store.go` — MySQL 实现（手写 SQL）
+- 在 `pg/store.go` 与 `mysql/store.go` 暴露 `Orders() repo.OrderRepo`
 
 ### 4. Service
 
 - `internal/service/order/service.go` — 接口 + 实现
-- 在 `internal/app/app.go` 中 `orderservice.New(pgStore.Orders())` 并注入 `http.Deps`
+- 在 `internal/app/app.go` 中 `orderservice.New(storage.Orders())` 并注入 `http.Deps`
 
 ### 5. HTTP
 

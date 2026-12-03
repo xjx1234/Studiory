@@ -70,17 +70,17 @@ type Module interface {
 
 ```go
 func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, error) {
-    // 1. 连接基础设施
-    pool := store.NewPostgres(ctx, cfg.DatabaseURL, ...)
-    rdb  := store.NewRedis(ctx, cfg.RedisURL, ...)
+    // 1. 连接基础设施：DB 由仓储工厂按 DB_DRIVER 装配
+    opened, err := storagefactory.Open(ctx, ..., logger)
+    rdb := store.NewRedis(ctx, cfg.RedisURL, ...)
 
-    // 2. 创建 Repo 层（sqlc store）
-    pgStore := pg.NewStore(pool)
+    // 2. 取 Repo 层（pg/mysql 具体实现由工厂选择）
+    storage := opened.Storage
 
     // 3. 创建 Service 层（Option 模式注入依赖）
-    authSvc := authservice.New(pgStore.Users(), rdb,
+    authSvc := authservice.New(storage.Users(), rdb,
         authservice.WithTokenIssuer(tokenIssuer),
-        authservice.WithOAuthRepo(pgStore.OAuth()),
+        authservice.WithOAuthRepo(storage.OAuth()),
         authservice.WithSessionStore(sessionStore),
         authservice.WithLogger(logger),
         // ... 更多 Option
@@ -1206,7 +1206,7 @@ func (m OrderModule) Register(v1 *gin.RouterGroup) error {
 
 ```go
 // internal/app/app.go
-orderSvc := orderservice.New(pgStore.Orders(),
+orderSvc := orderservice.New(storage.Orders(),
     orderservice.WithLogger(logger),
 )
 

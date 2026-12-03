@@ -15,8 +15,7 @@ import (
 	"backend/internal/metrics"
 	"backend/internal/oauth"
 	"backend/internal/repo"
-	mysqlrepo "backend/internal/repo/mysql"
-	"backend/internal/repo/pg"
+	storagefactory "backend/internal/repo/factory"
 	"backend/internal/sender"
 	adminservice "backend/internal/service/admin"
 	authservice "backend/internal/service/auth"
@@ -57,37 +56,21 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 
 	tokenIssuer := auth.NewTokenIssuer(cfg.JWTSecret, cfg.JWTAccessTokenTTL, cfg.JWTRefreshTokenTTL)
 
-	var (
-		err     error
-		storage repo.Storage
-		pool    *pgxpool.Pool
-		sqlDB   *sql.DB
-	)
-	if cfg.DBDriver == "mysql" {
-		sqlDB, err = store.NewMySQL(ctx, cfg.DatabaseURL, store.MySQLOptions{
-			MaxOpenConns:    cfg.DBMaxConns,
-			MaxIdleConns:    cfg.DBMinConns,
-			ConnMaxIdleTime: cfg.DBMaxConnIdle,
-			ConnMaxLifetime: cfg.DBMaxConnLife,
-		}, logger)
-		if err == nil {
-			storage = mysqlrepo.NewStore(sqlDB)
-		}
-	} else {
-		pool, err = store.NewPostgres(ctx, cfg.DatabaseURL, store.PostgresOptions{
-			MaxConns:         cfg.DBMaxConns,
-			MinConns:         cfg.DBMinConns,
-			MaxConnIdle:      cfg.DBMaxConnIdle,
-			MaxConnLife:      cfg.DBMaxConnLife,
-			StatementTimeout: cfg.DBStatementTimeout,
-		}, logger)
-		if err == nil {
-			storage = pg.NewStore(pool)
-		}
-	}
+	opened, err := storagefactory.Open(ctx, storagefactory.Options{
+		Driver:           cfg.DBDriver,
+		DatabaseURL:      cfg.DatabaseURL,
+		MaxConns:         cfg.DBMaxConns,
+		MinConns:         cfg.DBMinConns,
+		ConnMaxIdleTime:  cfg.DBMaxConnIdle,
+		ConnMaxLifetime:  cfg.DBMaxConnLife,
+		StatementTimeout: cfg.DBStatementTimeout,
+	}, logger)
 	if err != nil {
 		return nil, err
 	}
+	storage := opened.Storage
+	pool := opened.PGPool
+	sqlDB := opened.SQLDB
 
 	rdb, err := store.NewRedis(ctx, cfg.RedisURL, store.RedisOptions{
 		PoolSize:     cfg.RedisPoolSize,
