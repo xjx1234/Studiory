@@ -381,18 +381,18 @@
 
 ### 7.3 P1（应尽快处理）
 
-#### P1-1 MySQL 双驱动治理：仍未动，缺口比首轮更大
+#### P1-1 MySQL 双驱动治理：已决策保留并收口（2026-12-03）
 
-| 证据 | 说明 |
-|------|------|
-| `backend/migrations/mysql/` 只有 `000001_init_schema.up/down.sql` | PG 已到 `000007`。000001 里手工补了 `status` 与 `admin_audit_logs`（注释自称「与 PG 侧对齐」），但 `000004` 索引优化、`000005` 的 `lower(email)` 唯一索引与邮箱清洗、`000007` 的手机号清洗**都没有 MySQL 版本** |
-| [store.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/mysql/store.go) 287 行 + [audit_repo.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/mysql/audit_repo.go) | MySQL 侧是手写 SQL，PG 侧是 sqlc 生成；`List`/`Count` 的 LIKE 条件、最后管理员守卫（`updateGuarded`）各写一遍，靠人肉同步 |
-| `scripts/check_phone_collisions.sql` | 只有 PG 版；MySQL 存量库没有等价的撞号预检 |
-| `DB_DRIVER` 使用处：`config.go`、`Makefile`、`docker-compose.yml` 三个 profile | `docs/env-vars.md` 与 `backend/.env.example` **仍无该条目** |
+**决策记录（2026-12-03，取代首轮「删或留」二选一）**
 
-**影响**：全新 MySQL 库能跑（CI 有 `mysql repo layer` 集成 job），但存量 MySQL 库升级后手机号仍是带分隔符写法，服务层按裸 11 位查不到 → 老用户登录失败；`database.statement_timeout` 在 MySQL 驱动下也不生效（`env-vars.md` 已注明，但没有任何替代手段）；`utf8mb4_unicode_ci` 的唯一键语义（大小写不敏感、重音不敏感、`ß`≈`ss`）与 PG `lower(email)` 不同，同一邮箱可能「一边能注册、一边报已存在」。
+1. **保留 MySQL**：MySQL 与 PG 同为测试目标，不再讨论删除。治理方式改为「压缩快照起点 + 双引擎行为闸门」。
+2. **迁移模型**：`migrations/mysql/000001` 是压缩快照起点；此后变更按 MySQL 自身编号追加，不为 PG `000003`–`000007` 逐号回填。未来 PG 迁移按需补 MySQL 孪生，语义由 `internal/dbparity` 与双引擎行为对比锁定。
+3. **范围**：`users`/`auth` 作为脚手架能力保留并文档化；`todos` 是唯一可移除的示例模块。
+4. **技术路线**：不引入 GORM；关系型运行时统一走 bun 四步计划（约束 → `users` 纵切 → 逐模块替换 → 删除 sqlc）。ent 仅在 bun 触雷后做有界对比，不并行投入。
 
-**建议**：二选一，不要继续半套。A. 删（推荐）：移除 mysql store、`migrations/mysql`、compose 三个 profile、Makefile 分支、CI job 与 `database.driver`。B. 保留则收口：补 `000004~000007` 的 MySQL 等价 DDL（含清洗与唯一索引）、补 MySQL 撞号预检、把 MySQL 纳入迁移升级测试、文档补 `DB_DRIVER` 并明确「实验特性，不承诺存量升级」。
+**已落地证据**：MySQL 迁移已覆盖手机号/邮箱清洗、`(role,status)` 索引、身份列 collation 与 provider 预检；升级回放测试与 `dbparity` 结构/行为对比已进 CI；`DB_DRIVER` 已进 `docs/env-vars.md`、`backend/.env.example` 与 `docs/deploy.md`。
+
+**剩余治理项**（不阻塞决策）：README 仍只描述 PG，缺「选择数据库」章节；MySQL 语句超时未实现（P1-5 遗留）；sqlc 仍为 PG-only，按四步计划在最后一步删除。
 
 #### P1-2 手机号归一化三份口径已实际漂移（上一轮只评估，本轮升级为待修）
 
@@ -427,7 +427,7 @@
 
 ### 7.6 建议处理顺序
 
-1. **P1-1 先决策**（删 MySQL 还是收口）；选保留就先补 MySQL 迁移与预检，否则后续每次迁移都会加深漂移。
+1. **P1-1 已决策**（保留 MySQL，压缩快照模型 + bun 四步计划）；下一步落地第 1 步「约束与组合根」，再进 `users` 纵切。
 2. **P1-2 口径黄金表 + 合并预检脚本**（改动小、防回归收益高）。
 3. **N-7 已完成**（故障语义与可观测性，改动局部）。
 4. **N-8 审计事务化/指标**，同时决定是否把审计失败暴露给调用方。
