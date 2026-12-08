@@ -55,8 +55,8 @@
 | `DB_PASSWORD` | — | 否 | 密码 |
 | `DB_NAME` | `app` | 否 | 数据库名 |
 | `DB_SSL_MODE` | `disable` | 否 | `disable` / `require` / `verify-full` |
-| `DB_MAX_CONNS` | `20` | 否 | 最大连接数 |
-| `DB_MIN_CONNS` | `2` | 否 | 最小空闲连接数 |
+| `DB_MAX_CONNS` | `20` | 否 | 连接池总预算；PG 过渡期在 bun 主池与 legacy 小池间显式切分，总和不超过该值，实际值见启动日志 |
+| `DB_MIN_CONNS` | `2` | 否 | 最小空闲连接数；PG 过渡期只作用于 bun 主池的空闲上限，legacy 池不预建空闲连接 |
 | `DB_MAX_CONN_IDLE` | `10m` | 否 | 空闲连接最大存活时间 |
 | `DB_MAX_CONN_LIFE` | `1h` | 否 | 连接最大存活时间 |
 | `DB_STATEMENT_TIMEOUT` | `3s` | 否 | PostgreSQL `statement_timeout`（连接建立时下发），防止慢查询长期占用连接池；`0` 表示不设置。MySQL 驱动下当前不生效 |

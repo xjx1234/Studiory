@@ -58,15 +58,33 @@ metrics:
 - 非 0 表示限流计数只在单个副本内生效：**多副本部署下实际阈值≈配置值 × 副本数**，
   429 会比预期少得多。降级同时打 `logger.Error`，因此关掉指标（`metrics.enabled=false`）也看得见。
 
-### PostgreSQL 连接池（pgxpool）
+### PostgreSQL 连接池（pgxpool，过渡期 legacy 小池）
 
 | 指标 | 类型 | 说明 |
 |------|------|------|
 | `pgxpool_total_conns` | gauge | 当前连接总数 |
 | `pgxpool_idle_conns` | gauge | 空闲连接数 |
 | `pgxpool_acquired_conns` | gauge | 已占用连接数 |
-| `pgxpool_max_conns` | gauge | 最大连接数 |
+| `pgxpool_max_conns` | gauge | 最大连接数（该池分到的预算） |
 | `pgxpool_acquire_total` | counter | 累计获取连接次数 |
+
+PostgreSQL 过渡期为双池：`pgxpool_*` 只覆盖 legacy 小池（Todos/Audit），
+users/OAuth 的 bun 主池走下一节的 `database_sql_*`，两组指标不会重名。
+
+### SQL 连接池（database/sql，bun 主池 / MySQL）
+
+| 指标 | 类型 | 说明 |
+|------|------|------|
+| `database_sql_open_connections` | gauge | 当前打开连接数 |
+| `database_sql_max_open_connections` | gauge | 最大打开连接数（该池分到的预算） |
+| `database_sql_in_use_connections` | gauge | 已占用连接数 |
+| `database_sql_idle_connections` | gauge | 空闲连接数 |
+| `database_sql_wait_count_total` | counter | 等待连接累计次数 |
+| `database_sql_wait_duration_seconds_total` | counter | 等待连接累计耗时 |
+
+两个池的总预算由 `DB_MAX_CONNS` 显式切分：legacy 约占 1/4 且至少 1，其余给 bun 主池，
+总和不超过 `DB_MAX_CONNS`；实际切分见启动日志「PostgreSQL 过渡期双池已启用」。
+MySQL 只有单个 `database/sql` 池，`database_sql_max_open_connections` 即 `DB_MAX_CONNS`。
 
 ### Redis 连接池（go-redis）
 
@@ -102,8 +120,9 @@ sum(rate(http_request_duration_seconds_sum[5m]))
 # 验证码下发结果分布（定位配额/冷却/下发失败）
 sum by (channel, outcome) (rate(auth_code_send_total[5m]))
 
-# PG 连接池占用率
+# PG 连接池占用率（过渡期分别看两个池）
 pgxpool_acquired_conns / pgxpool_max_conns
+database_sql_in_use_connections / database_sql_max_open_connections
 
 # Redis 连接池未命中率
 rate(redis_pool_misses_total[5m])
