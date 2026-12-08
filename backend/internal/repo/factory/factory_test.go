@@ -43,6 +43,47 @@ func TestOptionsMapping(t *testing.T) {
 	}
 }
 
+func TestSplitPGPool(t *testing.T) {
+	tests := []struct {
+		total  int
+		bun    int
+		legacy int
+	}{
+		{total: 2, bun: 1, legacy: 1},
+		{total: 3, bun: 2, legacy: 1},
+		{total: 4, bun: 3, legacy: 1},
+		{total: 20, bun: 15, legacy: 5},
+		{total: 50, bun: 38, legacy: 12},
+	}
+	for _, tt := range tests {
+		bun, legacy, err := splitPGPool(tt.total)
+		if err != nil {
+			t.Fatalf("splitPGPool(%d): %v", tt.total, err)
+		}
+		if bun != tt.bun || legacy != tt.legacy {
+			t.Fatalf("splitPGPool(%d) = bun %d legacy %d, want %d/%d",
+				tt.total, bun, legacy, tt.bun, tt.legacy)
+		}
+		if bun+legacy != tt.total {
+			t.Fatalf("splitPGPool(%d) total = %d, want %d", tt.total, bun+legacy, tt.total)
+		}
+	}
+
+	for _, total := range []int{1, 0, -1} {
+		if _, _, err := splitPGPool(total); err == nil {
+			t.Fatalf("splitPGPool(%d) expected error", total)
+		}
+	}
+}
+
+func TestOpenRejectsTooSmallPGPool(t *testing.T) {
+	db, err := Open(context.Background(), Options{Driver: DriverPostgres, MaxConns: 1}, zap.NewNop())
+	if err == nil {
+		db.Close()
+		t.Fatal("expected error for DB_MAX_CONNS < 2")
+	}
+}
+
 func TestOpenRejectsUnknownDriver(t *testing.T) {
 	db, err := Open(context.Background(), Options{Driver: "sqlite"}, zap.NewNop())
 	if err == nil {

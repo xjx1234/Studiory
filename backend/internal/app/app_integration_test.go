@@ -35,6 +35,8 @@ func integrationTestConfig(databaseURL, redisURL string) *config.Config {
 		ServerWriteTimeout:      30 * time.Second,
 		ServerIdleTimeout:       120 * time.Second,
 		DatabaseURL:             databaseURL,
+		DBMaxConns:              4,
+		DBMinConns:              1,
 		RedisURL:                redisURL,
 		RedisKeyPrefix:          "app-it",
 		JWTSecret:               "app-integration-test-secret",
@@ -95,7 +97,7 @@ func TestNew_StartupHealthCheckAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if a.PGPool == nil || a.Redis == nil || a.Router == nil || a.Server == nil || a.Store == nil {
+	if a.PGPool == nil || a.SQLDB == nil || a.Redis == nil || a.Router == nil || a.Server == nil || a.Store == nil {
 		t.Fatalf("expected fully wired App, got %+v", a)
 	}
 
@@ -129,7 +131,10 @@ func TestNew_StartupHealthCheckAndShutdown(t *testing.T) {
 		a.Shutdown(shutdownCtx)
 
 		if err := a.PGPool.Ping(context.Background()); err == nil {
-			t.Fatal("expected postgres pool to be closed after Shutdown")
+			t.Fatal("expected legacy postgres pool to be closed after Shutdown")
+		}
+		if err := a.SQLDB.PingContext(context.Background()); err == nil {
+			t.Fatal("expected bun postgres pool to be closed after Shutdown")
 		}
 		if err := a.Redis.Ping(context.Background()).Err(); err == nil {
 			t.Fatal("expected redis client to be closed after Shutdown")

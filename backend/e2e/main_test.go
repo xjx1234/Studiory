@@ -75,6 +75,8 @@ func testConfig(databaseURL, redisURL string) *config.Config {
 		ServerWriteTimeout:      30 * time.Second,
 		ServerIdleTimeout:       120 * time.Second,
 		DatabaseURL:             databaseURL,
+		DBMaxConns:              4,
+		DBMinConns:              1,
 		RedisURL:                redisURL,
 		RedisKeyPrefix:          "e2e",
 		JWTSecret:               "e2e-test-jwt-secret",

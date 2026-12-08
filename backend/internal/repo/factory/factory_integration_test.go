@@ -4,11 +4,13 @@ package factory
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"backend/internal/testutil/integration"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 )
 
@@ -43,36 +45,67 @@ func TestFactoryPostgres(t *testing.T) {
 		t.Fatalf("open postgres: %v", err)
 	}
 
-	if opened.Storage == nil || opened.PGPool == nil || opened.SQLDB != nil {
-		t.Fatalf("postgres handles = storage:%v pool:%v sqldb:%v", opened.Storage != nil, opened.PGPool != nil, opened.SQLDB != nil)
+	if opened.Storage == nil || opened.PGPool == nil || opened.SQLDB == nil {
+		t.Fatalf("postgres handles = storage:%v pool:%v sqldb:%v",
+			opened.Storage != nil, opened.PGPool != nil, opened.SQLDB != nil)
 	}
+	// MaxConns=3 时切分为 bun 2 / legacy 1。
 	poolCfg := opened.PGPool.Config()
-	if poolCfg.MaxConns != 3 || poolCfg.MinConns != 1 {
-		t.Fatalf("pool conns = max %d min %d, want 3/1", poolCfg.MaxConns, poolCfg.MinConns)
+	if poolCfg.MaxConns != 1 || poolCfg.MinConns != 0 {
+		t.Fatalf("legacy pool conns = max %d min %d, want 1/0", poolCfg.MaxConns, poolCfg.MinConns)
 	}
 	if poolCfg.MaxConnIdleTime != opts.ConnMaxIdleTime || poolCfg.MaxConnLifetime != opts.ConnMaxLifetime {
-		t.Fatalf("pool idle/life = %s/%s, want %s/%s",
+		t.Fatalf("legacy pool idle/life = %s/%s, want %s/%s",
 			poolCfg.MaxConnIdleTime, poolCfg.MaxConnLifetime, opts.ConnMaxIdleTime, opts.ConnMaxLifetime)
 	}
 	if got := poolCfg.ConnConfig.RuntimeParams["statement_timeout"]; got != "250" {
-		t.Fatalf("statement_timeout = %q, want 250", got)
+		t.Fatalf("legacy statement_timeout = %q, want 250", got)
 	}
+	if got := opened.SQLDB.Stats().MaxOpenConnections; got != 2 {
+		t.Fatalf("bun MaxOpenConnections = %d, want 2", got)
+	}
+
+	// statement_timeout 在 database/sql（bun 主池）与 pgxpool（legacy 池）都必须生效。
+	assertStatementTimeout(t, func() error {
+		_, err := opened.SQLDB.ExecContext(ctx, "SELECT pg_sleep(1)")
+		return err
+	})
+	assertStatementTimeout(t, func() error {
+		_, err := opened.PGPool.Exec(ctx, "SELECT pg_sleep(1)")
+		return err
+	})
+
 	if err := opened.Storage.Ping(ctx); err != nil {
 		t.Fatalf("storage ping: %v", err)
 	}
 
 	opened.Close()
 	if err := opened.PGPool.Ping(ctx); err == nil {
-		t.Fatal("pool ping after Close: expected error")
+		t.Fatal("legacy pool ping after Close: expected error")
+	}
+	if err := opened.SQLDB.PingContext(ctx); err == nil {
+		t.Fatal("bun pool ping after Close: expected error")
 	}
 
-	defaulted, err := Open(ctx, Options{DatabaseURL: env.DSN}, zap.NewNop())
+	defaulted, err := Open(ctx, Options{DatabaseURL: env.DSN, MaxConns: 2}, zap.NewNop())
 	if err != nil {
 		t.Fatalf("open with empty driver: %v", err)
 	}
 	t.Cleanup(defaulted.Close)
-	if defaulted.PGPool == nil || defaulted.SQLDB != nil {
-		t.Fatal("empty driver should default to postgres")
+	if defaulted.PGPool == nil || defaulted.SQLDB == nil {
+		t.Fatal("empty driver should default to postgres with dual pools")
+	}
+}
+
+func assertStatementTimeout(t *testing.T, exec func() error) {
+	t.Helper()
+	err := exec()
+	if err == nil {
+		t.Fatal("expected statement timeout, got nil")
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("expected PostgreSQL 57014 query_canceled, got %v", err)
 	}
 }
 
