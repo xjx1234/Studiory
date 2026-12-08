@@ -24,7 +24,7 @@ Step 1 已把驱动选择收口到 `internal/repo/factory`，`repo.Storage` 与 
    - 错误归一：no rows → `ErrNotFound`；23505/1062 → `ErrAlreadyExists`；`ErrLastAdmin` 由守卫逻辑产生，不是数据库错误码。
    - `internal/dbparity` 继续作为引擎级 oracle：它直接对数据库执行 SQL，不接 `Storage`；bun 实现由 conformance 覆盖。
    - `DB_STATEMENT_TIMEOUT` 与池指标不变量；具体数字门槛沿用提案，不在本 ADR 写死。
-   - SQLite/第三方言成本不在本步范围，沿用提案后续门槛，Step 2 的 GO 结论不据此判定。
+   - SQLite/第三方方言成本不在本步范围，沿用提案后续门槛，Step 2 的 GO 结论不据此判定。
 5. **时间盒**：5 个工作日（Phase B 的 3 天 + conformance 抽离与事务验证）。到期 Gate 未全绿就停止扩展，记录失败项和数字，回到 A/B 决策；不把未覆盖项当成 0。
 
 ## 后果

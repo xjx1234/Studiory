@@ -82,7 +82,7 @@ Phase D — 迁移标准化（3–5 天）
 硬门槛：
 
 1. users 探针查询 raw-SQL 逃逸 = 0（upsert 的方言子句除外，按行记录台账）；
-2. 第三方言接入成本 = 改动文件数（spike 内加 SQLite dialect 实测，只测成本、不承诺可用性）；
+2. 第三方方言接入成本 = 改动文件数（spike 内加 SQLite dialect 实测，只测成本、不承诺可用性）；
 3. 错误归一 LOC（目标 ≤ 单文件 ~50 行并含测试）；
 4. 双引擎行为断言 + dbparity 全绿；
 5. statement_timeout 与池指标两个不变量保持。
@@ -111,7 +111,7 @@ GO/NO-GO：任一硬门槛不过 → 回退 Option A（sqlc 加 mysql engine + �
 3. Atlas 只做「生成 + drift 校验」、执行仍用 golang-migrate，是否过度保守？声明式 schema 何时该成为唯一事实源？
 4. Option A 回退（sqlc 双引擎）是否只是把问题延后？GO/NO-GO 判据是否应更早量化？
 5. upper/db 作为 SQL+Mongo 一体 DAL 被否，理由是否充分？什么条件下应翻案？
-6. 第三方言成本用 SQLite 测（轻）还是 MSSQL 测（贴近企业需求）更合理？
+6. 第三方方言成本用 SQLite 测（轻）还是 MSSQL 测（贴近企业需求）更合理？
 7. KV 窄端口 + 拒绝 gokv 的立场，是否会在某个真实场景下失效？
 
 ## 9. 证据来源（便于复核）
