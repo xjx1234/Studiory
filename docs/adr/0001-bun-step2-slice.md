@@ -20,7 +20,7 @@ Step 1 已把驱动选择收口到 `internal/repo/factory`，`repo.Storage` 与 
 4. **Gate**：
    - PG/MySQL 双引擎行为套件全绿；`WithUserOAuthTx` commit/rollback；LastAdmin 并发；app 启动/ready/shutdown 与 e2e。
    - 探针：`List` 覆盖模糊搜索/深分页；新增 test-only upsert 探针（PG `ON CONFLICT`、MySQL `ON DUPLICATE KEY`），不改变 `repo.UserRepo` 契约。
-   - raw-SQL 逃逸沿用提案硬门槛：生产 users/OAuth 查询 0 逃逸；test-only upsert 探针、`List` 的 ILIKE/LIKE 分支、LastAdmin 守卫等方言 SQL 按行记台账，不静默计入 0。
+   - raw-SQL 逃逸沿用提案硬门槛：生产 users/OAuth 查询 0 逃逸；test-only upsert 探针、`List` 的 ILIKE/LIKE 分支、LastAdmin 守卫等方言 SQL 按行记台账（[raw SQL 台账](../db-raw-sql-ledger.md)），不静默计入 0。
    - 错误归一：no rows → `ErrNotFound`；23505/1062 → `ErrAlreadyExists`；`ErrLastAdmin` 由守卫逻辑产生，不是数据库错误码。
    - `internal/dbparity` 继续作为引擎级 oracle：它直接对数据库执行 SQL，不接 `Storage`；bun 实现由 conformance 覆盖。
    - `DB_STATEMENT_TIMEOUT` 与池指标不变量；具体数字门槛沿用提案，不在本 ADR 写死。
