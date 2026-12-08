@@ -16,13 +16,16 @@ import (
 // 在同一父测试下增加 bun subtest，复用同一个数据库。
 func TestRepoConformance(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
-		conformance.Run(t, conformance.Env{
+		env := conformance.Env{
 			Storage:            testStorage,
 			DB:                 testDB,
 			BlockUsers:         blockConformanceUsers,
 			WaitForLockWaiters: pollLockWaiters,
 			ColumnText:         mysqlColumnText,
-		})
+		}
+		conformance.RunUsers(t, env)
+		conformance.RunTodos(t, env)
+		conformance.RunAudit(t, env)
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"backend/internal/repo"
 	"backend/internal/repo/conformance"
 
 	"github.com/google/uuid"
@@ -17,23 +18,25 @@ import (
 // 不代表 bun audit 已有实现——要到 T2-1 之后才覆盖 bun。
 func TestRepoConformance(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
-		conformance.Run(t, conformance.Env{
-			Storage:            testStore,
-			DB:                 testDB,
-			BlockUsers:         blockConformanceUsers,
-			WaitForLockWaiters: pollLockWaiters,
-			ColumnText:         pgColumnText,
-		})
+		runConformance(t, testStore)
 	})
 	t.Run("bun", func(t *testing.T) {
-		conformance.Run(t, conformance.Env{
-			Storage:            testBunStore,
-			DB:                 testDB,
-			BlockUsers:         blockConformanceUsers,
-			WaitForLockWaiters: pollLockWaiters,
-			ColumnText:         pgColumnText,
-		})
+		runConformance(t, testBunStore)
 	})
+}
+
+func runConformance(t *testing.T, storage repo.Storage) {
+	t.Helper()
+	env := conformance.Env{
+		Storage:            storage,
+		DB:                 testDB,
+		BlockUsers:         blockConformanceUsers,
+		WaitForLockWaiters: pollLockWaiters,
+		ColumnText:         pgColumnText,
+	}
+	conformance.RunUsers(t, env)
+	conformance.RunTodos(t, env)
+	conformance.RunAudit(t, env)
 }
 
 func pgColumnText(column string) string { return column + "::text" }
