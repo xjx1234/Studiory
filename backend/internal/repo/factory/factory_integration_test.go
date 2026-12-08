@@ -64,6 +64,9 @@ func TestFactoryPostgres(t *testing.T) {
 	if got := opened.SQLDB.Stats().MaxOpenConnections; got != 2 {
 		t.Fatalf("bun MaxOpenConnections = %d, want 2", got)
 	}
+	if total := int(poolCfg.MaxConns) + opened.SQLDB.Stats().MaxOpenConnections; total != opts.MaxConns {
+		t.Fatalf("pool budget total = %d, want %d", total, opts.MaxConns)
+	}
 
 	// statement_timeout 在 database/sql（bun 主池）与 pgxpool（legacy 池）都必须生效。
 	assertStatementTimeout(t, func() error {
