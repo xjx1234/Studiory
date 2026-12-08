@@ -29,7 +29,7 @@ Step 1 已把驱动选择收口到 `internal/repo/factory`，`repo.Storage` 与 
 
 ## 后果
 
-- Step 2 比原 Phase B 的「基础 CRUD + 探针」大，oauth 不再单独成步，后续顺序为 audit → todos。
+- Step 2 比原 Phase B 的「基础 CRUD + 探针」大，oauth 不再单独成步，后续顺序为 audit → todos；Step 2 后的审计与待办见 [多数据库迁移待办](../db-migration-todos.md)。
 - PG 过渡期连接预算不隐式翻倍：bun 主池 + legacy 小池（仅 Todos/Audit）的份额显式切分，总和不超原 `DB_MAX_CONNS`。legacy 份额取 `min(⌊DB_MAX_CONNS/4⌋, 4)` 且至少 1（4 作为 Todos/Audit 的固定上限），其余给 bun 主池；实际值在启动日志/指标中暴露。`DB_MAX_CONNS < 2` 时两个池无法各得至少 1，PG 启动直接失败。
 - 两个池的 Prometheus collector 使用不同 namespace 或 `impl=legacy|bun` label，避免同名指标重复或不可区分；`Ping`/关闭路径同时覆盖实际句柄。
 - 现有 `pg`/`mysql` 包测试保留到对应模块删除；共享 conformance 需要从驱动特有断言中抽离。
