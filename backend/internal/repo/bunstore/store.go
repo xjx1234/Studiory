@@ -21,9 +21,17 @@ type Store struct {
 	idb    bun.IDB
 	tx     bool
 	legacy repo.Storage
+	ownsDB bool
 }
 
+// New 创建拥有 db 的 Store：Close 时关闭 bun 的 database/sql 句柄。
 func New(db *bun.DB, legacy repo.Storage) *Store {
+	return &Store{db: db, idb: db, legacy: legacy, ownsDB: true}
+}
+
+// NewBorrowed 创建借用 db 的 Store：db 由 legacy 持有并负责关闭，
+// 本 Store 只关闭 legacy，避免借用方先关掉持有方的连接池。
+func NewBorrowed(db *bun.DB, legacy repo.Storage) *Store {
 	return &Store{db: db, idb: db, legacy: legacy}
 }
 
@@ -61,7 +69,7 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) Close() {
-	if s.db != nil {
+	if s.ownsDB && s.db != nil {
 		_ = s.db.Close()
 	}
 	if s.legacy != nil {
