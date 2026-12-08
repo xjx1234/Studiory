@@ -39,6 +39,7 @@ import (
 
 var (
 	testStore    *Store
+	testBunDB    *bun.DB
 	testBunStore *bunstore.Store
 	// testDB 供共享 conformance 夹具直连 SQL；迁移句柄会被 ApplyMigrations
 	// 关闭，不能复用，因此迁移完成后另行打开。
@@ -99,7 +100,8 @@ func TestMain(m *testing.M) {
 		_ = container.Terminate(ctx)
 		log.Fatalf("open bun connection: %v", err)
 	}
-	testBunStore = bunstore.New(bun.NewDB(bunSQL, pgdialect.New()), testStore)
+	testBunDB = bun.NewDB(bunSQL, pgdialect.New())
+	testBunStore = bunstore.New(testBunDB, testStore)
 
 	code := m.Run()
 
