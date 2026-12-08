@@ -2,9 +2,10 @@
 
 // Package conformance 提供与具体实现无关的 repo.Storage 集成测试套件。
 //
-// 同一组断言会分别跑在 legacy pg/mysql 上，Step 2 再接 bun 实现。套件只验证
-// repo.Storage 承诺的行为；排序规则、时间戳表示、CHECK 约束、pgx/pgxpool 与
-// performance_schema 探测等引擎细节仍留在各驱动包和 internal/dbparity。
+// 同一组断言分别跑在 PG（legacy + bun）与 MySQL（legacy）上；过渡期 bun 的
+// Todos/Audit 仍委托 legacy。套件只验证 repo.Storage 承诺的行为；排序规则、
+// 时间戳表示、CHECK 约束、pgx/pgxpool 与 performance_schema 探测等引擎细节
+// 仍留在各驱动包和 internal/dbparity。
 package conformance
 
 import (
@@ -32,9 +33,14 @@ type Env struct {
 	// WaitForLockWaiters 在至少 want 个会话等待行锁后返回。必须轮询引擎自己的
 	// 等待来源；固定 sleep 会与查询规划、连接建立产生竞态。
 	WaitForLockWaiters func(ctx context.Context, want int) error
+
+	// ColumnText 把列按文本投影：PG 用 `col::text`，MySQL 用 `CAST(col AS CHAR)`。
+	// 套件用它读回 uuid 与 JSON 列，不依赖各驱动对这两类值的 Scan 行为。
+	// column 仅限套件内部固定列名，不得传入外部输入（该值会拼进 SQL）。
+	ColumnText func(column string) string
 }
 
-// Run 执行 Step 2 共享套件。每个 subtest 都从空业务表开始，不依赖用例顺序或残留数据。
+// Run 执行共享套件（Users/OAuth/Audit；Todos 在 T1-2 接入）。每个 subtest 都从空业务表开始，不依赖用例顺序或残留数据。
 func Run(t *testing.T, env Env) {
 	t.Helper()
 	if env.Storage == nil {
@@ -48,6 +54,9 @@ func Run(t *testing.T, env Env) {
 	}
 	if env.WaitForLockWaiters == nil {
 		t.Fatal("conformance: WaitForLockWaiters is nil")
+	}
+	if env.ColumnText == nil {
+		t.Fatal("conformance: ColumnText is nil")
 	}
 
 	cases := []struct {
@@ -73,6 +82,10 @@ func Run(t *testing.T, env Env) {
 		{"OAuthNotFoundMapping", testOAuthNotFoundMapping},
 		{"WithUserOAuthTxCommit", testWithUserOAuthTxCommit},
 		{"WithUserOAuthTxRollback", testWithUserOAuthTxRollback},
+		{"AuditCreateAppends", testAuditCreateAppends},
+		{"AuditNullableOperatorTarget", testAuditNullableOperatorTarget},
+		{"AuditNilMapsWriteJSONNull", testAuditNilMapsWriteJSONNull},
+		{"AuditCreatedAtFromDB", testAuditCreatedAtFromDB},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestRepoConformance 在当前 MySQL 容器上跑共享套件；bun 实现接入后
+// TestRepoConformance 在当前 MySQL 容器上跑共享套件；Step 4 接入 bun 后
 // 在同一父测试下增加 bun subtest，复用同一个数据库。
 func TestRepoConformance(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
@@ -21,9 +21,12 @@ func TestRepoConformance(t *testing.T) {
 			DB:                 testDB,
 			BlockUsers:         blockConformanceUsers,
 			WaitForLockWaiters: pollLockWaiters,
+			ColumnText:         mysqlColumnText,
 		})
 	})
 }
+
+func mysqlColumnText(column string) string { return "CAST(" + column + " AS CHAR)" }
 
 func blockConformanceUsers(ctx context.Context, ids ...uuid.UUID) (func() error, error) {
 	if len(ids) != 2 {

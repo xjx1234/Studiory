@@ -12,8 +12,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestRepoConformance 在当前 PostgreSQL 容器上跑共享套件；bun 实现接入后
-// 在同一父测试下增加 bun subtest，复用同一个数据库。
+// TestRepoConformance 在当前 PostgreSQL 容器上让 legacy 与 bun 共享同一数据库双跑。
+// 过渡期 bun 的 Todos/Audit 仍委托 legacy，因此 Audit 用例在 bun subtest 通过
+// 不代表 bun audit 已有实现——要到 T2-1 之后才覆盖 bun。
 func TestRepoConformance(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
 		conformance.Run(t, conformance.Env{
@@ -21,6 +22,7 @@ func TestRepoConformance(t *testing.T) {
 			DB:                 testDB,
 			BlockUsers:         blockConformanceUsers,
 			WaitForLockWaiters: pollLockWaiters,
+			ColumnText:         pgColumnText,
 		})
 	})
 	t.Run("bun", func(t *testing.T) {
@@ -29,9 +31,12 @@ func TestRepoConformance(t *testing.T) {
 			DB:                 testDB,
 			BlockUsers:         blockConformanceUsers,
 			WaitForLockWaiters: pollLockWaiters,
+			ColumnText:         pgColumnText,
 		})
 	})
 }
+
+func pgColumnText(column string) string { return column + "::text" }
 
 func blockConformanceUsers(ctx context.Context, ids ...uuid.UUID) (func() error, error) {
 	if len(ids) != 2 {
