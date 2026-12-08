@@ -70,6 +70,7 @@ metrics:
 
 PostgreSQL 过渡期为双池：`pgxpool_*` 只覆盖 legacy 小池（Todos/Audit），
 users/OAuth 的 bun 主池走下一节的 `database_sql_*`，两组指标不会重名。
+`pgxpool_*` 带常量 label `impl="legacy"`。
 
 ### SQL 连接池（database/sql，bun 主池 / MySQL）
 
@@ -85,6 +86,9 @@ users/OAuth 的 bun 主池走下一节的 `database_sql_*`，两组指标不会�
 两个池的总预算由 `DB_MAX_CONNS` 显式切分：legacy 取 `min(⌊DB_MAX_CONNS/4⌋, 4)` 且至少 1，
 其余给 bun 主池，总和不超过 `DB_MAX_CONNS`；`DB_MAX_CONNS < 2` 时启动失败。
 实际切分见启动日志「PostgreSQL 过渡期双池已启用」。
+
+`database_sql_*` 带常量 label `impl`：PG 下为 `bun`（主池），MySQL 下为 `legacy`（单池）。
+跨引擎聚合同一套看板时用 `impl` 区分，不需要只靠 job/instance。
 MySQL 只有单个 `database/sql` 池，`database_sql_max_open_connections` 即 `DB_MAX_CONNS`。
 
 ### Redis 连接池（go-redis）

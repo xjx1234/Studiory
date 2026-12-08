@@ -27,6 +27,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
@@ -94,10 +95,17 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	if cfg.MetricsEnabled {
 		m := metrics.New()
 		if pool != nil {
-			m.Registerer().MustRegister(metrics.NewPgxPoolCollector(pool))
+			prometheus.WrapRegistererWith(prometheus.Labels{"impl": "legacy"}, m.Registerer()).
+				MustRegister(metrics.NewPgxPoolCollector(pool))
 		}
 		if sqlDB != nil {
-			m.Registerer().MustRegister(metrics.NewSQLDBCollector(sqlDB))
+			// PG 过渡期 SQLDB 是 bun 主池；MySQL 下仍是 legacy 单池。
+			sqlImpl := "bun"
+			if cfg.DBDriver == storagefactory.DriverMySQL {
+				sqlImpl = "legacy"
+			}
+			prometheus.WrapRegistererWith(prometheus.Labels{"impl": sqlImpl}, m.Registerer()).
+				MustRegister(metrics.NewSQLDBCollector(sqlDB))
 		}
 		m.Registerer().MustRegister(metrics.NewRedisCollector(rdb))
 		metricsMiddleware = m.Middleware()
