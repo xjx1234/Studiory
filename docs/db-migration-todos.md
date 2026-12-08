@@ -44,7 +44,7 @@
 - [x] **T1-0（P0，Audit 迁移前置）e2e 触发审计写入**：在 `TestAdminUsersFlow` 增加一次 `PATCH /api/v1/admin/users/:id/role` 或 `/status`（选不会命中 LastAdmin 的目标），让 PG 的审计链路至少经 HTTP 路径执行；如需断言，在 `TestMain` 保留 `app.App` 引用、用 `a.SQLDB` 查询 `admin_audit_logs`（不从 testutil 旁路取句柄），PG/MySQL 分别做 `::text` / `CAST(... AS CHAR)`，且只比较单键 map 的文本。
 - [x] **T1-1（P0）从零建立 Audit conformance**：`Create` 追加、nil map 写 JSON null、operator/target 可空、`created_at` 由库填充；用 `Env.DB` 读回校验，JSON 读回用 PG `::text` / MySQL `CAST(... AS CHAR)`。共享断言只比较单键 map 的文本，或多键时按 key 取值断言——整段比较多键 JSON 文本不可靠（键序与空白不保证跨引擎一致）；同时区分 SQL NULL（扫到 `*string` 为 nil）与 JSON null（文本 `"null"`），nil map 必须断言为后者。按 ADR 0001 的迁移顺序（audit → todos）先行。
 - [x] **T1-2（P0）建立 Todos conformance**：Create/Get/List/Count/Update/Delete、跨用户隔离、not found 归一、分页顺序（`created_at DESC`，行间隔写入避免并列排序）。现有断言在各驱动包内，需要改写成只依赖 `repo.Storage` + `Env.DB` 的共享用例。
-- [ ] **T1-3（P0）修 conformance 夹具并接入 legacy 双引擎**：
+- [x] **T1-3（P0）修 conformance 夹具并接入 legacy 双引擎**：
   - 单一决定：`BlockUsers`/`WaitForLockWaiters` 改为按套件可选，或拆分 `RunUsers/RunTodos/RunAudit`，避免 Todos/Audit 依赖无意义的锁夹具。
   - 原「`Env.Placeholder(n)`」动作已不需要：共享套件内已无占位符（审计读取为无参查询，`reset`/`countActiveAdmins` 用字面量）；方言 harness 内部的 `$1`/`?` 属于实现细节，不引入套件。
   - 验收：PG legacy 与 MySQL legacy 的 Users/OAuth/Audit/Todos 全绿；dbparity 只作结构/外键补充，不替代 CRUD 断言。
