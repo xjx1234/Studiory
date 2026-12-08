@@ -33,6 +33,9 @@ Step 1 已把驱动选择收口到 `internal/repo/factory`，`repo.Storage` 与 
 - PG 过渡期连接预算不隐式翻倍：bun 主池 + legacy 小池（仅 Todos/Audit）的份额显式切分，总和不超原 `DB_MAX_CONNS`；legacy 份额取满足 Todos/Audit 并发的最小值并在启动日志/指标中暴露实际值。
 - 两个池的 Prometheus collector 使用不同 namespace 或 `impl=legacy|bun` label，避免同名指标重复或不可区分；`Ping`/关闭路径同时覆盖实际句柄。
 - 现有 `pg`/`mysql` 包测试保留到对应模块删除；共享 conformance 需要从驱动特有断言中抽离。
+- 本 ADR 的「PG/MySQL 双引擎行为套件全绿」指 MySQL 的 `legacy` conformance 与 PG 的 `legacy` + `bun` 双跑均通过，**不表示 MySQL 已有 bun 实现**。
+- **MySQL bunstore 不在本步**：MySQL 只保留 legacy 实现与 test-only upsert 探针，`conformance` 的 `bun` subtest 只在 PG 存在。MySQL bun 实现（`RETURNING`/`ILIKE`/`CURRENT_TIMESTAMP(6)`、UUID 默认值、1062 归一）及其 conformance 双跑另列后续步骤。
+- **MySQL app/e2e 不在本步**：现有 app 启动/ready/shutdown 与 e2e 只覆盖 PG 路径，MySQL 由 repo/factory 集成测试覆盖。若后续要求 app 级双引擎验证，应作为独立 gate 加入，不能据此反推 Step 2 未完成。
 - sqlc 继续只服务 legacy，删除仍在最后一步。
 
 ## 备选与否决理由
