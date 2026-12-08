@@ -29,6 +29,8 @@ import (
 var (
 	e2eRouter *gin.Engine
 	e2eStore  *pg.Store
+	// e2eApp 保留 app 引用：审计断言经 a.SQLDB 直查，不从 testutil 旁路取句柄。
+	e2eApp *app.App
 )
 
 func TestMain(m *testing.M) {
@@ -57,6 +59,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	e2eRouter = a.Router
+	e2eApp = a
 
 	code := m.Run()
 

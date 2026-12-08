@@ -3,6 +3,8 @@
 package e2e_test
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -191,6 +193,50 @@ func TestAdminUsersFlow(t *testing.T) {
 	w, body = doJSON(t, http.MethodGet, "/api/v1/admin/users/"+userLogin.User.ID, nil, bearer(adminToken)...)
 	if w.Code != http.StatusOK || body.Code != 0 {
 		t.Fatalf("admin get user: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
+	}
+
+	// 真实触发一次审计写入（提权到 admin 不会命中 LastAdmin，且目标非操作者）。
+	w, body = doJSON(t, http.MethodPatch, "/api/v1/admin/users/"+userLogin.User.ID+"/role", map[string]any{
+		"role": "admin",
+	}, bearer(adminToken)...)
+	if w.Code != http.StatusOK || body.Code != 0 {
+		t.Fatalf("admin update role: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
+	}
+
+	assertAdminAudit(t, adminLogin.User.ID, userLogin.User.ID, "user.role.update",
+		`{"role": "user"}`, `{"role": "admin"}`)
+}
+
+// assertAdminAudit 经 app 持有的 SQLDB 直查审计表，验证一次审计写入。
+// JSONB 用 ::text 比较，且夹具只含单键 map，避免多键顺序与格式差异；
+// before/after 用 NullString 区分 SQL NULL 与 JSON null（后者文本为 "null"）。
+func assertAdminAudit(t *testing.T, operatorID, targetID, action, wantBefore, wantAfter string) {
+	t.Helper()
+
+	var (
+		gotOperator string
+		before      sql.NullString
+		after       sql.NullString
+	)
+	err := e2eApp.SQLDB.QueryRowContext(context.Background(),
+		`SELECT operator_id::text, before_value::text, after_value::text
+		   FROM admin_audit_logs
+		  WHERE action = $1 AND target_id = $2
+		  ORDER BY created_at DESC
+		  LIMIT 1`,
+		action, targetID,
+	).Scan(&gotOperator, &before, &after)
+	if err != nil {
+		t.Fatalf("query admin_audit_logs: %v", err)
+	}
+	if gotOperator != operatorID {
+		t.Errorf("audit operator = %q, want %q", gotOperator, operatorID)
+	}
+	if !before.Valid || before.String != wantBefore {
+		t.Errorf("audit before = %#v, want %q", before, wantBefore)
+	}
+	if !after.Valid || after.String != wantAfter {
+		t.Errorf("audit after = %#v, want %q", after, wantAfter)
 	}
 }
 
