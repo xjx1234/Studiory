@@ -61,6 +61,7 @@
 - [ ] **T2-2（P0）bunstore 实现 Todos**：复用 users 的查询构造器风格；分页、排序、not found 与 legacy 一致；`Store.Todos()` 改为返回 bun 实现。
   - INSERT 显式列 `id, user_id, title`；`id` 由 Go 侧生成（MySQL 无库默认），`created_at`/`updated_at` 不写；不得写入零值 UUID 或零值时间。
 - [ ] **T2-3（P0）迁移 conformance harness 并加 PG `bun` subtest**：在删除 `pg` 包前，把容器/迁移/`testDB`/`pollLockWaiters` 迁到 `internal/repo/conformance/pgharness`（ADR 0002 决策 4），复用 `testutil/integration.StartPostgres` 并确保 Close；CI 步骤路径同步指向 harness 包。与 T2-4 同一 PR，先加 bun subtest 再切单池。
+  - 新 harness 只调用 `RunUsers`/`RunTodos`/`RunAudit` 三个入口，不新增容器参数。
 - [ ] **T2-4（P0）工厂与 app 切 PG 单池**：
   - 工厂：`bunstore.New` 成为唯一实现；删除 pgxpool、`splitPGPool`、双池预算/日志、`DB.PGPool`；`DB_MAX_CONNS >= 2` 约束删除。
   - 保留 bun 分支现有的 `MinConns <= MaxConns` clamp（[factory.go](../backend/internal/repo/factory/factory.go) 双池代码里的钳制逻辑），否则 `DB_MIN_CONNS=2 / DB_MAX_CONNS=1` 时日志与 `SetMaxIdleConns` 实际口径会漂。
