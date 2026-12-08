@@ -40,7 +40,7 @@ type Env struct {
 	ColumnText func(column string) string
 }
 
-// Run 执行共享套件（Users/OAuth/Audit；Todos 在 T1-2 接入）。每个 subtest 都从空业务表开始，不依赖用例顺序或残留数据。
+// Run 执行共享套件（Users/OAuth/Todos/Audit）。每个 subtest 都从空业务表开始，不依赖用例顺序或残留数据。
 func Run(t *testing.T, env Env) {
 	t.Helper()
 	if env.Storage == nil {
@@ -82,6 +82,11 @@ func Run(t *testing.T, env Env) {
 		{"OAuthNotFoundMapping", testOAuthNotFoundMapping},
 		{"WithUserOAuthTxCommit", testWithUserOAuthTxCommit},
 		{"WithUserOAuthTxRollback", testWithUserOAuthTxRollback},
+		{"TodoCreateAndGet", testTodoCreateAndGet},
+		{"TodoUpdate", testTodoUpdate},
+		{"TodoDelete", testTodoDelete},
+		{"TodoCrossUserIsolation", testTodoCrossUserIsolation},
+		{"TodoPaginationOrder", testTodoPaginationOrder},
 		{"AuditCreateAppends", testAuditCreateAppends},
 		{"AuditNullableOperatorTarget", testAuditNullableOperatorTarget},
 		{"AuditNilMapsWriteJSONNull", testAuditNilMapsWriteJSONNull},

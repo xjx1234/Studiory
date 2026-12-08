@@ -415,28 +415,6 @@ func TestIdentityCaseSensitivity(t *testing.T) {
 	}
 }
 
-// TestTodoCRUD 基本回归：CRUD、重复删除映射 ErrNotFound。
-// 注意 todos.user_id 有外键约束，必须挂到真实用户。
-func TestTodoCRUD(t *testing.T) {
-	ctx := context.Background()
-
-	u := createTestUser(t, "13800000004")
-
-	todo, err := testStorage.Todos().Create(ctx, u.ID, "first")
-	if err != nil {
-		t.Fatalf("create todo: %v", err)
-	}
-	if _, err := testStorage.Todos().Update(ctx, todo.ID, u.ID, "first", true); err != nil {
-		t.Fatalf("update todo: %v", err)
-	}
-	if err := testStorage.Todos().Delete(ctx, todo.ID, u.ID); err != nil {
-		t.Fatalf("delete todo: %v", err)
-	}
-	if err := testStorage.Todos().Delete(ctx, todo.ID, u.ID); err != repo.ErrNotFound {
-		t.Errorf("second delete err = %v, want ErrNotFound", err)
-	}
-}
-
 // ── 用户：CAS / 列表 / 最后管理员 / 错误映射 ─────────────────────────────────
 
 // TestUserRepo_UpdatePasswordIfUnchanged 固定 CAS 改密契约：expectedHash 匹配才写入；
@@ -1061,68 +1039,5 @@ func TestStore_WithUserOAuthTx_Rollback(t *testing.T) {
 	}
 	if _, err := testStorage.OAuth().GetOAuth(ctx, provider, openID); !errors.Is(err, repo.ErrNotFound) {
 		t.Errorf("oauth row survived rollback: err = %v", err)
-	}
-}
-
-// ── Todo 分页 ─────────────────────────────────────────────────────────────────
-
-// TestTodoRepo_Pagination 固定分页行为：总数、页大小、页间不重不漏。
-func TestTodoRepo_Pagination(t *testing.T) {
-	ctx := context.Background()
-	u := createTestUser(t, uniquePhone())
-	todos := testStorage.Todos()
-
-	ids := make(map[uuid.UUID]struct{}, 3)
-	for _, title := range []string{"first", "second", "third"} {
-		todo, err := todos.Create(ctx, u.ID, title)
-		if err != nil {
-			t.Fatalf("Create(%q): %v", title, err)
-		}
-		ids[todo.ID] = struct{}{}
-		// created_at 是分页排序键；拉开 2ms，避免同微秒导致页边界不稳定。
-		time.Sleep(2 * time.Millisecond)
-	}
-
-	count, err := todos.CountByUserID(ctx, u.ID)
-	if err != nil {
-		t.Fatalf("CountByUserID: %v", err)
-	}
-	if count != 3 {
-		t.Errorf("count = %d, want 3", count)
-	}
-
-	page1, err := todos.ListByUserIDPaginated(ctx, u.ID, 2, 0)
-	if err != nil {
-		t.Fatalf("page 1: %v", err)
-	}
-	page2, err := todos.ListByUserIDPaginated(ctx, u.ID, 2, 2)
-	if err != nil {
-		t.Fatalf("page 2: %v", err)
-	}
-	if len(page1) != 2 {
-		t.Errorf("page 1 len = %d, want 2", len(page1))
-	}
-	if len(page2) != 1 {
-		t.Errorf("page 2 len = %d, want 1", len(page2))
-	}
-
-	seen := make(map[uuid.UUID]struct{}, 3)
-	for _, page := range [][]repo.Todo{page1, page2} {
-		for _, todo := range page {
-			if _, ok := ids[todo.ID]; !ok {
-				t.Errorf("unexpected todo %v in pagination", todo.ID)
-			}
-			if _, dup := seen[todo.ID]; dup {
-				t.Errorf("todo %v appears on both pages", todo.ID)
-			}
-			seen[todo.ID] = struct{}{}
-		}
-	}
-	if len(seen) != len(ids) {
-		t.Errorf("pagination covered %d todos, want %d", len(seen), len(ids))
-	}
-
-	if _, err := todos.GetByIDAndUserID(ctx, uuid.New(), u.ID); !errors.Is(err, repo.ErrNotFound) {
-		t.Errorf("GetByIDAndUserID(random) err = %v, want ErrNotFound", err)
 	}
 }
