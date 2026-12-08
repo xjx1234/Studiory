@@ -13,14 +13,17 @@
 - `Set` 的动态参数由 `updateUser`/`updateUserOn` 的调用方提供，下表按**调用方**登记；
   `Set(set, args...)` 本身只是透传，不单独计行。
 
-复核命令（输出条目应与下表一一对应）：
+复核命令（定位 builder 片段；链式调用的一行可能包含多个片段，下表按片段拆开登记）：
 
 ```bash
-grep -RnE '\.(Where|Set|Join|On|Order|For|Returning)\(' \
+grep -RnE '(\.|^[[:space:]]+)(Where|Set|Join|On|Order|For|Returning)\(' \
   backend/internal/repo/bunstore \
   backend/internal/repo/pg/bun_upsert_integration_test.go \
   backend/internal/repo/mysql/bun_upsert_integration_test.go
 ```
+
+`updateUser`/`updateUserOn` 的 `Set` 参数由调用方以字符串传入，grep 只命中透传点，
+调用方片段（`UpdatePassword`/`UpdateProfile`/`UpdateRole`/`UpdateStatus`）需按下表人工核对。
 
 ## 生产片段：PG/MySQL 通用
 
