@@ -24,9 +24,11 @@ const (
 	DriverPostgres = "postgres"
 	DriverMySQL    = "mysql"
 
-	// pgLegacyShareDivisor：过渡期把 DB_MAX_CONNS 的 1/4（至少 1 个）分给
-	// 仅承载 Todos/Audit 的 legacy pgxpool，其余给 bun 主池；总预算不变。
+	// pgLegacyShareDivisor / pgLegacyMaxShare：过渡期 legacy pgxpool 只承载
+	// Todos/Audit，份额取 DB_MAX_CONNS/4 并封顶 4 个（至少 1），其余给 bun 主池；
+	// 总预算不变，避免大配置下 legacy 占用过多连接。
 	pgLegacyShareDivisor = 4
+	pgLegacyMaxShare     = 4
 )
 
 // Options 是驱动无关的连接参数。
@@ -116,6 +118,9 @@ func splitPGPool(maxConns int) (bunMax, legacyMax int, err error) {
 		return 0, 0, fmt.Errorf("PG 过渡期双池要求 DB_MAX_CONNS >= 2，当前为 %d", maxConns)
 	}
 	legacyMax = maxConns / pgLegacyShareDivisor
+	if legacyMax > pgLegacyMaxShare {
+		legacyMax = pgLegacyMaxShare
+	}
 	if legacyMax < 1 {
 		legacyMax = 1
 	}

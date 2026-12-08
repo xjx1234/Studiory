@@ -52,8 +52,10 @@ func TestSplitPGPool(t *testing.T) {
 		{total: 2, bun: 1, legacy: 1},
 		{total: 3, bun: 2, legacy: 1},
 		{total: 4, bun: 3, legacy: 1},
-		{total: 20, bun: 15, legacy: 5},
-		{total: 50, bun: 38, legacy: 12},
+		{total: 8, bun: 6, legacy: 2},
+		{total: 16, bun: 12, legacy: 4},
+		{total: 20, bun: 16, legacy: 4},
+		{total: 50, bun: 46, legacy: 4},
 	}
 	for _, tt := range tests {
 		bun, legacy, err := splitPGPool(tt.total)

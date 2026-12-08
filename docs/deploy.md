@@ -101,6 +101,9 @@ make run
 | `SERVER_SEND_CODE_REQUEST_TIMEOUT` | 可选；一旦设置须满足 `app.request_timeout` ≤ 该值 ≤ `app.write_timeout`（见下方「HTTP Server 超时」） |
 | `SMTP_DIAL_TIMEOUT` / `SMTP_SEND_TIMEOUT` | 配置了 `SMTP_HOST` 时均须 > 0，且两者之和 < 发码请求预算（见下方） |
 
+> **PG 过渡期连接预算：** `DB_MAX_CONNS` 必须 ≥ 2（bun 主池与 legacy 小池各至少 1），
+> 由 storage factory 在启动时拒绝；存量部署若把它调成 1，升级后会直接启动失败。
+
 ### HTTP Server 超时
 
 `http.Server` 的四项超时由 `app.*_timeout` 配置（环境变量 `SERVER_*_TIMEOUT`），默认值见 `config/base.yaml`：

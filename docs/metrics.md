@@ -82,8 +82,9 @@ users/OAuth 的 bun 主池走下一节的 `database_sql_*`，两组指标不会�
 | `database_sql_wait_count_total` | counter | 等待连接累计次数 |
 | `database_sql_wait_duration_seconds_total` | counter | 等待连接累计耗时 |
 
-两个池的总预算由 `DB_MAX_CONNS` 显式切分：legacy 约占 1/4 且至少 1，其余给 bun 主池，
-总和不超过 `DB_MAX_CONNS`；实际切分见启动日志「PostgreSQL 过渡期双池已启用」。
+两个池的总预算由 `DB_MAX_CONNS` 显式切分：legacy 取 `min(⌊DB_MAX_CONNS/4⌋, 4)` 且至少 1，
+其余给 bun 主池，总和不超过 `DB_MAX_CONNS`；`DB_MAX_CONNS < 2` 时启动失败。
+实际切分见启动日志「PostgreSQL 过渡期双池已启用」。
 MySQL 只有单个 `database/sql` 池，`database_sql_max_open_connections` 即 `DB_MAX_CONNS`。
 
 ### Redis 连接池（go-redis）

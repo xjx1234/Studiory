@@ -30,7 +30,7 @@ Step 1 已把驱动选择收口到 `internal/repo/factory`，`repo.Storage` 与 
 ## 后果
 
 - Step 2 比原 Phase B 的「基础 CRUD + 探针」大，oauth 不再单独成步，后续顺序为 audit → todos。
-- PG 过渡期连接预算不隐式翻倍：bun 主池 + legacy 小池（仅 Todos/Audit）的份额显式切分，总和不超原 `DB_MAX_CONNS`；legacy 份额取满足 Todos/Audit 并发的最小值并在启动日志/指标中暴露实际值。
+- PG 过渡期连接预算不隐式翻倍：bun 主池 + legacy 小池（仅 Todos/Audit）的份额显式切分，总和不超原 `DB_MAX_CONNS`。legacy 份额取 `min(⌊DB_MAX_CONNS/4⌋, 4)` 且至少 1（4 作为 Todos/Audit 的固定上限），其余给 bun 主池；实际值在启动日志/指标中暴露。`DB_MAX_CONNS < 2` 时两个池无法各得至少 1，PG 启动直接失败。
 - 两个池的 Prometheus collector 使用不同 namespace 或 `impl=legacy|bun` label，避免同名指标重复或不可区分；`Ping`/关闭路径同时覆盖实际句柄。
 - 现有 `pg`/`mysql` 包测试保留到对应模块删除；共享 conformance 需要从驱动特有断言中抽离。
 - 本 ADR 的「PG/MySQL 双引擎行为套件全绿」指 MySQL 的 `legacy` conformance 与 PG 的 `legacy` + `bun` 双跑均通过，**不表示 MySQL 已有 bun 实现**。
