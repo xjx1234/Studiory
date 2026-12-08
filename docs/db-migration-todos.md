@@ -1,6 +1,6 @@
 # 多数据库迁移待办（Step 2 后审计）
 
-- 状态：审计快照（2026-12-08，修订 1）
+- 状态：审计快照（2026-12-08，修订 2）
 - 审计基线：`main @ 4b87015`，CI run 47988692072 五个 job 全绿
 - 范围：完成 bun 四步计划的 Step 3/4 与 Phase D 前置；不改 `repo.Storage`、service/handler 行为；不含 KV/Mongo
 - 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[多数据库支持方案](db-strategy-proposal.md)、[选型短评](db-layer-selection-brief.md)、[raw SQL 台账](db-raw-sql-ledger.md)
@@ -42,8 +42,8 @@
 
 ## Phase 1：先测后迁（legacy 双引擎基线）
 
-- [ ] **T1-0（P0，Audit 迁移前置）e2e 触发审计写入**：在 `TestAdminUsersFlow` 增加一次 `PATCH /api/v1/admin/users/:id/role` 或 `/status`（选不会命中 LastAdmin 的目标），让 PG 的审计链路至少经 HTTP 路径执行；如需断言，用测试持有的 SQLDB 查询 `admin_audit_logs`，PG/MySQL 分别做 `::text` / `CAST(... AS CHAR)`。
-- [ ] **T1-1（P0）从零建立 Audit conformance**：`Create` 追加、nil map 写 JSON null、operator/target 可空、`created_at` 由库填充；用 `Env.DB` 读回校验，JSON 读回用 PG `::text` / MySQL `CAST(... AS CHAR)`，共享断言只比较统一后的文本。按 ADR 0001 的迁移顺序（audit → todos）先行。
+- [ ] **T1-0（P0，Audit 迁移前置）e2e 触发审计写入**：在 `TestAdminUsersFlow` 增加一次 `PATCH /api/v1/admin/users/:id/role` 或 `/status`（选不会命中 LastAdmin 的目标），让 PG 的审计链路至少经 HTTP 路径执行；如需断言，在 `TestMain` 保留 `app.App` 引用、用 `a.SQLDB` 查询 `admin_audit_logs`（不从 testutil 旁路取句柄），PG/MySQL 分别做 `::text` / `CAST(... AS CHAR)`，且只比较单键 map 的文本。
+- [ ] **T1-1（P0）从零建立 Audit conformance**：`Create` 追加、nil map 写 JSON null、operator/target 可空、`created_at` 由库填充；用 `Env.DB` 读回校验，JSON 读回用 PG `::text` / MySQL `CAST(... AS CHAR)`。共享断言只比较单键 map 的文本，或多键时按 key 取值断言——整段比较多键 JSON 文本不可靠（键序与空白不保证跨引擎一致）；同时区分 SQL NULL（扫到 `*string` 为 nil）与 JSON null（文本 `"null"`），nil map 必须断言为后者。按 ADR 0001 的迁移顺序（audit → todos）先行。
 - [ ] **T1-2（P0）建立 Todos conformance**：Create/Get/List/Count/Update/Delete、跨用户隔离、not found 归一、分页顺序（`created_at DESC`，行间隔写入避免并列排序）。现有断言在各驱动包内，需要改写成只依赖 `repo.Storage` + `Env.DB` 的共享用例。
 - [ ] **T1-3（P0）修 conformance 夹具并接入 legacy 双引擎**：
   - `Env` 的 `BlockUsers`/`WaitForLockWaiters` 改为按套件可选，或拆分 `RunUsers/RunTodos/RunAudit`，避免 Todos/Audit 造无意义锁夹具。
@@ -55,12 +55,13 @@
 
 - [ ] **T2-1（P0）bunstore 实现 Audit**：`Create` + JSON 序列化（nil → JSON null）；`Store.Audit()` 改为返回 bun 实现，不再委托 legacy；INSERT 显式列 `id, operator_id, target_id, action, before_value, after_value`。
   - `id` 由 Go 侧生成并显式写入（MySQL 无库默认，PG 也可接受显式 id）；`created_at` 不进 INSERT，交给库默认。不得写入零值 UUID。
-  - `before_value`/`after_value` 的 bun tag 带方言类型（PG `jsonb`、MySQL `json`），进台账；共享读回用 `::text` / `CAST(... AS CHAR)` 统一为 `null` 文本。
+  - `before_value`/`after_value` 的 bun tag 带方言类型（PG `jsonb`、MySQL `json`），进台账；共享读回用 `::text` / `CAST(... AS CHAR)`，但按 T1-1 的规则只做单键/逐 key 断言，并区分 JSON null 文本与 SQL NULL。
 - [ ] **T2-2（P0）bunstore 实现 Todos**：复用 users 的查询构造器风格；分页、排序、not found 与 legacy 一致；`Store.Todos()` 改为返回 bun 实现。
   - INSERT 显式列 `id, user_id, title`；`id` 由 Go 侧生成（MySQL 无库默认），`created_at`/`updated_at` 不写；不得写入零值 UUID 或零值时间。
 - [ ] **T2-3（P0）迁移 conformance harness 并加 PG `bun` subtest**：在删除 `pg` 包前，把容器/迁移/`testDB`/`pollLockWaiters` 迁到存活位置（如 `internal/repo/bunstore` 集成测试或新建 `internal/repo/conformance/pgharness`）；同步 CI 的 `./internal/repo/pg/...` 路径。与 T2-4 同一 PR，先加 bun subtest 再切单池。
 - [ ] **T2-4（P0）工厂与 app 切 PG 单池**：
   - 工厂：`bunstore.New` 成为唯一实现；删除 pgxpool、`splitPGPool`、双池预算/日志、`DB.PGPool`；`DB_MAX_CONNS >= 2` 约束删除。
+  - 保留 bun 分支现有的 `MinConns <= MaxConns` clamp（[factory.go](../backend/internal/repo/factory/factory.go) 双池代码里的钳制逻辑），否则 `DB_MIN_CONNS=2 / DB_MAX_CONNS=1` 时日志与 `SetMaxIdleConns` 实际口径会漂。
   - bunstore：T2-1/T2-2 完成后删除 `legacy` 字段与 Todos/Audit 委托；`New` 只拥有并关闭 bun 句柄，`NewBorrowed` 只留测试用，避免 `New(db, nil)` 的隐式非 nil 前提。
   - app：删除 `App.PGPool` 字段、`Close()` 的 PGPool 分支、pgxpool collector 注册；`app_integration_test` 改单池断言。
   - e2e：`e2eStore` 从 `*pg.Store` 改为 `repo.Storage`（`a.Store`），解除对 `repo/pg` 的编译依赖，并让管理员创建走 bun 写路径。
@@ -68,7 +69,7 @@
 - [ ] **T2-5（P0）测试与文档同步**：factory 集成测试改单池断言；`metrics.md`/`env-vars.md`/`deploy.md`/`.env.example` 去掉双池口径；`store.NewPostgres` 与 `metrics/pgx_collector.go` 在无调用方后删除；记录 `impl` label 去留决策。
 - [ ] **T2-6（P1）删除 sqlc 与 pg legacy**：`sqlc/query`、`sqlc/gen`、`sqlc.yaml`、`pg` 包、Makefile `sqlc`、CI 安装/校验步骤、lint 排除、`backend/docs/sqlc.md`、rename 脚本跳过路径。
   - 同步扫描文档与约束测试：`docs/architecture.md` 的 sqlc 整节、`constraints_test.go` 中以 `repo/pg`/`sqlc/gen` 为路径的悬空示例、README/tech guide/examples 的 sqlc 步骤；`go mod tidy`；双 tag lint + CI 全绿。
-  - 验收：`grep -rn sqlcgen backend` 为空；conformance harness 已迁到存活包；e2e 编译通过；删除 PG `legacy` subtest 前确认 Users/OAuth/tx 的 `bun` 用例仍绿；覆盖率按 CI 实测重估，不得静默降门槛。
+  - 验收：`grep -rn "repo/sqlc" backend` 为空（按 import 路径判断，不依赖别名）；conformance harness 已迁到存活包；e2e 编译通过；删除 PG `legacy` subtest 前确认 Users/OAuth/tx 的 `bun` 用例仍绿；覆盖率按 CI 实测重估，不得静默降门槛。
 - [ ] **T2-7（P1）raw SQL 台账收尾**：范围收敛到 bunstore + test-only upsert；删除 legacy 行；复核命令更新。
 - [ ] **T2-8（P2）单池后重估 N-8**：审计与用户更新此时在同一个 `bun.DB` 上，重新评估「变更 + 审计同事务」的成本；若需改 `repo.Storage` 契约则回到 ADR，不夹带进迁移。
 
@@ -81,11 +82,12 @@
 - [ ] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、`wrapErr` 加 1062、显式 INSERT 列、JSON tag/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
   - users/OAuth 的插入在 MySQL 必须写客户端 UUID（PG 可继续依赖库默认，或统一改为客户端生成，spike 决定）；Todos/Audit 已按 T2-1/T2-2 走客户端 id。
   - LastAdmin 死锁：以 legacy `retryOnDeadlock` 为 oracle——只重试 1213，不重试 1205；保持 `LevelReadCommitted`；PG 路径不重试。用 dialect 策略文件承载，不在 `withAdminTx` 内堆 `if driver == mysql`。
-- [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：测试夹具用 `NewBorrowed` 包住共享的 `*sql.DB`，验证借用方 Close 不关闭持有方句柄；沿用 T1-3 的可选夹具与占位符辅助。
+- [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, legacy repo.Storage)`；断言借用方 Close 只经 legacy 关闭一次，不单独关 bun 包装（避免双重关闭）。沿用 T1-3 的可选夹具与占位符辅助。
 - [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（`NewBorrowed` 只用于测试或两者短暂并存期）；mysql 包的迁移/parity 测试保留到确认不再需要。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
   - 若延期，README/能力矩阵不得出现「MySQL 支持」；只能写「测试目标」。
-- [ ] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（仅 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
+- [ ] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（按文档仅只读 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
+  - spike 必须覆盖边界：（a）`SELECT ... FOR UPDATE`（LastAdmin 守卫的锁定读）是否受 `max_execution_time` 约束——按文档预计不受；（b）锁等待兜底是 `innodb_lock_wait_timeout`（默认 50s）；（c）请求级 ctx 取消时驱动会关闭底层连接，但服务端阻塞在锁等待后对断连的感知与锁释放时点需实测。这三点决定「DML 靠请求级 timeout」能否算闭环。
 - [ ] **T3-7（P2）清理 mysql 手写实现与驱动特化测试**：删除生产实现与对应集成测试；dbparity、迁移升级回放测试保留。约定：conformance harness 不放在会被删除的实现包里。
 
 ## Phase 4：迁移标准化（Phase D，独立立项）
@@ -102,7 +104,7 @@
 | G2 | Phase 2 | PG conformance `legacy`+`bun` 全绿；PG app/e2e 全绿；单池启动/Close/timeout 断言通过；e2e 不再依赖 `repo/pg` |
 | G3 | Phase 2 | sqlc 零消费者后删除；conformance harness 已迁到存活包；sqlc drift 步骤移除，其余 CI job 全绿 |
 | G4 | Phase 3 | MySQL conformance `legacy`+`bun` 全绿；MySQL app/e2e 全绿；语句超时有结论 |
-| G5 | 全程 | dbparity 结构/行为、迁移升级回放、五 job CI 保持绿；integration/lint 双 tag 模式不退化 |
+| G5 | 全程 | dbparity 结构/行为、迁移升级回放、现有 5 个 CI job（T3-5 新增 MySQL e2e job 后为 6 个）保持绿；integration/lint 双 tag 模式不退化 |
 
 本地复核命令（与 CI 同口径）：
 
@@ -128,7 +130,7 @@ go vet -tags=integration ./...
 1. **D1 MySQL bunstore 是否强制**：默认强制；止损判据见 T0-2（方言分支文件数/片段上限、upsert 与 LastAdmin 收敛）。
 2. **D2 MySQL app/e2e 是否为正式支持门槛**：默认是；ADR 0001 已把它列为「另立 gate」，本清单落为 T3-5。
 3. **D3 `impl` label 去留**：单池后 `impl` 只剩一个值；保留便于看板连续性，移除减少噪声，二选一在 T2-5 记录。
-4. **D4 MySQL 语句超时能力边界**：`max_execution_time` 只覆盖 SELECT；是否接受「DML 靠请求级 timeout」需在 T3-6 写清。
+4. **D4 MySQL 语句超时能力边界**：`max_execution_time` 只覆盖只读 SELECT；锁定读（`FOR UPDATE`）与锁等待另受 `innodb_lock_wait_timeout` 约束，ctx 取消后的服务端锁释放时点按 T3-6 实测；是否接受「DML 靠请求级 timeout」需在 T3-6 写清。
 5. **D5 删除 mysql 手写实现的时点**：必须在 T3-3/T3-5 绿后；迁移/parity 测试是引擎 oracle，不随实现删除。
 6. **D6 bunstore 包结构**：单包 + dialect 策略文件，或 `pgbunstore`/`mysqlbunstore` 双包；T0-1 决定，并给方言分支设可审计上限。
 
