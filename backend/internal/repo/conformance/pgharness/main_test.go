@@ -107,11 +107,13 @@ func blockConformanceUsers(ctx context.Context, ids ...uuid.UUID) (func() error,
 
 // pollLockWaiters 轮询 pg_locks，直到至少 want 个会话在等锁；
 // 必须用引擎自己的等待来源，固定 sleep 会与查询规划、连接建立产生竞态。
+// pg_locks 是实例级的，走 testDB 而不经 pg.Store.Pool()：harness 在删除
+// repo/pg 后仅剩 legacy subtest 被移除，此处不能依赖实现包。
 func pollLockWaiters(ctx context.Context, want int) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var n int
-		err := testStore.Pool().QueryRow(ctx,
+		err := testDB.QueryRowContext(ctx,
 			`SELECT COUNT(DISTINCT pid) FROM pg_locks WHERE NOT granted`).Scan(&n)
 		if err == nil && n >= want {
 			return nil
