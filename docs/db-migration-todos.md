@@ -48,7 +48,7 @@
   - 单一决定：`BlockUsers`/`WaitForLockWaiters` 改为按套件可选，或拆分 `RunUsers/RunTodos/RunAudit`，避免 Todos/Audit 依赖无意义的锁夹具。
   - 原「`Env.Placeholder(n)`」动作已不需要：共享套件内已无占位符（审计读取为无参查询，`reset`/`countActiveAdmins` 用字面量）；方言 harness 内部的 `$1`/`?` 属于实现细节，不引入套件。
   - 验收：PG legacy 与 MySQL legacy 的 Users/OAuth/Audit/Todos 全绿；dbparity 只作结构/外键补充，不替代 CRUD 断言。
-- [ ] **T1-4（P1）更新 raw SQL 台账的 legacy 范围**：登记 Todos/Audit 的查询与方言分支，作为迁移对照。
+- [x] **T1-4（P1）更新 raw SQL 台账的 legacy 范围**：登记 Todos/Audit 的查询与方言分支，作为迁移对照。
 
 ## Phase 2：PG 单实现 + 删除 sqlc
 
