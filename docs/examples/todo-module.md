@@ -81,6 +81,8 @@ curl -s -X POST http://localhost:8080/api/v1/user/todos \
 
 ## 如何删除示例
 
+> 本项目已决定保留并迁移本示例（[迁移待办](../db-migration-todos.md) T0-3）；以下步骤仅适用于复制脚手架的下游项目。
+
 若不需要 Todo 演示：
 
 1. `migrate down 1`（回滚 000002）

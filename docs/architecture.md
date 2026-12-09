@@ -322,7 +322,7 @@ CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go
 - 克隆后对照改出自己的第一个业务模块
 - 验证迁移、sqlc、登录鉴权是否正常
 
-接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。上线真实产品前可整段删除示例代码与 `000002` 迁移。
+接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。复制脚手架的下游项目上线前可整段删除示例代码与 `000002` 迁移；本项目已决定保留并迁移示例（[迁移待办](db-migration-todos.md) T0-3）。
 
 ## 与具体项目的关系
 
