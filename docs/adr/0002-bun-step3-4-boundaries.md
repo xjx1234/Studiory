@@ -2,6 +2,7 @@
 
 - 状态：Accepted（2026-12-08）
 - 日期：2026-12-08
+- 修订：2026-12-09 按 T2-4 实施明确决策 5 的借用方 Close 语义——`NewBorrowed` 不关闭任何句柄，共享连接由 harness/持有方关闭一次。
 - 相关：[ADR 0001](0001-bun-step2-slice.md)、[多数据库迁移待办](../db-migration-todos.md)、[多数据库支持方案](../db-strategy-proposal.md)、[raw SQL 台账](../db-raw-sql-ledger.md)
 
 ## 背景
@@ -46,7 +47,7 @@ Step 2 后的审计（[迁移待办](../db-migration-todos.md)）确认三件事
 5. **PG 单池与所有权**
    - 工厂只保留 `store.NewPostgresSQL` → `bun.NewDB` → `bunstore.New`（拥有并关闭句柄）；删除 `splitPGPool`、`DB.PGPool`、`App.PGPool`、双池预算/启动日志与 `DB_MAX_CONNS >= 2` 约束；保留 `MinConns <= MaxConns` 钳制。
    - `DB_STATEMENT_TIMEOUT` 必须在 SQLDB 上仍生效；池指标只保留 `database_sql_*`（`impl` label 去留在实施时记录）；pgxpool collector 与 `store.NewPostgres` 在无调用方后删除。
-   - `New` 拥有句柄；`NewBorrowed` 仅用于 legacy 并存的测试双跑（Close 只经持有方 legacy 关闭一次），不进入生产工厂；无论 Step 4 结果如何，最后删除。
+   - `New` 拥有句柄；`NewBorrowed` 仅用于 legacy 并存的测试双跑：借用方 `Close` 不关闭任何句柄，共享连接由 harness/持有方自行关闭且只关一次；不进入生产工厂；无论 Step 4 结果如何，最后删除。
    - 本 ADR 取代 ADR 0001 决策 2 中「MySQL 生产期以借用方式包装」的安排：生产工厂一律由 `New` 拥有句柄，借用只存在于测试双跑。
    - e2e 改用 `app.App.Store`（`repo.Storage`）与 `a.SQLDB`，不再 import `repo/pg`。
 
