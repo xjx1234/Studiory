@@ -57,7 +57,7 @@
   - 验收：conformance 双跑绿；`wrapErr` 的 23505 判断与 `withAdminTx` 的隔离/重试不再以引擎条件写在共享文件。
 - [ ] **T2-1（P0）bunstore 实现 Audit**：`Create` + JSON 序列化（nil → JSON null）；`Store.Audit()` 改为返回 bun 实现，不再委托 legacy；INSERT 显式列 `id, operator_id, target_id, action, before_value, after_value`。
   - `id` 由 Go 侧生成并显式写入（MySQL 无库默认，PG 也可接受显式 id）；`created_at` 不进 INSERT，交给库默认。不得写入零值 UUID。
-  - `before_value`/`after_value` 的类型按 T3-1 的 JSON tag 结论处理（PG `jsonb`；若 `type:` 参与 DML，则走 dialect 模型接缝），进台账；共享读回用 `::text` / `CAST(... AS CHAR)`，但按 T1-1 的规则只做单键/逐 key 断言，并区分 JSON null 文本与 SQL NULL。
+  - `before_value`/`after_value` 先按 PG 需要落 `type:jsonb`；该 tag 是否参与 DML 编码由 T3-1 spike 验证——若参与，T3-2 前补方言模型接缝。进台账；共享读回用 `::text` / `CAST(... AS CHAR)`，但按 T1-1 的规则只做单键/逐 key 断言，并区分 JSON null 文本与 SQL NULL。
 - [ ] **T2-2（P0）bunstore 实现 Todos**：复用 users 的查询构造器风格；分页、排序、not found 与 legacy 一致；`Store.Todos()` 改为返回 bun 实现。
   - INSERT 显式列 `id, user_id, title`；`id` 由 Go 侧生成（MySQL 无库默认），`created_at`/`updated_at` 不写；不得写入零值 UUID 或零值时间。
 - [ ] **T2-3（P0）迁移 conformance harness 并加 PG `bun` subtest**：在删除 `pg` 包前，把容器/迁移/`testDB`/`pollLockWaiters` 迁到 `internal/repo/conformance/pgharness`（ADR 0002 决策 4），复用 `testutil/integration.StartPostgres` 并确保 Close；CI 步骤路径同步指向 harness 包。与 T2-4 同一 PR，先加 bun subtest 再切单池。
@@ -86,6 +86,7 @@
 - [ ] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、错误映射加 1062、显式 INSERT 列、JSON 类型/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
   - users/OAuth/Todos/Audit 全部走客户端 UUID + 显式列（ADR 0002 决策 3；PG 侧已由 T2-0 统一，不再依赖库默认）。
   - LastAdmin 死锁：以 legacy `retryOnDeadlock` 为 oracle——只重试 1213，不重试 1205；保持 `LevelReadCommitted`；PG 路径不重试。用 dialect 策略文件承载，不在 `withAdminTx` 内堆 `if driver == mysql`。
+  - 1213 重试经 `runTx` 覆盖其全部使用方（`WithUserOAuthTx` + `withAdminTx`），不拆 `runAdminTx`：回调必须无 DB 外副作用。唯一生产调用方 login.go 的回调已核实为纯 DB（建 user + 绑 OAuth），重试安全；legacy MySQL 的 `WithUserOAuthTx` 不重试，bun 起统一重试属于接受的行为升级，须在 T3-2 实现说明里记录该差异。
 - [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, legacy repo.Storage)`；断言借用方 Close 只经 legacy 关闭一次，不单独关 bun 包装（避免双重关闭）。harness 位置按 ADR 0002 决策 4 落 `internal/repo/conformance/mysqlharness`，沿用 T1-3 的套件入口拆分/可选夹具。
 - [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
