@@ -71,7 +71,7 @@
   - app：删除 `App.PGPool` 字段、`Close()` 的 PGPool 分支、pgxpool collector 注册；`app_integration_test` 改单池断言。
   - e2e：`e2eStore` 从 `*pg.Store` 改为 `repo.Storage`（`a.Store`），解除对 `repo/pg` 的编译依赖，并让管理员创建走 bun 写路径。
   - 验收：`DB_MAX_CONNS=1` 可启动；`statement_timeout` 在 SQLDB 上仍生效；Close 只关 SQLDB；e2e 不再 import `repo/pg`。
-- [ ] **T2-5（P0）测试与文档同步**：删除已无调用方的 `store.NewPostgres` 与无注册方的 `metrics/pgx_collector.go`；记录 `impl` label 去留决策（单池后取值不变：PG=`bun`、MySQL=`legacy`）。factory 集成测试单池断言与 `metrics.md`/`env-vars.md`/`deploy.md`/`.env.example` 的双池口径已在 T2-4 随行为变化同步。
+- [x] **T2-5（P0）测试与文档同步**：删除已无调用方的 `store.NewPostgres` 与无注册方的 `metrics/pgx_collector.go`；记录 `impl` label 去留决策（单池后取值不变：PG=`bun`、MySQL=`legacy`，记于 ADR 0002 修订条目与 `metrics.md`）。factory 集成测试单池断言与 `metrics.md`/`env-vars.md`/`deploy.md`/`.env.example` 的双池口径已在 T2-4 随行为变化同步；`pgxpool` 依赖保留到 T2-6 删包后统一 `go mod tidy`。
 - [ ] **T2-6（P1）删除 sqlc 与 pg legacy**：`sqlc/query`、`sqlc/gen`、`sqlc.yaml`、`pg` 包、Makefile `sqlc`、CI 安装/校验步骤、lint 排除、`backend/docs/sqlc.md`、rename 脚本跳过路径。
   - 同步扫描文档与约束测试：`docs/architecture.md` 的 sqlc 整节、`constraints_test.go` 中以 `repo/pg`/`sqlc/gen` 为路径的悬空示例、README/tech guide/examples 的 sqlc 步骤；`go mod tidy`；双 tag lint + CI 全绿。
   - 验收：`grep -rn "repo/sqlc" backend` 为空（按 import 路径判断，不依赖别名）；conformance harness 已迁到存活包；e2e 编译通过；删除 PG `legacy` subtest 前确认 Users/OAuth/tx 的 `bun` 用例仍绿；覆盖率按 CI 实测重估，不得静默降门槛。
