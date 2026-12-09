@@ -58,7 +58,7 @@
 - [x] **T2-1（P0）bunstore 实现 Audit**：`Create` + JSON 序列化（nil → JSON null）；`Store.Audit()` 改为返回 bun 实现，不再委托 legacy；INSERT 显式列 `id, operator_id, target_id, action, before_value, after_value`。
   - `id` 由 Go 侧生成并显式写入（MySQL 无库默认，PG 也可接受显式 id）；`created_at` 不进 INSERT，交给库默认。不得写入零值 UUID。
   - `before_value`/`after_value` 落 `type:jsonb` + `json.RawMessage`：已对照 pinned bun 源码（`schema/append_value.go` 的 `FieldAppender`/`AppendJSONValue`）并经 conformance 实测确认，该 tag **参与 DML 编码**（字段值先 `json.Marshal` 再内联进 INSERT）；`string` 会被再编码成 JSON 字符串、`[]byte` 会变成 base64 字符串，`json.RawMessage` 才原样透传。MySQL 侧的 `AppendJSON` 支持仍由 T3-1 验证。进台账；共享读回用 `::text` / `CAST(... AS CHAR)`，但按 T1-1 的规则只做单键/逐 key 断言，并区分 JSON null 文本与 SQL NULL。
-- [ ] **T2-2（P0）bunstore 实现 Todos**：复用 users 的查询构造器风格；分页、排序、not found 与 legacy 一致；`Store.Todos()` 改为返回 bun 实现。
+- [x] **T2-2（P0）bunstore 实现 Todos**：复用 users 的查询构造器风格；分页、排序、not found 与 legacy 一致；`Store.Todos()` 改为返回 bun 实现。
   - INSERT 显式列 `id, user_id, title`；`id` 由 Go 侧生成（MySQL 无库默认），`created_at`/`updated_at` 不写；不得写入零值 UUID 或零值时间。
   - 已知后果：Create 写入成功但回查失败后，调用方重试会以新客户端 UUID 重插 → 产生重复行（todos 除主键外无业务唯一键，legacy MySQL 同语义），不是 `ErrAlreadyExists`；登记于[台账](db-raw-sql-ledger.md)「生产片段：bunstore Todos」。
 - [ ] **T2-3（P0）迁移 conformance harness 并加 PG `bun` subtest**：在删除 `pg` 包前，把容器/迁移/`testDB`/`pollLockWaiters` 迁到 `internal/repo/conformance/pgharness`（ADR 0002 决策 4），复用 `testutil/integration.StartPostgres` 并确保 Close；CI 步骤路径同步指向 harness 包。与 T2-4 同一 PR，先加 bun subtest 再切单池。
