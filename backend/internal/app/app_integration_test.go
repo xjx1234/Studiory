@@ -35,21 +35,22 @@ func integrationTestConfig(databaseURL, redisURL string) *config.Config {
 		ServerWriteTimeout:      30 * time.Second,
 		ServerIdleTimeout:       120 * time.Second,
 		DatabaseURL:             databaseURL,
-		DBMaxConns:              4,
-		DBMinConns:              1,
-		RedisURL:                redisURL,
-		RedisKeyPrefix:          "app-it",
-		JWTSecret:               "app-integration-test-secret",
-		JWTAccessTokenTTL:       time.Hour,
-		JWTRefreshTokenTTL:      168 * time.Hour,
-		AuthMockCodeEnabled:     true,
-		AuthMultiDeviceEnabled:  true,
-		OAuthDevMode:            true,
-		OAuthProviders:          []string{"wechat", "apple", "google"},
-		LogLevel:                "error",
-		LogFormat:               "json",
-		RateLimitPerMinute:      1000,
-		RateLimitUserPerMinute:  1000,
+		// T2-4 验收：PG 单池后 DB_MAX_CONNS=1 也必须能启动（双池时代要求 >= 2）。
+		DBMaxConns:             1,
+		DBMinConns:             1,
+		RedisURL:               redisURL,
+		RedisKeyPrefix:         "app-it",
+		JWTSecret:              "app-integration-test-secret",
+		JWTAccessTokenTTL:      time.Hour,
+		JWTRefreshTokenTTL:     168 * time.Hour,
+		AuthMockCodeEnabled:    true,
+		AuthMultiDeviceEnabled: true,
+		OAuthDevMode:           true,
+		OAuthProviders:         []string{"wechat", "apple", "google"},
+		LogLevel:               "error",
+		LogFormat:              "json",
+		RateLimitPerMinute:     1000,
+		RateLimitUserPerMinute: 1000,
 		// 登录/注册专用桶也放开：同一测试进程会反复打 /auth/login 与 /auth/register。
 		RateLimitAuthPerMinute: 1000,
 		MetricsEnabled:         false,
@@ -97,7 +98,7 @@ func TestNew_StartupHealthCheckAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if a.PGPool == nil || a.SQLDB == nil || a.Redis == nil || a.Router == nil || a.Server == nil || a.Store == nil {
+	if a.SQLDB == nil || a.Redis == nil || a.Router == nil || a.Server == nil || a.Store == nil {
 		t.Fatalf("expected fully wired App, got %+v", a)
 	}
 
@@ -130,11 +131,8 @@ func TestNew_StartupHealthCheckAndShutdown(t *testing.T) {
 		defer cancel()
 		a.Shutdown(shutdownCtx)
 
-		if err := a.PGPool.Ping(context.Background()); err == nil {
-			t.Fatal("expected legacy postgres pool to be closed after Shutdown")
-		}
 		if err := a.SQLDB.PingContext(context.Background()); err == nil {
-			t.Fatal("expected bun postgres pool to be closed after Shutdown")
+			t.Fatal("expected postgres pool to be closed after Shutdown")
 		}
 		if err := a.Redis.Ping(context.Background()).Err(); err == nil {
 			t.Fatal("expected redis client to be closed after Shutdown")

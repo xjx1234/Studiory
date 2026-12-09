@@ -1,7 +1,6 @@
 // Package bunstore 提供基于 bun 的 repo.Storage 实现。
 //
-// users、OAuth（含事务）、Audit 与 Todos 均由 bun 承载；legacy 句柄只剩
-// Ping/Close 等职责与双跑测试用途，T2-4 切单池后删除。
+// users、OAuth（含事务）、Audit 与 Todos 均由 bun 承载。
 package bunstore
 
 import (
@@ -20,23 +19,22 @@ type Store struct {
 	idb    bun.IDB
 	tx     bool
 	d      Dialect
-	legacy repo.Storage
 	ownsDB bool
 }
 
 // New 创建拥有 db 的 Store：Close 时关闭 bun 的 database/sql 句柄。
 // d 由工厂装配时选择（PG 用 Postgres()）；传 nil 属于装配错误，立即 panic
 // 而不是让错误映射在运行期静默降级。
-func New(db *bun.DB, legacy repo.Storage, d Dialect) *Store {
+func New(db *bun.DB, d Dialect) *Store {
 	requireDialect(d)
-	return &Store{db: db, idb: db, d: d, legacy: legacy, ownsDB: true}
+	return &Store{db: db, idb: db, d: d, ownsDB: true}
 }
 
-// NewBorrowed 创建借用 db 的 Store：db 由 legacy 持有并负责关闭，
-// 本 Store 只关闭 legacy，避免借用方先关掉持有方的连接池。
-func NewBorrowed(db *bun.DB, legacy repo.Storage, d Dialect) *Store {
+// NewBorrowed 创建借用 db 的 Store：句柄由调用方持有并负责关闭，
+// 本 Store 的 Close 不关闭任何东西。仅用于测试双跑，不进入生产工厂。
+func NewBorrowed(db *bun.DB, d Dialect) *Store {
 	requireDialect(d)
-	return &Store{db: db, idb: db, d: d, legacy: legacy}
+	return &Store{db: db, idb: db, d: d}
 }
 
 func requireDialect(d Dialect) {
@@ -63,27 +61,18 @@ func (s *Store) Audit() repo.AdminAuditRepo {
 
 func (s *Store) WithUserOAuthTx(ctx context.Context, fn func(repo.UserRepo, repo.OAuthRepo) error) error {
 	return s.d.runTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
-		txStore := &Store{db: s.db, idb: tx, tx: true, d: s.d, legacy: s.legacy}
+		txStore := &Store{db: s.db, idb: tx, tx: true, d: s.d}
 		return fn(txStore.Users(), txStore.OAuth())
 	})
 }
 
 func (s *Store) Ping(ctx context.Context) error {
-	if err := s.db.PingContext(ctx); err != nil {
-		return err
-	}
-	if s.legacy == nil {
-		return nil
-	}
-	return s.legacy.Ping(ctx)
+	return s.db.PingContext(ctx)
 }
 
 func (s *Store) Close() {
 	if s.ownsDB && s.db != nil {
 		_ = s.db.Close()
-	}
-	if s.legacy != nil {
-		s.legacy.Close()
 	}
 }
 

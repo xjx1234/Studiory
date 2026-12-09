@@ -18,7 +18,6 @@ import (
 	"backend/internal/app"
 	"backend/internal/config"
 	"backend/internal/repo"
-	"backend/internal/repo/pg"
 	"backend/internal/testutil/integration"
 
 	"github.com/gin-gonic/gin"
@@ -28,7 +27,9 @@ import (
 
 var (
 	e2eRouter *gin.Engine
-	e2eStore  *pg.Store
+	// e2eStore 直接取 app 装配的 repo.Storage（单池后不再有独立的 legacy 句柄），
+	// 管理员创建等旁路写入与生产走同一条 bun 路径。
+	e2eStore repo.Storage
 	// e2eApp 保留 app 引用：审计断言经 a.SQLDB 直查，不从 testutil 旁路取句柄。
 	e2eApp *app.App
 )
@@ -48,8 +49,6 @@ func TestMain(m *testing.M) {
 		log.Fatalf("start redis: %v", err)
 	}
 
-	e2eStore = pg.NewStore(pgEnv.Pool)
-
 	cfg := testConfig(pgEnv.DSN, redisEnv.URL)
 	logger := zap.NewNop()
 
@@ -59,6 +58,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	e2eRouter = a.Router
+	e2eStore = a.Store
 	e2eApp = a
 
 	code := m.Run()

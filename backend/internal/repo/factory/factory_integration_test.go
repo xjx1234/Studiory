@@ -45,36 +45,17 @@ func TestFactoryPostgres(t *testing.T) {
 		t.Fatalf("open postgres: %v", err)
 	}
 
-	if opened.Storage == nil || opened.PGPool == nil || opened.SQLDB == nil {
-		t.Fatalf("postgres handles = storage:%v pool:%v sqldb:%v",
-			opened.Storage != nil, opened.PGPool != nil, opened.SQLDB != nil)
+	if opened.Storage == nil || opened.SQLDB == nil {
+		t.Fatalf("postgres handles = storage:%v sqldb:%v",
+			opened.Storage != nil, opened.SQLDB != nil)
 	}
-	// MaxConns=3 时切分为 bun 2 / legacy 1。
-	poolCfg := opened.PGPool.Config()
-	if poolCfg.MaxConns != 1 || poolCfg.MinConns != 0 {
-		t.Fatalf("legacy pool conns = max %d min %d, want 1/0", poolCfg.MaxConns, poolCfg.MinConns)
-	}
-	if poolCfg.MaxConnIdleTime != opts.ConnMaxIdleTime || poolCfg.MaxConnLifetime != opts.ConnMaxLifetime {
-		t.Fatalf("legacy pool idle/life = %s/%s, want %s/%s",
-			poolCfg.MaxConnIdleTime, poolCfg.MaxConnLifetime, opts.ConnMaxIdleTime, opts.ConnMaxLifetime)
-	}
-	if got := poolCfg.ConnConfig.RuntimeParams["statement_timeout"]; got != "250" {
-		t.Fatalf("legacy statement_timeout = %q, want 250", got)
-	}
-	if got := opened.SQLDB.Stats().MaxOpenConnections; got != 2 {
-		t.Fatalf("bun MaxOpenConnections = %d, want 2", got)
-	}
-	if total := int(poolCfg.MaxConns) + opened.SQLDB.Stats().MaxOpenConnections; total != opts.MaxConns {
-		t.Fatalf("pool budget total = %d, want %d", total, opts.MaxConns)
+	if got := opened.SQLDB.Stats().MaxOpenConnections; got != opts.MaxConns {
+		t.Fatalf("MaxOpenConnections = %d, want %d", got, opts.MaxConns)
 	}
 
-	// statement_timeout 在 database/sql（bun 主池）与 pgxpool（legacy 池）都必须生效。
+	// statement_timeout 在单池 database/sql 句柄上必须生效。
 	assertStatementTimeout(t, func() error {
 		_, err := opened.SQLDB.ExecContext(ctx, "SELECT pg_sleep(1)")
-		return err
-	})
-	assertStatementTimeout(t, func() error {
-		_, err := opened.PGPool.Exec(ctx, "SELECT pg_sleep(1)")
 		return err
 	})
 
@@ -83,11 +64,21 @@ func TestFactoryPostgres(t *testing.T) {
 	}
 
 	opened.Close()
-	if err := opened.PGPool.Ping(ctx); err == nil {
-		t.Fatal("legacy pool ping after Close: expected error")
-	}
 	if err := opened.SQLDB.PingContext(ctx); err == nil {
-		t.Fatal("bun pool ping after Close: expected error")
+		t.Fatal("postgres pool ping after Close: expected error")
+	}
+
+	// T2-4 验收：DB_MAX_CONNS=1 可启动（单池不再有双池下限约束）。
+	single, err := Open(ctx, Options{Driver: DriverPostgres, DatabaseURL: env.DSN, MaxConns: 1}, zap.NewNop())
+	if err != nil {
+		t.Fatalf("open postgres with MaxConns=1: %v", err)
+	}
+	t.Cleanup(single.Close)
+	if got := single.SQLDB.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("MaxConns=1 MaxOpenConnections = %d, want 1", got)
+	}
+	if err := single.Storage.Ping(ctx); err != nil {
+		t.Fatalf("MaxConns=1 storage ping: %v", err)
 	}
 
 	defaulted, err := Open(ctx, Options{DatabaseURL: env.DSN, MaxConns: 2}, zap.NewNop())
@@ -95,8 +86,8 @@ func TestFactoryPostgres(t *testing.T) {
 		t.Fatalf("open with empty driver: %v", err)
 	}
 	t.Cleanup(defaulted.Close)
-	if defaulted.PGPool == nil || defaulted.SQLDB == nil {
-		t.Fatal("empty driver should default to postgres with dual pools")
+	if defaulted.SQLDB == nil {
+		t.Fatal("empty driver should default to postgres")
 	}
 }
 
@@ -138,8 +129,8 @@ func TestFactoryMySQL(t *testing.T) {
 		t.Fatalf("open mysql: %v", err)
 	}
 
-	if opened.Storage == nil || opened.SQLDB == nil || opened.PGPool != nil {
-		t.Fatalf("mysql handles = storage:%v sqldb:%v pool:%v", opened.Storage != nil, opened.SQLDB != nil, opened.PGPool != nil)
+	if opened.Storage == nil || opened.SQLDB == nil {
+		t.Fatalf("mysql handles = storage:%v sqldb:%v", opened.Storage != nil, opened.SQLDB != nil)
 	}
 	if got := opened.SQLDB.Stats().MaxOpenConnections; got != 3 {
 		t.Fatalf("MaxOpenConnections = %d, want 3", got)

@@ -11,10 +11,8 @@ import (
 	"backend/internal/repo"
 	"backend/internal/repo/bunstore"
 	mysqlrepo "backend/internal/repo/mysql"
-	"backend/internal/repo/pg"
 	"backend/internal/store"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"go.uber.org/zap"
@@ -23,12 +21,6 @@ import (
 const (
 	DriverPostgres = "postgres"
 	DriverMySQL    = "mysql"
-
-	// pgLegacyShareDivisor / pgLegacyMaxShare：过渡期 legacy pgxpool 只承载
-	// Todos/Audit，份额取 DB_MAX_CONNS/4 并封顶 4 个（至少 1），其余给 bun 主池；
-	// 总预算不变，避免大配置下 legacy 占用过多连接。
-	pgLegacyShareDivisor = 4
-	pgLegacyMaxShare     = 4
 )
 
 // Options 是驱动无关的连接参数。
@@ -44,11 +36,9 @@ type Options struct {
 	StatementTimeout time.Duration // 仅 PostgreSQL 生效
 }
 
-// DB 汇总仓储实现与底层句柄。PG 过渡期 Storage 为 bun + legacy 组合实现，
-// 因此 PGPool（legacy 小池）与 SQLDB（bun 主池）同时非 nil；MySQL 只有 SQLDB。
+// DB 汇总仓储实现与底层句柄。PG 与 MySQL 都是单池，SQLDB 是唯一句柄。
 type DB struct {
 	Storage repo.Storage
-	PGPool  *pgxpool.Pool
 	SQLDB   *sql.DB
 }
 
@@ -69,63 +59,30 @@ func Open(ctx context.Context, opts Options, log *zap.Logger) (*DB, error) {
 	}
 }
 
-// openPostgres 装配过渡期组合 Storage：bun 主池承载 users/OAuth，
-// legacy pgxpool 仅承载 Todos/Audit。两个池的 MaxConns 之和等于配置的 DB_MAX_CONNS。
+// openPostgres 装配单池 bun Storage：store.NewPostgresSQL → bun.NewDB → bunstore.New，
+// 句柄由 bunstore.New 拥有并关闭（ADR 0002 决策 5）。
 func openPostgres(ctx context.Context, opts Options, log *zap.Logger) (*DB, error) {
-	bunMax, legacyMax, err := splitPGPool(opts.MaxConns)
+	pgOpts := postgresOptions(opts)
+	pgOpts.MinConns = clampMinConns(pgOpts.MinConns, pgOpts.MaxConns)
+	sqlDB, err := store.NewPostgresSQL(ctx, opts.DatabaseURL, pgOpts, log)
 	if err != nil {
 		return nil, err
-	}
-
-	legacyOpts := postgresOptions(opts)
-	legacyOpts.MaxConns = legacyMax
-	legacyOpts.MinConns = 0 // legacy 只做过渡承载，不预建空闲连接
-	pool, err := store.NewPostgres(ctx, opts.DatabaseURL, legacyOpts, log)
-	if err != nil {
-		return nil, err
-	}
-
-	bunOpts := postgresOptions(opts)
-	bunOpts.MaxConns = bunMax
-	if bunOpts.MinConns > bunMax {
-		bunOpts.MinConns = bunMax
-	}
-	sqlDB, err := store.NewPostgresSQL(ctx, opts.DatabaseURL, bunOpts, log)
-	if err != nil {
-		pool.Close()
-		return nil, err
-	}
-
-	if log != nil {
-		log.Info("PostgreSQL 过渡期双池已启用",
-			zap.Int("total_max_conns", opts.MaxConns),
-			zap.Int("bun_max_conns", bunMax),
-			zap.Int("legacy_max_conns", legacyMax),
-		)
 	}
 
 	return &DB{
-		Storage: bunstore.New(bun.NewDB(sqlDB, pgdialect.New()), pg.NewStore(pool), bunstore.Postgres()),
-		PGPool:  pool,
+		Storage: bunstore.New(bun.NewDB(sqlDB, pgdialect.New()), bunstore.Postgres()),
 		SQLDB:   sqlDB,
 	}, nil
 }
 
-// splitPGPool 把总连接预算显式切给 bun 主池与 legacy 小池。
-// DB_MAX_CONNS < 2 时无法同时满足两个池，直接失败而不是让 pool 默认值隐式放大总量。
-func splitPGPool(maxConns int) (bunMax, legacyMax int, err error) {
-	if maxConns < 2 {
-		return 0, 0, fmt.Errorf("PG 过渡期双池要求 DB_MAX_CONNS >= 2，当前为 %d", maxConns)
+// clampMinConns 把 MinConns 钳到 MaxConns 以内（MaxConns <= 0 表示交给驱动默认值，不钳）。
+// database/sql 不会拒绝 MaxIdleConns > MaxOpenConns，但实际空闲上限会被静默压低，
+// 启动日志口径会与运行期不符。
+func clampMinConns(minConns, maxConns int) int {
+	if maxConns > 0 && minConns > maxConns {
+		return maxConns
 	}
-	legacyMax = maxConns / pgLegacyShareDivisor
-	if legacyMax > pgLegacyMaxShare {
-		legacyMax = pgLegacyMaxShare
-	}
-	if legacyMax < 1 {
-		legacyMax = 1
-	}
-	bunMax = maxConns - legacyMax
-	return bunMax, legacyMax, nil
+	return minConns
 }
 
 func postgresOptions(opts Options) store.PostgresOptions {

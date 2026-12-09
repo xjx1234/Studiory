@@ -56,14 +56,12 @@ func TestMain(m *testing.M) {
 		log.Fatalf("open bun connection: %v", err)
 	}
 	testBunDB = bun.NewDB(bunSQL, pgdialect.New())
-	// 过渡期 bun 侧仍接 legacy（组合 Storage 的 Ping/Close 语义与生产一致）；
-	// T2-4 切单池后 New 不再接收 legacy。
-	testBunStore = bunstore.New(testBunDB, testStore, bunstore.Postgres())
+	// bun 句柄由 harness 自己打开、自己关闭；borrowed Store 不拥有句柄。
+	testBunStore = bunstore.NewBorrowed(testBunDB, bunstore.Postgres())
 
 	code := m.Run()
 
-	// testBunStore.Close 经 legacy 关闭 env.Pool；env.Close 里 Pool.Close 幂等，随后终止容器。
-	testBunStore.Close()
+	_ = testBunDB.Close() // 关闭 bunSQL；testDB 与 env.Pool 是独立句柄
 	_ = testDB.Close()
 	env.Close(ctx)
 	os.Exit(code)

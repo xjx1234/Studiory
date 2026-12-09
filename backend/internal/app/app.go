@@ -26,7 +26,6 @@ import (
 	pkgvalidator "backend/pkg/validator"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -37,9 +36,8 @@ type App struct {
 	Cfg    *config.Config
 	Logger *zap.Logger
 
-	PGPool *pgxpool.Pool
-	SQLDB  *sql.DB
-	Redis  redis.UniversalClient
+	SQLDB *sql.DB
+	Redis redis.UniversalClient
 
 	Store repo.Storage
 
@@ -70,7 +68,6 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 		return nil, err
 	}
 	storage := opened.Storage
-	pool := opened.PGPool
 	sqlDB := opened.SQLDB
 
 	rdb, err := store.NewRedis(ctx, cfg.RedisURL, store.RedisOptions{
@@ -94,12 +91,8 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	var rateLimitObserver middleware.RateLimitFallbackObserver
 	if cfg.MetricsEnabled {
 		m := metrics.New()
-		if pool != nil {
-			prometheus.WrapRegistererWith(prometheus.Labels{"impl": "legacy"}, m.Registerer()).
-				MustRegister(metrics.NewPgxPoolCollector(pool))
-		}
 		if sqlDB != nil {
-			// PG 过渡期 SQLDB 是 bun 主池；MySQL 下仍是 legacy 单池。
+			// PG 下 SQLDB 是 bun 单池；MySQL 下单池是手写 legacy 实现。
 			sqlImpl := "bun"
 			if cfg.DBDriver == storagefactory.DriverMySQL {
 				sqlImpl = "legacy"
@@ -208,7 +201,6 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	return &App{
 		Cfg:    cfg,
 		Logger: logger,
-		PGPool: pool,
 		SQLDB:  sqlDB,
 		Redis:  rdb,
 		Store:  storage,
@@ -364,8 +356,6 @@ func (a *App) Shutdown(ctx context.Context) {
 func (a *App) Close() {
 	if a.Store != nil {
 		a.Store.Close()
-	} else if a.PGPool != nil {
-		a.PGPool.Close()
 	} else if a.SQLDB != nil {
 		_ = a.SQLDB.Close()
 	}
