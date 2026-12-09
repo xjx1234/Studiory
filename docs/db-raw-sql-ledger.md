@@ -1,6 +1,6 @@
-# raw SQL 台账（bun users/OAuth/Audit + legacy Todos/Audit 对照）
+# raw SQL 台账（bun users/OAuth/Audit/Todos + legacy Todos/Audit 对照）
 
-- 状态：随 Step 2/3 维护；T1-4 起登记 legacy Todos/Audit（迁移对照），T2-0 起方言片段由 `dialect_*.go` 提供，T2-1 起 bun 承载 Audit；T2-6/T2-7 删除 legacy 后收敛回 bunstore
+- 状态：随 Step 2/3 维护；T1-4 起登记 legacy Todos/Audit（迁移对照），T2-0 起方言片段由 `dialect_*.go` 提供，T2-1/T2-2 起 bun 承载 Audit/Todos；T2-6/T2-7 删除 legacy 后收敛回 bunstore
 - 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[ADR 0002](adr/0002-bun-step3-4-boundaries.md)、[多数据库支持方案](db-strategy-proposal.md)
 
 ## 口径
@@ -11,7 +11,7 @@
 - **SQL 片段**：传给 bun 查询构造器的 SQL 字符串（`Where`/`Set`/`Join`/`On`/`Order`/`For`/`Returning`/`Column`）。
   本文件逐条登记，不把方言片段静默计入 0。T2-0 起生产 bunstore 不再使用 `Returning`；
   `updatedAtExpr`/`likeOp`/`ciEqCond` 返回的片段与 `type:` tag 的 DML 编码由方言实现/审计，单列一节登记。
-- 范围：生产 [`bunstore`](../backend/internal/repo/bunstore)（users + OAuth + Audit）、
+- 范围：生产 [`bunstore`](../backend/internal/repo/bunstore)（users + OAuth + Audit + Todos）、
   legacy PG（sqlc）/MySQL（手写）的 Todos 与 Audit（迁移对照）、test-only upsert 探针。
   legacy users/OAuth 不在此表：行为由 Users/OAuth conformance 固定，代码随 `pg`/sqlc 整体删除。
 - `Set` 的动态参数由 `updateUser`/`updateUserOn` 的调用方提供，下表按**调用方**登记；
@@ -79,7 +79,7 @@ conformance 固定）；`todoRepo` 在文件末尾，按方法名定位。
 |------|------|------|----------------|
 | `user_repo.go` `GetByEmail` | `lower(email) = lower(?)` | `dialect_pg.go` `ciEqCond` | MySQL 覆盖方法返回 `email = ?` 即可：`email` 列是 ci 排序规则（见 [000005_identity_collation.up.sql](../backend/migrations/mysql/000005_identity_collation.up.sql)），不区分大小写且命中唯一索引；不要对列包函数 |
 | `user_repo.go` `applyUserFilters` | `(phone ILIKE ? OR email ILIKE ? OR nickname ILIKE ?)` | `dialect_pg.go` `likeOp` | MySQL 覆盖方法返回 `LIKE`；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
-| `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr` | MySQL 覆盖方法返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
+| `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn`、`todo_repo.go` `Update` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr` | MySQL 覆盖方法返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
 | 写入路径（`Create`/`CreateOAuth`/`updateUserOn`） | 无 `RETURNING` | — | T2-0 已按 ADR 0002 决策 3 统一为客户端 UUID + 显式列 + Exec 回查，MySQL 分支无需再改造写路径 |
 
 写入后果（已知语义，非回归）：INSERT 成功但按 id 回查失败时，调用返回错误而记录已落库——
@@ -104,7 +104,22 @@ JSON 绑定是**模型级方言点**：`auditRow` 的 `before_value`/`after_valu
 反斜杠、控制字符的 JSON 值各写一条，读回文本对齐 PG，`AppendJSON` 存在不等于转义正确
 （MySQL 字面量反斜杠转义与 PG 的 `standard_conforming_strings` 机制不同）。
 
-## Legacy Todos（迁移对照，T2-2）
+## 生产片段：bunstore Todos（T2-2 起）
+
+| 位置 | 片段 | 说明 |
+|------|------|------|
+| `todo_repo.go` `CountByUserID` | `user_id = ?` | `COUNT(*)` 经 bun `Count`；去掉了 legacy PG 的 `::bigint`（`database/sql` 两引擎都扫描 int64）；无 not-found 语义，错误不包装 |
+| `todo_repo.go` `ListByUserIDPaginated` | `user_id = ?` / `created_at DESC` / `LIMIT ? OFFSET ?` | 排序键仅 `created_at`（不加 id tiebreaker，与 legacy 契约一致）；空集返回空切片；错误不包装 |
+| `todo_repo.go` `GetByIDAndUserID` | `id = ?` / `user_id = ?` / `LIMIT 1` | 经 `wrapErr` → `ErrNotFound` |
+| `todo_repo.go` `Create` | 显式列 `id, user_id, title` | 客户端 UUID；`created_at`/`updated_at` 不进 INSERT（库默认）；Exec 后按 `id + user_id` 回查（带租户守卫，镜像 legacy MySQL） |
+| `todo_repo.go` `Update` | `title = ?` / `done = ?` / `updated_at = ...`（方言表达式） / `id = ?` / `user_id = ?` | Exec 后回查；no-op 更新返回行，不用 `RowsAffected` 判存在 |
+| `todo_repo.go` `Delete` | `id = ?` / `user_id = ?` | `RowsAffected == 0` → `ErrNotFound`（legacy PG 是 `RETURNING id`） |
+
+写入后果（与 users 节同类，但重试语义不同）：CREATE 回查失败后调用方重试会生成新的
+客户端 UUID → 产生重复行（todos 除主键外无业务唯一键，legacy MySQL 同语义），
+不是 `ErrAlreadyExists`；UPDATE 回查失败重试幂等。
+
+## Legacy Todos（迁移对照；bun 实现见上，两小节保留到 T2-6/T2-7 删除对应包）
 
 PG 侧（sqlc）：查询在 [`todos.sql`](../backend/internal/repo/sqlc/query/todos.sql)，包装在
 [`pg/todo_repo.go`](../backend/internal/repo/pg/todo_repo.go)，除 Count/List 外均经 `wrapErr`。
@@ -163,5 +178,7 @@ MySQL 侧（手写 [`mysql/store.go`](../backend/internal/repo/mysql/store.go) `
 - legacy PG：[`pg/user_repo.go`](../backend/internal/repo/pg/user_repo.go) `wrapErr` 把 `pgx.ErrNoRows` → `ErrNotFound`、`23505` → `ErrAlreadyExists`；Todos 的 Get/Create/Update/Delete 均经它，Count/List 空集不产生 `ErrNotFound`。
 - legacy MySQL：[`mysql/store.go`](../backend/internal/repo/mysql/store.go) `wrapErr` 把 `sql.ErrNoRows` → `ErrNotFound`、`1062` → `ErrAlreadyExists`；Todos Delete 例外——`RowsAffected == 0` 直接返回 `ErrNotFound`；Count 直接返回驱动错误，List 仅行扫描经 `scanTodo` → `wrapErr`（`rows.Err()` 原样返回），空集不产生 `ErrNotFound`；Audit Create 两引擎都不包装。
 - bun Audit Create 同样不包装错误（append-only 写，无 not-found 语义），不经过 `wrapErr`。
+- bun Todos：`GetByIDAndUserID` 与 Create/Update 的回查经 `wrapErr`（no rows → `ErrNotFound`）；
+  Delete 用 `RowsAffected == 0`；Count/List 错误不包装（无 not-found 语义，与 legacy 一致）。
 - MySQL `1062` 的归一：bun 侧只需在 `dialect_mysql.go` 的 `uniqueViolation` 判 `1062`，共享 `wrapErr` 不改；legacy MySQL 行为不变。
 - `repo.ErrLastAdmin` 由 `lockActiveAdminIDs` 之后的守卫逻辑产生，不是数据库错误码。
