@@ -26,7 +26,7 @@
 | 装配 | `internal/app` | 连接 PG/Redis，注入 Service，挂路由 |
 | HTTP | `internal/http` | 路由、中间件、Handler（薄层） |
 | 业务 | `internal/service/*` | 用例逻辑，编排 repo |
-| 数据 | `internal/repo` | 接口 + `pg` 实现 + `sqlc` 生成 |
+| 数据 | `internal/repo` | 接口 + `bunstore`（bun）/ `mysql`（手写 SQL）实现 |
 | 基础设施 | `internal/auth`、`internal/store`、`pkg/*` | JWT、连接池、统一响应等 |
 
 **开箱即用能力**：健康检查、就绪检查、注册/登录/验证码/刷新/登出、用户资料、角色权限中间件。
@@ -44,11 +44,9 @@
 | Go | 1.26+ | 编译/测试 | [go.dev/dl](https://go.dev/dl/) |
 | Docker | 20.10+ | 起 PG/Redis、全栈体验 | [docker.com](https://www.docker.com/) |
 | golang-migrate | 4.17+ | 数据库迁移 | `go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest` |
-| sqlc | 1.30 | 生成类型安全 SQL 代码（CI 钉住 v1.30.0，勿单独升级，见下注） | `go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0` |
 | golangci-lint | 2.15+ | 代码检查 | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest` |
 
-> 仅 `make up`（Docker 全栈）时不需要本地安装 Go/migrate/sqlc；本地开发（`make run`）需要全部安装。
-> sqlc 版本说明：gen/ 生成物由 v1.30.0 产出，CI 会校验生成物一致性；升级 sqlc 需同步重新生成并提交 gen/。
+> 仅 `make up`（Docker 全栈）时不需要本地安装 Go/migrate；本地开发（`make run`）需要全部安装。
 > Go 版本说明：`golang.org/x/net ≥ v0.60.0`（HTTP/2 漏洞修复版）要求 go.mod 声明 `go 1.26.0`，
 > 并用 `toolchain go1.26.11` 与 CI 对齐；golangci-lint 也必须是随 go1.26 构建的 2.15+，
 > 旧版会直接拒绝分析 1.26 模块。
@@ -132,14 +130,13 @@ curl http://localhost:8080/api/v1/user/profile \
 make test        # go test ./...
 make test-e2e    # HTTP 端到端（需 Docker：PG + Redis + 真实路由）
 make build       # 构建后端
-make sqlc        # 生成 sqlc 代码
 make migrate-up  # 执行迁移
 ```
 
 ## 数据库与 Redis
 
 - **PostgreSQL**：`users`、`user_oauth`，以及示例表 `todos`。新业务表通过新 migration 添加。
-- **sqlc**：`backend/sqlc.yaml`，查询写在 `internal/repo/sqlc/query/`，生成到 `gen/`。说明见 `backend/docs/sqlc.md`。
+- **数据访问**：PostgreSQL 走 bun（`internal/repo/bunstore`，bun 查询构建器 + 方言策略接缝）；MySQL 走 `internal/repo/mysql` 手写 SQL。由 `internal/repo/factory` 按 `DB_DRIVER` 装配。
 - **Redis**：验证码、Refresh Token 黑名单等，键前缀由 `REDIS_KEY_PREFIX` 控制，见 [docs/redis-keys.md](docs/redis-keys.md)。
 
 ## 健康检查与权限
@@ -175,7 +172,7 @@ make migrate-up  # 执行迁移
 2. 改 `config/base.yaml`、`backend/.env` 中的库名、JWT 密钥。
 3. 改 `REDIS_KEY_PREFIX`、`CORS_ALLOW_ORIGINS`，避免多项目互相影响。
 4. 按需调整 `users.role` 枚举（migration）。
-5. 按 [docs/architecture.md](docs/architecture.md) 增加 migration → sqlc → repo → service → http。
+5. 按 [docs/architecture.md](docs/architecture.md) 增加 migration → repo → service → http。
 6. 评估示例 Todo 模块：保留作参考，或按 [docs/examples/todo-module.md](docs/examples/todo-module.md) 删除。
 
 ## License

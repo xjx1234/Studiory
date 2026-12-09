@@ -7,9 +7,8 @@
 | 步骤 | 路径 |
 |------|------|
 | 迁移 | `backend/migrations/000003_user_status.up.sql`（`users.status` + 创建时间索引） |
-| SQL | `backend/internal/repo/sqlc/query/users.sql`（`ListUsers` / `CountUsers` / `UpdateUserRole` / `UpdateUserStatus`） |
 | Repo 接口 | `backend/internal/repo/user_repo.go`（`List` / `Count` / `UpdateRole` / `UpdateStatus`） |
-| Repo 实现 | `backend/internal/repo/pg/user_repo.go` |
+| Repo 实现 | `backend/internal/repo/bunstore/user_repo.go`（bun 查询构建器；MySQL 端为 `internal/repo/mysql` 手写 SQL） |
 | 业务 | `backend/internal/service/admin/service.go` |
 | HTTP | `backend/internal/http/admin.go` |
 | 鉴权联动 | `backend/internal/service/auth/service.go`（`issueResult` / `Refresh` 禁用校验） |

@@ -179,14 +179,6 @@ jobs:
       - name: Verify go.mod/go.sum tidy
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mod-tidy bash -c 'go mod tidy && git diff --exit-code -- go.mod go.sum'
 
-      - name: Install sqlc
-        # 钉住与已提交生成物一致的版本：@latest 会拉到新版（如 v1.31.x），
-        # 生成结果与 gen/ 产生 diff 导致校验失败
-        run: go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0
-
-      - name: Verify sqlc generated files
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" sqlc-drift bash -c 'sqlc generate && git diff --exit-code -- internal/repo/sqlc/gen'
-
       - name: Verify OpenAPI contract
         run: go test -run 'Test(OpenAPI|LoadDocument)' ./internal/openapi/... ./internal/http/...
 

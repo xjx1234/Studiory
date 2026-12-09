@@ -10,7 +10,7 @@ Client
   → internal/service（业务用例）
   → internal/repo（数据访问接口）
   → internal/repo/factory（按 DB_DRIVER 装配具体实现）
-  → internal/repo/pg + sqlcgen（PostgreSQL）/ internal/repo/mysql（手写 SQL）
+  → internal/repo/bunstore（PostgreSQL，bun）/ internal/repo/mysql（MySQL，手写 SQL）
   → Redis / 外部服务（在 service 或 store 层使用）
 ```
 
@@ -47,7 +47,7 @@ Client
 ### `internal/service/{module}`
 
 - 定义 `Service` 接口与实现。
-- 依赖 `repo` 接口，不依赖 `sqlcgen` 包名（通过 `pg` 仓库实现转换）。
+- 依赖 `repo` 接口，不依赖具体实现包（`bunstore` 等实现内部完成模型转换）。
 - 返回领域错误或 `pkg/errcode.Error`。
 - **领域错误（新代码）**：用 `internal/service/domainerr`（`Code` + 仅供日志的 `Msg`/cause），
   Service 接口返回 `error`；Code → HTTP 状态码与 i18n 文案的映射只在
@@ -63,10 +63,9 @@ Client
 
 - `types.go`：领域实体（与 DB 解耦的 struct）。
 - `user_repo.go` 等：Repository **接口**。
-- `factory/`：唯一装配点，按 `DB_DRIVER` 选择 `pg` / `mysql`，返回 `repo.Storage`；业务侧不得直接引用具体实现子包。
-- `pg/`：PostgreSQL 实现，内部使用 `sqlcgen.Queries`。
+- `factory/`：唯一装配点，按 `DB_DRIVER` 选择 `bunstore` / `mysql`，返回 `repo.Storage`；业务侧不得直接引用具体实现子包。
+- `bunstore/`：PostgreSQL 实现，bun 查询构建器 + `Dialect` 方言策略接缝（MySQL 方言待 T3 落地）。
 - `mysql/`：MySQL 实现，手写 SQL。
-- `sqlc/query/*.sql`：手写 SQL，`-- name: Xxx` 注解。
 - 分层约束由 `constraints_test.go` 强制：bun 只允许出现在本层；禁止 `bun/migrate`（迁移仍由 golang-migrate 执行）；`factory` 只允许组合根（`internal/app`、`cmd`）引用；`service`/`http` 不得直接依赖 `internal/store`；`repo.Storage` 方法集冻结。
 
 ### `pkg/`
@@ -92,38 +91,28 @@ backend/migrations/<next>_orders.up.sql
 backend/migrations/<next>_orders.down.sql
 ```
 
-执行 `migrate up` 后，把新文件加入 `backend/sqlc.yaml` 的 `schema` 列表。
-
 > **迁移不可变**：已发布的迁移文件（含 `000005`）不得修改或删除，只允许新增版本。
 > CI 的 `Migrations` workflow 以 `migrations-baseline-*` tag 为基线校验（`scripts/check_migrations_immutable.sh`），
 > 并在真实 PostgreSQL 上跑存量库升级路径（`scripts/migration_upgrade_test.sh`）。
 
-### 2. sqlc
-
-在 `internal/repo/sqlc/query/orders.sql` 编写查询，然后：
-
-```bash
-cd backend && sqlc generate
-```
-
-### 3. Repo
+### 2. Repo
 
 - `internal/repo/order_repo.go` — 接口
-- `internal/repo/pg/order_repo.go` — PG 实现（sqlc）
+- `internal/repo/bunstore/order_repo.go` — PG 实现（bun 查询构建器；新增 `orderRow` 模型，写入按「客户端 UUID + 显式列 + Exec 回查」，方言差异进 `dialect_*.go`）
 - `internal/repo/mysql/store.go` — MySQL 实现（手写 SQL）
-- 在 `pg/store.go` 与 `mysql/store.go` 暴露 `Orders() repo.OrderRepo`
+- 在 `bunstore/store.go` 与 `mysql/store.go` 暴露 `Orders() repo.OrderRepo`
 
-### 4. Service
+### 3. Service
 
 - `internal/service/order/service.go` — 接口 + 实现
 - 在 `internal/app/app.go` 中 `orderservice.New(storage.Orders())` 并注入 `http.Deps`
 
-### 5. HTTP
+### 4. HTTP
 
 - `internal/http/order.go` — Handler + `registerOrderRoutes`
 - `router.go` 中挂到 `/api/v1/user` 或 `/api/v1/admin`
 
-### 6. 文档（可选）
+### 5. 文档（可选）
 
 - `docs/api/order.md` 或 OpenAPI
 
@@ -299,10 +288,9 @@ make migrate-up
 make run
 make test
 make build
-make sqlc
 ```
 
-CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go mod tidy` 结果一致、sqlc 生成代码、**OpenAPI 契约**、运行测试并构建后端。带 `-tags=integration` 的集成/E2E 测试需本机 Docker（`make test-integration`、`make test-e2e`）。
+CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go mod tidy` 结果一致、**OpenAPI 契约**、运行测试并构建后端。带 `-tags=integration` 的集成/E2E 测试需本机 Docker（`make test-integration`、`make test-e2e`）。
 
 ## 多端与子服务（当前不存在）
 
@@ -320,7 +308,7 @@ CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go
 仓库自带可运行的 **Todo CRUD**（`internal/service/todo`），走完整分层链路。用于：
 
 - 克隆后对照改出自己的第一个业务模块
-- 验证迁移、sqlc、登录鉴权是否正常
+- 验证迁移、repo 访问、登录鉴权是否正常
 
 接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。复制脚手架的下游项目上线前可整段删除示例代码与 `000002` 迁移；本项目已决定保留并迁移示例（[迁移待办](db-migration-todos.md) T0-3）。
 

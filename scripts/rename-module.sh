@@ -13,7 +13,6 @@
 #   - backend/go.mod                 module 声明（用 `go mod edit`）
 #   - backend/**/*.go                import 路径中的 backend/internal、
 #                                    backend/pkg、backend/locales、backend/cmd
-#                                    （backend/internal/repo/sqlc/gen 是生成代码，跳过）
 #   - Makefile、backend/Dockerfile   -ldflags 里硬编码的 backend/internal/buildinfo
 #
 # 不会修改：
@@ -69,7 +68,7 @@ while IFS= read -r -d '' file; do
     -e "s#\"${OLD_MODULE}/locales#\"${NEW_MODULE}/locales#g" \
     -e "s#\"${OLD_MODULE}/cmd#\"${NEW_MODULE}/cmd#g" \
     "$file"
-done < <(find "$BACKEND_DIR" -name '*.go' -not -path '*/internal/repo/sqlc/gen/*' -print0)
+done < <(find "$BACKEND_DIR" -name '*.go' -print0)
 
 echo "→ 更新 Makefile / Dockerfile 里的 -ldflags 包路径"
 sed_inplace -e "s#${OLD_MODULE}/internal/buildinfo#${NEW_MODULE}/internal/buildinfo#g" \

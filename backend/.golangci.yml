@@ -6,10 +6,6 @@ run:
 formatters:
   enable:
     - gofmt       # 运行 gofmt 格式化检查
-  exclusions:
-    # sqlc 生成代码不参与格式化检查
-    paths:
-      - internal/repo/sqlc/gen
 
 linters:
   # standard 已包含 errcheck / govet / ineffassign / staticcheck / unused
@@ -19,9 +15,6 @@ linters:
     - misspell    # 检测英文拼写错误（注释/字符串）
     - gosec       # 安全检查（硬编码密钥、弱随机数、SQL 拼接等）
   exclusions:
-    # sqlc 生成代码不参与 lint
-    paths:
-      - internal/repo/sqlc/gen
     rules:
       # 测试文件放宽 errcheck（断言/清理代码常忽略错误）、gosec
       # （测试夹具里常见 postgres://postgres:password@... 这类占位 DSN，

@@ -7,9 +7,8 @@
 | 步骤 | 路径 |
 |------|------|
 | 迁移 | `backend/migrations/000002_example_todos.up.sql` |
-| SQL | `backend/internal/repo/sqlc/query/todos.sql` |
 | Repo 接口 | `backend/internal/repo/todo_repo.go` |
-| Repo 实现 | `backend/internal/repo/pg/todo_repo.go` |
+| Repo 实现 | `backend/internal/repo/bunstore/todo_repo.go`（bun 查询构建器；MySQL 端为 `internal/repo/mysql` 手写 SQL） |
 | 业务 | `backend/internal/service/todo/service.go` |
 | HTTP | `backend/internal/http/user_todo.go` |
 | 装配 | `internal/app/app.go`、`internal/http/deps.go`、`router.go` |
@@ -87,15 +86,14 @@ curl -s -X POST http://localhost:8080/api/v1/user/todos \
 
 1. `migrate down 1`（回滚 000002）
 2. 删除上表所列 todo 相关源码与 `000002_*` 迁移
-3. 从 `sqlc.yaml` schema 去掉 `000002`，执行 `sqlc generate`
-4. 清理 `app.go` / `deps.go` / `router.go` 中的 Todo 注入与路由
+3. 清理 `app.go` / `deps.go` / `router.go` 中的 Todo 注入与路由
 
 ## 复制成真实业务模块
 
 1. 复制 `migrations/000002_*` → `00000N_your_feature.up.sql`
-2. 复制 `todos.sql` → `your_table.sql`，改表名与字段
-3. 复制 `todo_repo.go`、`pg/todo_repo.go`、`service/todo`、`http/user_todo.go`
+2. 在 `bunstore` 新增 your_table 的模型与 repo 文件（参照 `todo_repo.go` / `models.go`），改表名与字段
+3. 复制 `todo_repo.go`、`bunstore/todo_repo.go`、`service/todo`、`http/user_todo.go`
 4. 全局替换 `Todo` / `todo` 为你的领域名
-5. 在 `store.go` 增加 `YourFeature()` 并在 `app.New` 注入
+5. 在 `bunstore/store.go` 增加 `YourFeature()` 并在 `app.New` 注入
 
 详细分层说明见 [architecture.md](../architecture.md)。

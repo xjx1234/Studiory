@@ -28,7 +28,7 @@ main.go
         ├── internal/http/          ← Handler 层（路由 + 请求解析 + 响应）
         ├── internal/service/       ← 业务逻辑层（auth / user / admin / todo）
         ├── internal/repo/          ← 数据访问接口层
-        │     └── internal/repo/pg/ ← 数据访问实现层（sqlc 生成 + 手写）
+        │     └── internal/repo/bunstore/ ← 数据访问实现层（bun + 方言策略接缝）
         ├── internal/store/         ← 基础设施连接（PostgreSQL pool、Redis client）
         └── pkg/                    ← 公共工具包（errcode / resp / validator / i18n）
 ```
@@ -151,8 +151,8 @@ func New(users repo.UserRepo, rdb redis.UniversalClient, opts ...Option) Service
 ### 1.5 错误传播链
 
 ```
-pgx.ErrNoRows
-    ↓ repo/pg/wrapErr()
+sql.ErrNoRows / 驱动错误
+    ↓ bunstore/wrapErr()（错误映射委托方言策略）
 repo.ErrNotFound          ← 数据访问层错误
     ↓ service 层 errors.Is 判断
 errcode.ErrNotFound       ← 业务错误码（含 HTTP 状态码 + i18n MsgID）
@@ -204,34 +204,31 @@ func UserIDField(userID string) zap.Field {
 
 ### 1.7 Store 模式与事务
 
-`internal/repo/pg/store.go` 是 Repo 层的统一入口，封装 sqlc 生成的 Queries：
+`internal/repo/bunstore` 是 Repo 层的统一实现（PostgreSQL 走 bun；MySQL 侧仍是 `internal/repo/mysql` 手写 SQL）。`Store` 持有句柄与方言策略，方言差异全部收在 `dialect_*.go`，共享文件没有引擎条件分支：
 
 ```go
 type Store struct {
-    pool *pgxpool.Pool
-    q    *sqlcgen.Queries
+    db  *bun.DB  // 只有 New 拥有并关闭句柄；NewBorrowed 供测试双跑
+    idb bun.IDB  // 事务外是 *bun.DB，事务内是 bun.Tx
+    d   Dialect  // 错误映射、事务选项/重试、updated_at 表达式、LIKE 算子
 }
 
-func (s *Store) Users() repo.UserRepo  { return &userRepo{q: s.q} }
-func (s *Store) OAuth() repo.OAuthRepo { return &oauthRepo{q: s.q} }
-func (s *Store) Todos() repo.TodoRepo  { return &todoRepo{q: s.q} }
+func (s *Store) Users() repo.UserRepo  { return &userRepo{db: s.db, idb: s.idb, tx: s.tx, d: s.d} }
+func (s *Store) Todos() repo.TodoRepo  { return &todoRepo{idb: s.idb, d: s.d} }
 ```
 
-上层 Service 只依赖 `repo.UserRepo` 接口，不直接碰 sqlc。事务通过 `WithinTx` 封装：
+上层 Service 只依赖 `repo.UserRepo` 接口，不碰 bun。事务包装同样交给方言策略：
 
 ```go
-func (s *Store) WithinTx(ctx context.Context, fn func(txStore *Store) error) error {
-    tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-    if err != nil { return err }
-    defer func() { _ = tx.Rollback(ctx) }()
-
-    txStore := s.WithTx(tx)  // 新 Store 绑定到事务
-    if err := fn(txStore); err != nil {
-        return err  // 自动 rollback
-    }
-    return tx.Commit(ctx)
+func (s *Store) WithUserOAuthTx(ctx context.Context, fn func(repo.UserRepo, repo.OAuthRepo) error) error {
+    return s.d.runTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+        txStore := &Store{db: s.db, idb: tx, tx: true, d: s.d}
+        return fn(txStore.Users(), txStore.OAuth())
+    })
 }
 ```
+
+写入统一规则（[ADR 0002](adr/0002-bun-step3-4-boundaries.md) 决策 3）：客户端 UUID + 显式列 + `Exec` 后按 id 回查，不用 `RETURNING`；普通 UPDATE 以回查判存在（no-op 也返回行），只有 CAS/DELETE 用 `RowsAffected`。
 
 业务使用示例（OAuth 注册需要原子操作）：
 
@@ -814,7 +811,7 @@ jobs:
   lint:          # golangci-lint v2.15.0（需随 go1.26 构建，才能分析 go.mod 声明 1.26 的模块）
   vuln:          # govulncheck 依赖漏洞扫描
   integration:   # testcontainers repo 测试 + E2E 测试
-  backend:       # sqlc verify + OpenAPI 校验 + go test -race + coverage + build
+  backend:       # OpenAPI 校验 + go test -race + coverage + build
 ```
 
 四个 Job 互不依赖，**并行执行**，任何一个失败即整体失败。
@@ -1068,22 +1065,22 @@ CREATE TABLE orders (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
--- sqlc/query/orders.sql
--- name: CreateOrder :one
-INSERT INTO orders (user_id, title, amount) VALUES ($1, $2, $3) RETURNING *;
-
--- name: GetOrderByID :one
-SELECT * FROM orders WHERE id = $1;
-
--- name: ListOrdersByUser :many
-SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3;
-
--- name: CountOrdersByUser :one
-SELECT COUNT(*) FROM orders WHERE user_id = $1;
 ```
 
-然后 `sqlc generate` 自动生成 Go 代码。
+```go
+// internal/repo/bunstore/order_repo.go —— 写入统一走「客户端 UUID + 显式列 + Exec 后回查」
+func (r *orderRepo) Create(ctx context.Context, in *repo.CreateOrderParams) (*repo.Order, error) {
+    row := &orderRow{ID: uuid.New(), UserID: in.UserID, Title: in.Title, Amount: in.Amount}
+    if _, err := r.idb.NewInsert().Model(row).
+        Column("id", "user_id", "title", "amount"). // 显式列；created_at/updated_at 交给库默认
+        Exec(ctx); err != nil {
+        return nil, wrapErr(r.d, err)
+    }
+    return r.getByID(ctx, row.ID) // 不用 RETURNING：Exec 后回查
+}
+```
+
+查询（Get/List/Count）用 `r.idb.NewSelect()` 构建；方言差异（`ILIKE`、`updated_at` 表达式、23505/1062 映射）只进 `bunstore/dialect_*.go`，见[原始 SQL 台账](db-raw-sql-ledger.md)。
 
 > **迁移命名规范**：使用 `00000X_description.up.sql` + 对应的 `.down.sql`（回滚脚本）。数字前缀保证顺序执行，`golang-migrate` 靠文件名排序。
 
@@ -1285,7 +1282,7 @@ func TestCreate_Success(t *testing.T) {
 | 验证码下发 | `internal/sender/sender.go` |
 | OAuth 校验 | `internal/oauth/oauth.go` |
 | 构建信息 | `internal/buildinfo/buildinfo.go` |
-| Store + 事务 | `internal/repo/pg/store.go` |
+| Store + 事务 | `internal/repo/bunstore/store.go` |
 | 安全头 | `internal/http/middleware/security_headers.go` |
 | 限流 | `internal/http/middleware/rate_limit.go` |
 | 结构化日志字段 | `internal/http/middleware/access_log_fields.go` |
