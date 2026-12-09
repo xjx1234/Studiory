@@ -22,7 +22,7 @@ type PostgresOptions struct {
 	StatementTimeout time.Duration
 }
 
-// NewPostgresSQL 创建 PostgreSQL 的 database/sql 句柄（pgx stdlib），供 bun 主池使用。
+// NewPostgresSQL 创建 PostgreSQL 的 database/sql 句柄（pgx stdlib），供 bun 单池使用。
 // MaxConns/MinConns 映射为 MaxOpenConns/MaxIdleConns；database/sql 没有“最小连接数”
 // 语义，MinConns 在这里只限制空闲连接上限，不会预建连接。
 func NewPostgresSQL(ctx context.Context, databaseURL string, opts PostgresOptions, log *zap.Logger) (*sql.DB, error) {
