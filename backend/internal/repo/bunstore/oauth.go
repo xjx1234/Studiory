@@ -11,6 +11,7 @@ import (
 
 type oauthRepo struct {
 	idb bun.IDB
+	d   Dialect
 }
 
 func (r *oauthRepo) GetOAuth(ctx context.Context, provider, openID string) (*repo.UserOAuth, error) {
@@ -22,24 +23,33 @@ func (r *oauthRepo) GetOAuth(ctx context.Context, provider, openID string) (*rep
 		Limit(1).
 		Scan(ctx)
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(r.d, err)
 	}
 	return row.toRepo(), nil
 }
 
+// CreateOAuth 统一写路径：客户端 UUID + 显式列，插入后按 id 回查（ADR 0002 决策 3）。
 func (r *oauthRepo) CreateOAuth(ctx context.Context, userID uuid.UUID, provider, openID string) (*repo.UserOAuth, error) {
 	row := &oauthRow{
+		ID:       uuid.New(),
 		UserID:   userID,
 		Provider: provider,
 		OpenID:   openID,
 	}
-	err := r.idb.NewInsert().
+	_, err := r.idb.NewInsert().
 		Model(row).
-		Column("user_id", "provider", "open_id").
-		Returning("*").
-		Scan(ctx)
+		Column("id", "user_id", "provider", "open_id").
+		Exec(ctx)
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(r.d, err)
+	}
+	return getOAuthByIDOn(ctx, r.idb, r.d, row.ID)
+}
+
+func getOAuthByIDOn(ctx context.Context, idb bun.IDB, d Dialect, id uuid.UUID) (*repo.UserOAuth, error) {
+	row := new(oauthRow)
+	if err := idb.NewSelect().Model(row).Where("id = ?", id).Limit(1).Scan(ctx); err != nil {
+		return nil, wrapErr(d, err)
 	}
 	return row.toRepo(), nil
 }
@@ -54,7 +64,7 @@ func (r *oauthRepo) GetUserByOAuth(ctx context.Context, provider, openID string)
 		Limit(1).
 		Scan(ctx)
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(r.d, err)
 	}
 	return row.toRepo(), nil
 }

@@ -2,7 +2,6 @@ package bunstore
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 
 	"backend/internal/repo"
@@ -15,16 +14,17 @@ type userRepo struct {
 	db  *bun.DB
 	idb bun.IDB
 	tx  bool
+	d   Dialect
 }
 
 func (r *userRepo) GetByID(ctx context.Context, id uuid.UUID) (*repo.User, error) {
-	return getUserByIDOn(ctx, r.idb, id)
+	return getUserByIDOn(ctx, r.idb, r.d, id)
 }
 
-func getUserByIDOn(ctx context.Context, idb bun.IDB, id uuid.UUID) (*repo.User, error) {
+func getUserByIDOn(ctx context.Context, idb bun.IDB, d Dialect, id uuid.UUID) (*repo.User, error) {
 	row := new(userRow)
 	if err := idb.NewSelect().Model(row).Where("id = ?", id).Limit(1).Scan(ctx); err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(d, err)
 	}
 	return row.toRepo(), nil
 }
@@ -32,15 +32,15 @@ func getUserByIDOn(ctx context.Context, idb bun.IDB, id uuid.UUID) (*repo.User, 
 func (r *userRepo) GetByPhone(ctx context.Context, phone string) (*repo.User, error) {
 	row := new(userRow)
 	if err := r.idb.NewSelect().Model(row).Where("phone = ?", phone).Limit(1).Scan(ctx); err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(r.d, err)
 	}
 	return row.toRepo(), nil
 }
 
 func (r *userRepo) GetByEmail(ctx context.Context, email string) (*repo.User, error) {
 	row := new(userRow)
-	if err := r.idb.NewSelect().Model(row).Where("lower(email) = lower(?)", email).Limit(1).Scan(ctx); err != nil {
-		return nil, wrapErr(err)
+	if err := r.idb.NewSelect().Model(row).Where(r.d.ciEqCond("email"), email).Limit(1).Scan(ctx); err != nil {
+		return nil, wrapErr(r.d, err)
 	}
 	return row.toRepo(), nil
 }
@@ -50,6 +50,7 @@ func (r *userRepo) Create(ctx context.Context, in *repo.CreateUserParams) (*repo
 		return nil, errors.New("create user params is nil")
 	}
 	row := &userRow{
+		ID:           uuid.New(),
 		Phone:        in.Phone,
 		Email:        in.Email,
 		PasswordHash: in.PasswordHash,
@@ -57,15 +58,14 @@ func (r *userRepo) Create(ctx context.Context, in *repo.CreateUserParams) (*repo
 		Avatar:       in.Avatar,
 		Role:         in.Role,
 	}
-	err := r.idb.NewInsert().
+	_, err := r.idb.NewInsert().
 		Model(row).
-		Column("phone", "email", "password_hash", "nickname", "avatar", "role").
-		Returning("*").
-		Scan(ctx)
+		Column("id", "phone", "email", "password_hash", "nickname", "avatar", "role").
+		Exec(ctx)
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(r.d, err)
 	}
-	return row.toRepo(), nil
+	return getUserByIDOn(ctx, r.idb, r.d, row.ID)
 }
 
 func (r *userRepo) UpdatePassword(ctx context.Context, id uuid.UUID, passwordHash string) (*repo.User, error) {
@@ -76,12 +76,12 @@ func (r *userRepo) UpdatePasswordIfUnchanged(ctx context.Context, id uuid.UUID, 
 	res, err := r.idb.NewUpdate().
 		Model((*userRow)(nil)).
 		Set("password_hash = ?", newHash).
-		Set("updated_at = CURRENT_TIMESTAMP").
+		Set("updated_at = "+r.d.updatedAtExpr()).
 		Where("id = ?", id).
 		Where("password_hash = ?", expectedHash).
 		Exec(ctx)
 	if err != nil {
-		return false, wrapErr(err)
+		return false, wrapErr(r.d, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -91,7 +91,7 @@ func (r *userRepo) UpdatePasswordIfUnchanged(ctx context.Context, id uuid.UUID, 
 }
 
 func (r *userRepo) UpdateProfile(ctx context.Context, id uuid.UUID, nickname, avatar string) (*repo.User, error) {
-	return updateUserOn(ctx, r.idb, id, "nickname = ?, avatar = ?", nickname, avatar)
+	return updateUserOn(ctx, r.idb, r.d, id, "nickname = ?, avatar = ?", nickname, avatar)
 }
 
 func (r *userRepo) List(ctx context.Context, p *repo.ListUsersParams) ([]*repo.User, error) {
@@ -104,13 +104,13 @@ func (r *userRepo) List(ctx context.Context, p *repo.ListUsersParams) ([]*repo.U
 
 	rows := make([]*userRow, 0)
 	q := r.idb.NewSelect().Model(&rows)
-	applyUserFilters(q, p.Keyword, p.Status)
+	applyUserFilters(q, r.d, p.Keyword, p.Status)
 	err := q.Order("created_at DESC").
 		Limit(int64(p.Limit)).
 		Offset(int64(p.Offset)).
 		Scan(ctx)
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(r.d, err)
 	}
 
 	users := make([]*repo.User, 0, len(rows))
@@ -122,19 +122,20 @@ func (r *userRepo) List(ctx context.Context, p *repo.ListUsersParams) ([]*repo.U
 
 func (r *userRepo) Count(ctx context.Context, keyword, status string) (int64, error) {
 	q := r.idb.NewSelect().Model((*userRow)(nil))
-	applyUserFilters(q, keyword, status)
+	applyUserFilters(q, r.d, keyword, status)
 	n, err := q.Count(ctx)
 	if err != nil {
-		return 0, wrapErr(err)
+		return 0, wrapErr(r.d, err)
 	}
 	return n, nil
 }
 
-// applyUserFilters 的 ILIKE 是 PostgreSQL 方言分支；MySQL 接入时改用 LIKE。
-func applyUserFilters(q *bun.SelectQuery, keyword, status string) {
+// applyUserFilters 的模糊匹配算子由 dialect 提供（PG ILIKE / MySQL LIKE）。
+func applyUserFilters(q *bun.SelectQuery, d Dialect, keyword, status string) {
 	if keyword != "" {
 		pattern := "%" + keyword + "%"
-		q.Where("(phone ILIKE ? OR email ILIKE ? OR nickname ILIKE ?)", pattern, pattern, pattern)
+		op := d.likeOp()
+		q.Where("(phone "+op+" ? OR email "+op+" ? OR nickname "+op+" ?)", pattern, pattern, pattern)
 	}
 	if status != "" {
 		q.Where("status = ?", status)
@@ -151,7 +152,7 @@ func (r *userRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) (*
 		if _, isActiveAdmin := active[id]; isActiveAdmin && role != repo.RoleAdmin && len(active) == 1 {
 			return repo.ErrLastAdmin
 		}
-		updated, err = updateUserOn(ctx, idb, id, "role = ?", role)
+		updated, err = updateUserOn(ctx, idb, r.d, id, "role = ?", role)
 		return err
 	})
 	if err != nil {
@@ -170,7 +171,7 @@ func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string
 		if _, isActiveAdmin := active[id]; isActiveAdmin && status != repo.StatusActive && len(active) == 1 {
 			return repo.ErrLastAdmin
 		}
-		updated, err = updateUserOn(ctx, idb, id, "status = ?", status)
+		updated, err = updateUserOn(ctx, idb, r.d, id, "status = ?", status)
 		return err
 	})
 	if err != nil {
@@ -180,41 +181,33 @@ func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string
 }
 
 func (r *userRepo) updateUser(ctx context.Context, id uuid.UUID, set string, args ...any) (*repo.User, error) {
-	return updateUserOn(ctx, r.idb, id, set, args...)
+	return updateUserOn(ctx, r.idb, r.d, id, set, args...)
 }
 
-func updateUserOn(ctx context.Context, idb bun.IDB, id uuid.UUID, set string, args ...any) (*repo.User, error) {
-	row := new(userRow)
-	err := idb.NewUpdate().
-		Model(row).
+// updateUserOn 统一写路径：Exec 后按 id 回查（ADR 0002 决策 3）。
+// RowsAffected == 0 不判 not found——值未变化的 no-op 更新必须返回行。
+func updateUserOn(ctx context.Context, idb bun.IDB, d Dialect, id uuid.UUID, set string, args ...any) (*repo.User, error) {
+	_, err := idb.NewUpdate().
+		Model((*userRow)(nil)).
 		Set(set, args...).
-		Set("updated_at = CURRENT_TIMESTAMP").
+		Set("updated_at = "+d.updatedAtExpr()).
 		Where("id = ?", id).
-		Returning("*").
-		Scan(ctx)
-	if errors.Is(err, sql.ErrNoRows) {
-		return getUserByIDOn(ctx, idb, id)
-	}
+		Exec(ctx)
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, wrapErr(d, err)
 	}
-	return row.toRepo(), nil
+	return getUserByIDOn(ctx, idb, d, id)
 }
 
 // withAdminTx 在事务内串行化后台角色/状态变更；已在 WithUserOAuthTx 内时复用调用方事务。
+// 隔离级别与重试策略由 dialect 提供。
 func (r *userRepo) withAdminTx(ctx context.Context, fn func(bun.IDB) error) error {
 	if r.tx {
 		return fn(r.idb)
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return r.d.runTx(ctx, r.db, func(_ context.Context, tx bun.Tx) error {
+		return fn(tx)
+	})
 }
 
 // lockActiveAdminIDs 锁定全部 active admin 行并按 id 排序，返回其 id 集合。

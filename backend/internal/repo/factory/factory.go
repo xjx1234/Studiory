@@ -105,7 +105,7 @@ func openPostgres(ctx context.Context, opts Options, log *zap.Logger) (*DB, erro
 	}
 
 	return &DB{
-		Storage: bunstore.New(bun.NewDB(sqlDB, pgdialect.New()), pg.NewStore(pool)),
+		Storage: bunstore.New(bun.NewDB(sqlDB, pgdialect.New()), pg.NewStore(pool), bunstore.Postgres()),
 		PGPool:  pool,
 		SQLDB:   sqlDB,
 	}, nil

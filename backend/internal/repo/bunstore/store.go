@@ -11,7 +11,6 @@ import (
 
 	"backend/internal/repo"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
 )
 
@@ -20,27 +19,29 @@ type Store struct {
 	db     *bun.DB
 	idb    bun.IDB
 	tx     bool
+	d      Dialect
 	legacy repo.Storage
 	ownsDB bool
 }
 
 // New 创建拥有 db 的 Store：Close 时关闭 bun 的 database/sql 句柄。
-func New(db *bun.DB, legacy repo.Storage) *Store {
-	return &Store{db: db, idb: db, legacy: legacy, ownsDB: true}
+// d 由工厂装配时选择（PG 用 Postgres()）。
+func New(db *bun.DB, legacy repo.Storage, d Dialect) *Store {
+	return &Store{db: db, idb: db, d: d, legacy: legacy, ownsDB: true}
 }
 
 // NewBorrowed 创建借用 db 的 Store：db 由 legacy 持有并负责关闭，
 // 本 Store 只关闭 legacy，避免借用方先关掉持有方的连接池。
-func NewBorrowed(db *bun.DB, legacy repo.Storage) *Store {
-	return &Store{db: db, idb: db, legacy: legacy}
+func NewBorrowed(db *bun.DB, legacy repo.Storage, d Dialect) *Store {
+	return &Store{db: db, idb: db, d: d, legacy: legacy}
 }
 
 func (s *Store) Users() repo.UserRepo {
-	return &userRepo{db: s.db, idb: s.idb, tx: s.tx}
+	return &userRepo{db: s.db, idb: s.idb, tx: s.tx, d: s.d}
 }
 
 func (s *Store) OAuth() repo.OAuthRepo {
-	return &oauthRepo{idb: s.idb}
+	return &oauthRepo{idb: s.idb, d: s.d}
 }
 
 func (s *Store) Todos() repo.TodoRepo {
@@ -52,8 +53,8 @@ func (s *Store) Audit() repo.AdminAuditRepo {
 }
 
 func (s *Store) WithUserOAuthTx(ctx context.Context, fn func(repo.UserRepo, repo.OAuthRepo) error) error {
-	return s.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
-		txStore := &Store{db: s.db, idb: tx, tx: true, legacy: s.legacy}
+	return s.d.runTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+		txStore := &Store{db: s.db, idb: tx, tx: true, d: s.d, legacy: s.legacy}
 		return fn(txStore.Users(), txStore.OAuth())
 	})
 }
@@ -79,12 +80,11 @@ func (s *Store) Close() {
 
 var _ repo.Storage = (*Store)(nil)
 
-func wrapErr(err error) error {
+func wrapErr(d Dialect, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return repo.ErrNotFound
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if d.uniqueViolation(err) {
 		return repo.ErrAlreadyExists
 	}
 	return err

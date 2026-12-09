@@ -101,7 +101,7 @@ func TestMain(m *testing.M) {
 		log.Fatalf("open bun connection: %v", err)
 	}
 	testBunDB = bun.NewDB(bunSQL, pgdialect.New())
-	testBunStore = bunstore.New(testBunDB, testStore)
+	testBunStore = bunstore.New(testBunDB, testStore, bunstore.Postgres())
 
 	code := m.Run()
 
