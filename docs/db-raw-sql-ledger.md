@@ -22,7 +22,7 @@
 ```bash
 grep -RnE '(\.|^[[:space:]]+)(Where|Set|Join|On|Order|For|Returning|Column)\(' \
   backend/internal/repo/bunstore \
-  backend/internal/repo/pg/bun_upsert_integration_test.go \
+  backend/internal/repo/conformance/pgharness/upsert_test.go \
   backend/internal/repo/mysql/bun_upsert_integration_test.go
 ```
 
@@ -167,7 +167,7 @@ MySQL 侧（手写 [`mysql/store.go`](../backend/internal/repo/mysql/store.go) `
 
 | 位置 | 片段 | 方言 | 说明 |
 |------|------|------|------|
-| [`pg/bun_upsert_integration_test.go`](../backend/internal/repo/pg/bun_upsert_integration_test.go) | `CONFLICT (phone) DO UPDATE SET nickname = EXCLUDED.nickname` / `Returning("id, nickname")` | PG | 验证 bun `ON CONFLICT` 可用；不进入 `repo.UserRepo` 契约 |
+| [`conformance/pgharness/upsert_test.go`](../backend/internal/repo/conformance/pgharness/upsert_test.go) | `CONFLICT (phone) DO UPDATE SET nickname = EXCLUDED.nickname` / `Returning("id, nickname")` | PG | 验证 bun `ON CONFLICT` 可用；不进入 `repo.UserRepo` 契约 |
 | [`mysql/bun_upsert_integration_test.go`](../backend/internal/repo/mysql/bun_upsert_integration_test.go) | `DUPLICATE KEY UPDATE nickname = VALUES(nickname)` | MySQL | 验证 bun `ON DUPLICATE KEY` 可用；`VALUES()` 在 MySQL 8.0.20+ 已标记弃用但仍可用，接入生产 upsert 时再按目标版本决定是否换别名语法 |
 
 ## 错误归一

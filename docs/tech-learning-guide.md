@@ -611,7 +611,7 @@ return count
 │  Handler 集成测试 (internal/http/*_test.go)            │  fake service + httptest
 │  测试路由、中间件、请求绑定、响应格式                    │  不启动真实服务
 ├─────────────────────────────────────────────────────┤
-│  仓库集成测试 (internal/repo/pg/integration_test.go)   │  testcontainers 真实 PG
+│  仓库集成测试 (internal/repo/conformance/pgharness/)   │  testcontainers 真实 PG
 │  测试 SQL 正确性、事务、约束冲突                        │  直接操作 DB
 ├─────────────────────────────────────────────────────┤
 │  单元测试 (service/*_test.go 等)                       │  fake repo + miniredis
