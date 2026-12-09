@@ -78,7 +78,8 @@
   - 落地：`go mod tidy` 零 diff（pgxpool 仍经 `testutil/integration` 保留）；本地覆盖率 65.0%（门槛仍 55%）；CI run 48240666238 五个 job 全绿，integration 已实跑 bun-only pgharness。遗留：`000002_*.up.sql` 首行注释为历史产物（迁移不可改，已在 todo-module 示例页注明）；pgharness 的 DSN-only 评估留到 T3-3。
 - [x] **T2-7（P1）raw SQL 台账收尾**：范围收敛到 bunstore + test-only upsert；删除 legacy 行；复核命令更新。
   - 落地：删除 PG legacy 小节（`sqlc/query/*`、`pg/todo_repo.go`）、Legacy Audit 行、Legacy 方言差异汇总与失效复核命令；新增 `NewRaw` 零逃逸复核；MySQL legacy 仅留一行现状说明（T3-7 删除实现时移除）。三条复核命令均按新路径实测可跑。
-- [ ] **T2-8（P2）单池后重估 N-8**：审计与用户更新此时在同一个 `bun.DB` 上，重新评估「变更 + 审计同事务」的成本；若需改 `repo.Storage` 契约则回到 ADR，不夹带进迁移。
+- [x] **T2-8（P2）单池后重估 N-8**：审计与用户更新此时在同一个 `bun.DB` 上，重新评估「变更 + 审计同事务」的成本；若需改 `repo.Storage` 契约则回到 ADR，不夹带进迁移。
+  - 结论（记于 ADR 0002 修订）：bunstore 侧机制便宜——事务内 `Store` 可按 tx 构造任意 repo，`UpdateRole`/`UpdateStatus` 已能复用外层事务；但落地需（a）新增事务运行器接口（`repo.Storage` 契约级变更，先 ADR）、（b）手写 MySQL 第二份实现（T3-4 即删；MySQL 侧还需把死锁重试上移到外层运行器，闭包须保持纯 DB）、（c）审计失败转 fail-closed 的行为决策。决定推迟到 T3-4 后以单一 bun 实现立项；过渡期如需收紧，先加 `admin_audit_write_failed_total` 指标 + 告警。同事务会顺带修复 service 在事务外读 before 快照的竞态。
 
 ## Phase 3：MySQL 单实现 + 正式支持门槛
 
@@ -103,7 +104,7 @@
 
 - [ ] **T4-1（P2）Atlas 声明式 schema + drift check**：PG/MySQL 双版生成；golang-migrate 继续执行；custom migration 明确标注不参与生成。
 - [ ] **T4-2（P2）文档与承诺收口**：README「选择数据库」章节、能力矩阵（实测支持/协议兼容/明确不支持）、《新增一种方言》runbook；MySQL 支持表述与 CI 矩阵一致；T3-5 未绿前只写测试目标。
-- [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 见 T2-8。
+- [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
 
 ## 门禁与 CI 映射
 

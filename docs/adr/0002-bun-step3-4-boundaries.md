@@ -4,6 +4,7 @@
 - 日期：2026-12-08
 - 修订：2026-12-09 按 T2-4 实施明确决策 5 的借用方 Close 语义——`NewBorrowed` 不关闭任何句柄，共享连接由 harness/持有方关闭一次。
 - 修订：2026-12-09 按 T2-5 实施记录决策 5 的 `impl` label 去留——保留该 label，单池后取值不变（PG=`bun`、MySQL=`legacy`），看板按此聚合；`store.NewPostgres` 与 `metrics/pgx_collector.go` 已删除。
+- 修订：2026-12-09 按 T2-8 重估 N-8（变更 + 审计同事务）：单池后 bunstore 侧机制成本低（事务内 `Store` 可按 tx 构造任意 repo，`UpdateRole` 已复用外层事务），但落地需（a）新增事务运行器接口——属 `repo.Storage` 契约级变更，须先另立 ADR；（b）为手写 MySQL 写第二份实现（T3-4 即删除）；（c）把审计失败从「记录并继续」改为 fail-closed 的行为决策。决定：不在迁移内实施，T3-4 后以单一 bun 实现立项落地；过渡期如需收紧，先加 `admin_audit_write_failed_total` 指标 + 告警（无契约变更）。
 - 相关：[ADR 0001](0001-bun-step2-slice.md)、[多数据库迁移待办](../db-migration-todos.md)、[多数据库支持方案](../db-strategy-proposal.md)、[raw SQL 台账](../db-raw-sql-ledger.md)
 
 ## 背景
@@ -99,7 +100,7 @@ Step 2 后的审计（[迁移待办](../db-migration-todos.md)）确认三件事
 ## 待验证
 
 - MySQL spike：客户端 UUID 写入/回查、零值 id、UPDATE no-op、`CURRENT_TIMESTAMP(6)`、JSON 类型/读回、`LIKE` 大小写、1062、只重试 1213 的死锁策略、`FOR UPDATE` 与 `max_execution_time`/`innodb_lock_wait_timeout`/ctx 取消后的锁释放、借用连接 Close 语义。
-- JSON `type:` tag：`bun:"type:jsonb"` 是编译期 struct tag，无法按方言切换；在 T3-1 确认它只影响 DDL（由 golang-migrate 负责，可忽略）还是参与 DML 编码；若参与，模型需要方言接缝，与 `dialect.go` 的设计一起定。
+- JSON `type:` tag：`bun:"type:jsonb"` 是编译期 struct tag，无法按方言切换；已验证该 tag 参与 DML 编码（T2-1，pinned bun 源码 + conformance 实测，见[台账](../db-raw-sql-ledger.md)）。MySQL 侧对 `type:jsonb` 的内联格式化与转义正确性由 T3-1 验证；若需方言模型接缝，在 T3-2 前定。
 - PG 单池：`statement_timeout`、`MinConns <= MaxConns`、`database_sql_*` 指标。
 - Audit JSON：nil map → JSON null（文本 `"null"`）与 SQL NULL 的区分；单键/逐 key 文本断言。
 - harness 外迁：双 tag 构建/lint、CI 步骤路径、每引擎一个 TestMain。
