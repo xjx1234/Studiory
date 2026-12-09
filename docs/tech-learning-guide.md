@@ -1002,18 +1002,20 @@ if route == "" { route = "unmatched" }
 m.reqTotal.WithLabelValues(c.Request.Method, route, status).Inc()
 ```
 
-**连接池指标**通过自定义 `prometheus.Collector` 采集：
+**连接池指标**通过自定义 `prometheus.Collector` 采集。PG（bun）与 MySQL（legacy）都是单池，
+统一走 `database_sql_*`，注册时带常量 `impl` label 区分引擎：
 
 ```go
-// pgx_collector.go
-type PgxPoolCollector struct {
-    pool *pgxpool.Pool
+// sqldb_collector.go
+type sqlDBCollector struct {
+    db *sql.DB
+    // open / maxOpen / inUse / idle / waitCount / waitDuration 各一个 Desc
 }
 
-func (c *PgxPoolCollector) Collect(ch chan<- prometheus.Metric) {
-    stat := c.pool.Stat()
-    ch <- prometheus.MustNewConstMetric(acquiredDesc, prometheus.GaugeValue, float64(stat.AcquiredConns()))
-    // ... 空闲连接、总连接、新建连接等
+func (c *sqlDBCollector) Collect(ch chan<- prometheus.Metric) {
+    stat := c.db.Stats()
+    ch <- prometheus.MustNewConstMetric(c.inUse, prometheus.GaugeValue, float64(stat.InUse))
+    // ... 空闲连接、最大连接、等待次数/时长等
 }
 ```
 

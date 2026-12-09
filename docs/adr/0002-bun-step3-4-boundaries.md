@@ -3,6 +3,7 @@
 - 状态：Accepted（2026-12-08）
 - 日期：2026-12-08
 - 修订：2026-12-09 按 T2-4 实施明确决策 5 的借用方 Close 语义——`NewBorrowed` 不关闭任何句柄，共享连接由 harness/持有方关闭一次。
+- 修订：2026-12-09 按 T2-5 实施记录决策 5 的 `impl` label 去留——保留该 label，单池后取值不变（PG=`bun`、MySQL=`legacy`），看板按此聚合；`store.NewPostgres` 与 `metrics/pgx_collector.go` 已删除。
 - 相关：[ADR 0001](0001-bun-step2-slice.md)、[多数据库迁移待办](../db-migration-todos.md)、[多数据库支持方案](../db-strategy-proposal.md)、[raw SQL 台账](../db-raw-sql-ledger.md)
 
 ## 背景
