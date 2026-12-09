@@ -28,12 +28,15 @@ grep -RnE '(\.|^[[:space:]]+)(Where|Set|Join|On|Order|For|Returning)\(' \
 legacy 整段 SQL 的复核命令（sqlc 查询文件 + 手写 MySQL）：
 
 ```bash
-grep -RnE 'RETURNING|CURRENT_TIMESTAMP|now\(\)|::bigint|ORDER BY|LIMIT|OFFSET' \
+grep -RnE 'RETURNING|CURRENT_TIMESTAMP|now\(\)|::bigint|ORDER BY|LIMIT|OFFSET|before_value|after_value|jsonb|JSON' \
   backend/internal/repo/sqlc/query/todos.sql \
   backend/internal/repo/sqlc/query/admin_audit.sql \
   backend/internal/repo/mysql/store.go \
   backend/internal/repo/mysql/audit_repo.go
 ```
+
+`before_value|after_value|jsonb|JSON` 用来覆盖 Audit 的 JSON 绑定方言点——没有这几个 token，
+`admin_audit.sql` 与 `audit_repo.go` 在上述 pattern 下零命中。
 
 `mysql/store.go` 同一文件还含 legacy users/OAuth 片段（本表范围外，行为由 Users/OAuth
 conformance 固定）；`todoRepo` 在文件末尾，按方法名定位。
@@ -66,7 +69,7 @@ conformance 固定）；`todoRepo` 在文件末尾，按方法名定位。
 | `user_repo.go` `GetByEmail` | `lower(email) = lower(?)` | PG 表达式 | MySQL 的 `email` 列是 ci 排序规则（见 [000005_identity_collation.up.sql](../backend/migrations/mysql/000005_identity_collation.up.sql)），改用 `email = ?` 即可保持不区分大小写并命中唯一索引；不要对列包函数 |
 | `user_repo.go` `applyUserFilters` | `(phone ILIKE ? OR email ILIKE ? OR nickname ILIKE ?)` | `ILIKE` 仅 PG | MySQL 用 `LIKE`；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
 | `user_repo.go` `Create` | `Returning("*")` | `RETURNING` 仅 PG | MySQL 需在 Go 侧生成 UUID（MySQL `users.id` 无默认值），insert 后按 id 回查；或改为 `uuid()` 默认值 + 回查 |
-| `user_repo.go` `updateUserOn` | `Returning("*")` | `RETURNING` 仅 PG | MySQL 改为先 `UPDATE` 看 `RowsAffected`，再按 id 回查；现有 `sql.ErrNoRows` → 回查分支可复用 |
+| `user_repo.go` `updateUserOn` | `Returning("*")` | `RETURNING` 仅 PG | MySQL 改为 Exec 后按 id 回查（`updated_at` 用方言表达式）；不拿 `RowsAffected` 判存在——no-op 更新必须返回行，not found 由回查决定（ADR 0002 决策 3）；现有 `sql.ErrNoRows` → 回查分支可复用 |
 | `oauth.go` `CreateOAuth` | `Returning("*")` | `RETURNING` 仅 PG | 同 `users`：MySQL 需在 Go 侧生成 UUID 后回查 |
 
 ## Legacy Todos（迁移对照，T2-2）
@@ -124,6 +127,6 @@ MySQL 侧（手写 [`mysql/store.go`](../backend/internal/repo/mysql/store.go) `
 
 - no rows → `repo.ErrNotFound`；PG `23505` → `repo.ErrAlreadyExists`（[`bunstore/store.go`](../backend/internal/repo/bunstore/store.go) `wrapErr`）。
 - legacy PG：[`pg/user_repo.go`](../backend/internal/repo/pg/user_repo.go) `wrapErr` 把 `pgx.ErrNoRows` → `ErrNotFound`、`23505` → `ErrAlreadyExists`；Todos 的 Get/Create/Update/Delete 均经它，Count/List 空集不产生 `ErrNotFound`。
-- legacy MySQL：[`mysql/store.go`](../backend/internal/repo/mysql/store.go) `wrapErr` 把 `sql.ErrNoRows` → `ErrNotFound`、`1062` → `ErrAlreadyExists`；Todos Delete 例外——`RowsAffected == 0` 直接返回 `ErrNotFound`；Audit Create 两引擎都不包装。
+- legacy MySQL：[`mysql/store.go`](../backend/internal/repo/mysql/store.go) `wrapErr` 把 `sql.ErrNoRows` → `ErrNotFound`、`1062` → `ErrAlreadyExists`；Todos Delete 例外——`RowsAffected == 0` 直接返回 `ErrNotFound`；Count 直接返回驱动错误，List 仅行扫描经 `scanTodo` → `wrapErr`（`rows.Err()` 原样返回），空集不产生 `ErrNotFound`；Audit Create 两引擎都不包装。
 - MySQL `1062` 的归一仍由 legacy MySQL 实现覆盖；bun 的 MySQL 分支落地时需同步扩展 `wrapErr`，并纳入同一套 conformance。
 - `repo.ErrLastAdmin` 由 `lockActiveAdminIDs` 之后的守卫逻辑产生，不是数据库错误码。
