@@ -64,14 +64,14 @@
 - [x] **T2-3（P0）迁移 conformance harness 并加 PG `bun` subtest**：在删除 `pg` 包前，把容器/迁移/`testDB`/`pollLockWaiters` 迁到 `internal/repo/conformance/pgharness`（ADR 0002 决策 4），复用 `testutil/integration.StartPostgres` 并确保 Close；CI 步骤路径同步指向 harness 包。与 T2-4 同一 PR，先加 bun subtest 再切单池。
   - 新 harness 只调用 `RunUsers`/`RunTodos`/`RunAudit` 三个入口，不新增容器参数。
   - harness 不依赖实现包：`pollLockWaiters` 走 `testDB`（`pg_locks` 是实例级视图），删除 `repo/pg` 时只移除 `legacy` subtest。`make test-integration` 与 CI 路径均已指向 harness 包（此前 Makefile 仍指 `repo/pg`，本地会静默跳过 PG conformance）。
-- [ ] **T2-4（P0）工厂与 app 切 PG 单池**：
+- [x] **T2-4（P0）工厂与 app 切 PG 单池**：
   - 工厂：`bunstore.New` 成为唯一实现；删除 pgxpool、`splitPGPool`、双池预算/日志、`DB.PGPool`；`DB_MAX_CONNS >= 2` 约束删除。
   - 保留 bun 分支现有的 `MinConns <= MaxConns` clamp（[factory.go](../backend/internal/repo/factory/factory.go) 双池代码里的钳制逻辑），否则 `DB_MIN_CONNS=2 / DB_MAX_CONNS=1` 时日志与 `SetMaxIdleConns` 实际口径会漂。
   - bunstore：T2-1/T2-2 完成后删除 `legacy` 字段与 Todos/Audit 委托，`Ping`/`Close` 中的 legacy 分支一并删除（legacy 已无业务用途）；`New` 只拥有并关闭 bun 句柄，`NewBorrowed` 仅测试双跑使用、不进入生产工厂，按 ADR 0002 决策 5 消除 `New(db, nil)` 的隐式非 nil 前提。
   - app：删除 `App.PGPool` 字段、`Close()` 的 PGPool 分支、pgxpool collector 注册；`app_integration_test` 改单池断言。
   - e2e：`e2eStore` 从 `*pg.Store` 改为 `repo.Storage`（`a.Store`），解除对 `repo/pg` 的编译依赖，并让管理员创建走 bun 写路径。
   - 验收：`DB_MAX_CONNS=1` 可启动；`statement_timeout` 在 SQLDB 上仍生效；Close 只关 SQLDB；e2e 不再 import `repo/pg`。
-- [ ] **T2-5（P0）测试与文档同步**：factory 集成测试改单池断言；`metrics.md`/`env-vars.md`/`deploy.md`/`.env.example` 去掉双池口径；`store.NewPostgres` 与 `metrics/pgx_collector.go` 在无调用方后删除；记录 `impl` label 去留决策。
+- [ ] **T2-5（P0）测试与文档同步**：删除已无调用方的 `store.NewPostgres` 与无注册方的 `metrics/pgx_collector.go`；记录 `impl` label 去留决策（单池后取值不变：PG=`bun`、MySQL=`legacy`）。factory 集成测试单池断言与 `metrics.md`/`env-vars.md`/`deploy.md`/`.env.example` 的双池口径已在 T2-4 随行为变化同步。
 - [ ] **T2-6（P1）删除 sqlc 与 pg legacy**：`sqlc/query`、`sqlc/gen`、`sqlc.yaml`、`pg` 包、Makefile `sqlc`、CI 安装/校验步骤、lint 排除、`backend/docs/sqlc.md`、rename 脚本跳过路径。
   - 同步扫描文档与约束测试：`docs/architecture.md` 的 sqlc 整节、`constraints_test.go` 中以 `repo/pg`/`sqlc/gen` 为路径的悬空示例、README/tech guide/examples 的 sqlc 步骤；`go mod tidy`；双 tag lint + CI 全绿。
   - 验收：`grep -rn "repo/sqlc" backend` 为空（按 import 路径判断，不依赖别名）；conformance harness 已迁到存活包；e2e 编译通过；删除 PG `legacy` subtest 前确认 Users/OAuth/tx 的 `bun` 用例仍绿；覆盖率按 CI 实测重估，不得静默降门槛。
