@@ -13,6 +13,8 @@
 | HTTP | `backend/internal/http/user_todo.go` |
 | 装配 | `internal/app/app.go`、`internal/http/deps.go`、`router.go` |
 
+> `000002_*.up.sql` 首行注释里的「migration → sqlc → repo」是历史产物（sqlc 已删除）；迁移文件不可原地修改，实际数据访问以本页 Repo 实现行为准。
+
 ## API（需登录）
 
 请求头：`Authorization: Bearer <access_token>`
