@@ -353,11 +353,11 @@ func (a *App) Shutdown(ctx context.Context) {
 }
 
 // Close 关闭基础资源（PG、Redis）。
+// 数据库句柄由 Storage 持有并关闭（PG/MySQL 的 Store 都拥有句柄）；
+// nil 判断只兜底零值 App，不承担异常装配下的句柄清理。
 func (a *App) Close() {
 	if a.Store != nil {
 		a.Store.Close()
-	} else if a.SQLDB != nil {
-		_ = a.SQLDB.Close()
 	}
 	if a.Redis != nil {
 		_ = a.Redis.Close()
