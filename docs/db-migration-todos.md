@@ -29,7 +29,7 @@
 | MySQL app/e2e | 未覆盖；app 集成与 e2e 只跑 PG+Redis | [app_integration_test.go](../backend/internal/app/app_integration_test.go)、[e2e/main_test.go](../backend/e2e/main_test.go) |
 | 语句超时 | PG 已下发 `statement_timeout`；MySQL 未实现 | [postgres.go](../backend/internal/store/postgres.go)、[env-vars.md](env-vars.md) |
 | MySQL bun 方言风险 | `RETURNING`、客户端 UUID、`ILIKE`、`CURRENT_TIMESTAMP(6)`、1062、死锁重试、JSON 类型均未在 bun 路径验证 | [db-raw-sql-ledger.md](db-raw-sql-ledger.md) 方言相关节 |
-| 文档/工具链 | README、architecture、tech guide、examples、Makefile、CI、lint、rename 脚本已去 sqlc/双池口径；历史研究文档与 raw SQL 台账的 legacy 小节保留（台账收尾见 T2-7） | [README.md](../README.md)、[ci.yml](../.github/workflows/ci.yml)、[.golangci.yml](../backend/.golangci.yml) |
+| 文档/工具链 | README、architecture、tech guide、examples、Makefile、CI、lint、rename 脚本已去 sqlc/双池口径；raw SQL 台账已收敛为 bunstore + test-only upsert；历史研究文档保留 | [README.md](../README.md)、[ci.yml](../.github/workflows/ci.yml)、[.golangci.yml](../backend/.golangci.yml) |
 
 ## Phase 0：决策与契约
 
@@ -76,7 +76,8 @@
   - 同步扫描文档与约束测试：`docs/architecture.md` 的 sqlc 整节、`constraints_test.go` 中以 `repo/pg`/`sqlc/gen` 为路径的悬空示例、README/tech guide/examples 的 sqlc 步骤；`go mod tidy`；双 tag lint + CI 全绿。
   - 验收：`grep -rn "repo/sqlc" backend` 为空（按 import 路径判断，不依赖别名）；conformance harness 已迁到存活包；e2e 编译通过；删除 PG `legacy` subtest 前确认 Users/OAuth/tx 的 `bun` 用例仍绿；覆盖率按 CI 实测重估，不得静默降门槛。
   - 落地：`go mod tidy` 零 diff（pgxpool 仍经 `testutil/integration` 保留）；本地覆盖率 65.0%（门槛仍 55%）；CI run 48240666238 五个 job 全绿，integration 已实跑 bun-only pgharness。遗留：`000002_*.up.sql` 首行注释为历史产物（迁移不可改，已在 todo-module 示例页注明）；pgharness 的 DSN-only 评估留到 T3-3。
-- [ ] **T2-7（P1）raw SQL 台账收尾**：范围收敛到 bunstore + test-only upsert；删除 legacy 行；复核命令更新。
+- [x] **T2-7（P1）raw SQL 台账收尾**：范围收敛到 bunstore + test-only upsert；删除 legacy 行；复核命令更新。
+  - 落地：删除 PG legacy 小节（`sqlc/query/*`、`pg/todo_repo.go`）、Legacy Audit 行、Legacy 方言差异汇总与失效复核命令；新增 `NewRaw` 零逃逸复核；MySQL legacy 仅留一行现状说明（T3-7 删除实现时移除）。三条复核命令均按新路径实测可跑。
 - [ ] **T2-8（P2）单池后重估 N-8**：审计与用户更新此时在同一个 `bun.DB` 上，重新评估「变更 + 审计同事务」的成本；若需改 `repo.Storage` 契约则回到 ADR，不夹带进迁移。
 
 ## Phase 3：MySQL 单实现 + 正式支持门槛
