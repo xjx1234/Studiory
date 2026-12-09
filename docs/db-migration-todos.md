@@ -37,7 +37,7 @@
   - 已决定：bunstore 单包 + dialect 策略、harness 落 `conformance/pgharness`/`mysqlharness`、MySQL「正式支持」以 G4 为准。
 - [x] **T0-2（P0）确认 MySQL bunstore 是否在路线内**：ADR 0002 决策 2/8 已收口为「在路线内，带止损」。
   - 止损判据：方言差异只允许落在 `dialect_mysql.go` 与台账；共享文件出现 driver 分支，或 upsert/LastAdmin 无法收敛到可审计的少数片段，就保留手写 MySQL、删除 MySQL bun 代码与 `NewBorrowed`。
-- [ ] **T0-3（P1）确认 Todos 示例模块去留**。默认：保留并迁移；若删除，会改 `repo.Storage` 与 service，超出当前冻结契约，不默认选。
+- [x] **T0-3（P1）确认 Todos 示例模块去留**。默认：保留并迁移；若删除，会改 `repo.Storage` 与 service，超出当前冻结契约，不默认选。（2026-12-09 已确认保留并迁移。）
 
 ## Phase 1：先测后迁（legacy 双引擎基线）
 
