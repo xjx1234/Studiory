@@ -9,13 +9,9 @@ import (
 	"backend/internal/repo/conformance"
 )
 
-// TestRepoConformance 在当前 PostgreSQL 容器上让 legacy 与 bun 共享同一数据库双跑。
-// bun 侧 users/OAuth/tx/Audit/Todos 均为真实实现（T2-1/T2-2 起不再委托 legacy）。
-// 删除 repo/pg 时移除 legacy 子测试，本入口常驻。
+// TestRepoConformance 在当前 PostgreSQL 容器上运行共享 conformance 套件；
+// users/OAuth/tx/Todos/Audit 全部走 bun 实现（bunstore.NewBorrowed）。
 func TestRepoConformance(t *testing.T) {
-	t.Run("legacy", func(t *testing.T) {
-		runConformance(t, testStore)
-	})
 	t.Run("bun", func(t *testing.T) {
 		runConformance(t, testBunStore)
 	})

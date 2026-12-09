@@ -2,7 +2,6 @@
 
 // Package pgharness 是 PG conformance 的最终 harness 位置（ADR 0002 决策 4）：
 // 容器、迁移、直连句柄与并发夹具都在这里，不再放在实现包内。
-// 过渡期同一数据库上双跑 legacy（repo/pg）与 bun；删除 repo/pg 时只移除 legacy 侧。
 package pgharness_test
 
 import (
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"backend/internal/repo/bunstore"
-	"backend/internal/repo/pg"
 	"backend/internal/testutil/integration"
 
 	"github.com/google/uuid"
@@ -25,7 +23,6 @@ import (
 )
 
 var (
-	testStore    *pg.Store
 	testBunDB    *bun.DB
 	testBunStore *bunstore.Store
 	// testDB 供共享 conformance 夹具直连 SQL；StartPostgres 内部的迁移句柄
@@ -40,8 +37,6 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		log.Fatalf("start postgres: %v", err)
 	}
-
-	testStore = pg.NewStore(env.Pool)
 
 	testDB, err = sql.Open("pgx", env.DSN)
 	if err != nil {
@@ -61,7 +56,7 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 
-	_ = testBunDB.Close() // 关闭 bunSQL；testDB 与 env.Pool 是独立句柄
+	_ = testBunDB.Close() // 关闭 bunSQL；testDB 是独立句柄，容器与 env 内部池由 env.Close 释放
 	_ = testDB.Close()
 	env.Close(ctx)
 	os.Exit(code)
@@ -105,8 +100,7 @@ func blockConformanceUsers(ctx context.Context, ids ...uuid.UUID) (func() error,
 
 // pollLockWaiters 轮询 pg_locks，直到至少 want 个会话在等锁；
 // 必须用引擎自己的等待来源，固定 sleep 会与查询规划、连接建立产生竞态。
-// pg_locks 是实例级的，走 testDB 而不经 pg.Store.Pool()：harness 在删除
-// repo/pg 后仅剩 legacy subtest 被移除，此处不能依赖实现包。
+// pg_locks 是实例级的，走 testDB 而不依赖任何实现包的连接。
 func pollLockWaiters(ctx context.Context, want int) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for {

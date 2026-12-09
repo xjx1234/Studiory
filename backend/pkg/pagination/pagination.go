@@ -25,7 +25,7 @@ func (q Query) Offset() int {
 	return (q.Page - 1) * q.PageSize
 }
 
-// LimitInt32 返回适合传给数据库层（如 sqlc 生成代码）的 LIMIT 值。
+// LimitInt32 返回适合传给数据库层（repo 实现）的 LIMIT 值。
 // PageSize 已由 ParseQuery clamp 到 [1, MaxPageSize]，这里的 clamp 是面向
 // 直接构造 Query（不经过 ParseQuery）场景的兜底防线。
 func (q Query) LimitInt32() int32 {

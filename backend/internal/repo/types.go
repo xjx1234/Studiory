@@ -8,7 +8,7 @@ import (
 
 // 说明：
 // - repo 层 types 是“数据访问层的稳定结构”，供 usecase 使用。
-// - 不直接暴露 sqlc 生成的 pgtype 类型，避免上层被数据库细节绑死。
+// - 不直接暴露驱动/映射类型（pgtype、bun 模型等），避免上层被数据库细节绑死。
 
 type User struct {
 	ID           uuid.UUID
