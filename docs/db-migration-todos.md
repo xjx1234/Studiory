@@ -60,12 +60,13 @@
   - `before_value`/`after_value` 落 `type:jsonb` + `json.RawMessage`：已对照 pinned bun 源码（`schema/append_value.go` 的 `FieldAppender`/`AppendJSONValue`）并经 conformance 实测确认，该 tag **参与 DML 编码**（字段值先 `json.Marshal` 再内联进 INSERT）；`string` 会被再编码成 JSON 字符串、`[]byte` 会变成 base64 字符串，`json.RawMessage` 才原样透传。MySQL 侧的 `AppendJSON` 支持仍由 T3-1 验证。进台账；共享读回用 `::text` / `CAST(... AS CHAR)`，但按 T1-1 的规则只做单键/逐 key 断言，并区分 JSON null 文本与 SQL NULL。
 - [ ] **T2-2（P0）bunstore 实现 Todos**：复用 users 的查询构造器风格；分页、排序、not found 与 legacy 一致；`Store.Todos()` 改为返回 bun 实现。
   - INSERT 显式列 `id, user_id, title`；`id` 由 Go 侧生成（MySQL 无库默认），`created_at`/`updated_at` 不写；不得写入零值 UUID 或零值时间。
+  - 已知后果：Create 写入成功但回查失败后，调用方重试会以新客户端 UUID 重插 → 产生重复行（todos 除主键外无业务唯一键，legacy MySQL 同语义），不是 `ErrAlreadyExists`；登记于[台账](db-raw-sql-ledger.md)「生产片段：bunstore Todos」。
 - [ ] **T2-3（P0）迁移 conformance harness 并加 PG `bun` subtest**：在删除 `pg` 包前，把容器/迁移/`testDB`/`pollLockWaiters` 迁到 `internal/repo/conformance/pgharness`（ADR 0002 决策 4），复用 `testutil/integration.StartPostgres` 并确保 Close；CI 步骤路径同步指向 harness 包。与 T2-4 同一 PR，先加 bun subtest 再切单池。
   - 新 harness 只调用 `RunUsers`/`RunTodos`/`RunAudit` 三个入口，不新增容器参数。
 - [ ] **T2-4（P0）工厂与 app 切 PG 单池**：
   - 工厂：`bunstore.New` 成为唯一实现；删除 pgxpool、`splitPGPool`、双池预算/日志、`DB.PGPool`；`DB_MAX_CONNS >= 2` 约束删除。
   - 保留 bun 分支现有的 `MinConns <= MaxConns` clamp（[factory.go](../backend/internal/repo/factory/factory.go) 双池代码里的钳制逻辑），否则 `DB_MIN_CONNS=2 / DB_MAX_CONNS=1` 时日志与 `SetMaxIdleConns` 实际口径会漂。
-  - bunstore：T2-1/T2-2 完成后删除 `legacy` 字段与 Todos/Audit 委托；`New` 只拥有并关闭 bun 句柄，`NewBorrowed` 仅测试双跑使用、不进入生产工厂，避免 `New(db, nil)` 的隐式非 nil 前提。
+  - bunstore：T2-1/T2-2 完成后删除 `legacy` 字段与 Todos/Audit 委托，`Ping`/`Close` 中的 legacy 分支一并删除（legacy 已无业务用途）；`New` 只拥有并关闭 bun 句柄，`NewBorrowed` 仅测试双跑使用、不进入生产工厂，按 ADR 0002 决策 5 消除 `New(db, nil)` 的隐式非 nil 前提。
   - app：删除 `App.PGPool` 字段、`Close()` 的 PGPool 分支、pgxpool collector 注册；`app_integration_test` 改单池断言。
   - e2e：`e2eStore` 从 `*pg.Store` 改为 `repo.Storage`（`a.Store`），解除对 `repo/pg` 的编译依赖，并让管理员创建走 bun 写路径。
   - 验收：`DB_MAX_CONNS=1` 可启动；`statement_timeout` 在 SQLDB 上仍生效；Close 只关 SQLDB；e2e 不再 import `repo/pg`。
