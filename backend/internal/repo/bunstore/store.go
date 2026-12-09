@@ -1,7 +1,7 @@
 // Package bunstore 提供基于 bun 的 repo.Storage 实现。
 //
-// 过渡期接管 users、OAuth（含事务）与 Audit，todos 仍委托给 legacy
-// Storage；Ping/Close 同时覆盖 bun 的 database/sql 句柄与 legacy 句柄。
+// users、OAuth（含事务）、Audit 与 Todos 均由 bun 承载；legacy 句柄只剩
+// Ping/Close 等值责任与双跑测试用途，T2-4 切单池后删除。
 package bunstore
 
 import (
@@ -54,7 +54,7 @@ func (s *Store) OAuth() repo.OAuthRepo {
 }
 
 func (s *Store) Todos() repo.TodoRepo {
-	return s.legacy.Todos()
+	return &todoRepo{idb: s.idb, d: s.d}
 }
 
 func (s *Store) Audit() repo.AdminAuditRepo {

@@ -14,8 +14,7 @@ import (
 )
 
 // TestRepoConformance 在当前 PostgreSQL 容器上让 legacy 与 bun 共享同一数据库双跑。
-// 过渡期 bun 的 Todos 仍委托 legacy，因此 Todos 用例在 bun subtest 通过
-// 不代表 bun todos 已有实现——要到 T2-2 之后才覆盖 bun。
+// bun 侧 users/OAuth/tx/Audit/Todos 均为真实实现（T2-1/T2-2 起不再委托 legacy）。
 func TestRepoConformance(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
 		runConformance(t, testStore)

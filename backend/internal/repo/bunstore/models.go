@@ -76,3 +76,25 @@ type auditRow struct {
 	AfterValue  json.RawMessage `bun:"after_value,type:jsonb"`
 	CreatedAt   time.Time       `bun:"created_at"`
 }
+
+type todoRow struct {
+	bun.BaseModel `bun:"table:todos,alias:t"`
+
+	ID        uuid.UUID `bun:"id,pk"`
+	UserID    uuid.UUID `bun:"user_id"`
+	Title     string    `bun:"title"`
+	Done      bool      `bun:"done"`
+	CreatedAt time.Time `bun:"created_at"`
+	UpdatedAt time.Time `bun:"updated_at"`
+}
+
+func (r *todoRow) toRepo() *repo.Todo {
+	return &repo.Todo{
+		ID:        r.ID,
+		UserID:    r.UserID,
+		Title:     r.Title,
+		Done:      r.Done,
+		CreatedAt: r.CreatedAt,
+		UpdatedAt: r.UpdatedAt,
+	}
+}
