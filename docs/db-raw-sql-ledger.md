@@ -100,7 +100,9 @@ JSON 绑定是**模型级方言点**：`auditRow` 的 `before_value`/`after_valu
 `[]byte` 会被编码成 base64 字符串（`"eyJyb2xlIjoidXNlciJ9"`）；`json.RawMessage`
 的 `MarshalJSON` 原样透传才是正确绑定。nil map 由 `encodeAuditValues` 编码为文本
 `null`（JSON null，不是 SQL NULL）。MySQL 方言对 JSON 的内联格式化支持（`AppendJSON`）
-与 `type:jsonb` 在 MySQL 模型上的行为留 T3-1 spike。
+与 `type:jsonb` 在 MySQL 模型上的行为留 T3-1 spike；验收要覆盖**转义正确性**——含单引号、
+反斜杠、控制字符的 JSON 值各写一条，读回文本对齐 PG，`AppendJSON` 存在不等于转义正确
+（MySQL 字面量反斜杠转义与 PG 的 `standard_conforming_strings` 机制不同）。
 
 ## Legacy Todos（迁移对照，T2-2）
 

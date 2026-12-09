@@ -81,7 +81,7 @@
 - [ ] **T3-1（P0）方言 spike（时间盒 1 天，硬门禁）**：按台账方言表验证 bun `mysqldialect`：客户端 UUID、无 `RETURNING` 的插入/回查、UUID 扫描、`CURRENT_TIMESTAMP(6)`、JSON 类型/读写、`ILIKE`→`LIKE`、1062 归一、LastAdmin 死锁/隔离、借用连接的 Close 语义。
   - 同时验证 **id 与零值**：MySQL 的 users/user_oauth/todos/admin_audit_logs 主键都无库默认；若 bun 把零值 UUID 写进 INSERT，会得到全零主键。必须确认客户端 UUID 显式写入与回查。
   - 同时验证 **UPDATE 0 行受影响 ≠ 不存在**：legacy 的 users/todos 更新都是「Exec 后回查」，只有 CAS 用 `RowsAffected`；值未变化的 no-op 更新必须返回行，而不是 `ErrNotFound`。
-  - 同时验证 **JSON `type:` tag 的 MySQL 侧**：PG 侧 T2-1 已实测该 tag 参与 DML 编码（模型用 `json.RawMessage` 透传，见台账）；T3-1 确认 `mysqldialect` 对 `type:json/jsonb` 的内联格式化（`AppendJSON` 是否存在、输出是否为合法 JSON 文本）以及 tag 值对 MySQL 是否适用；若需方言模型接缝，记录方案后再进 T3-2。
+  - 同时验证 **JSON `type:` tag 的 MySQL 侧**：PG 侧 T2-1 已实测该 tag 参与 DML 编码（模型用 `json.RawMessage` 透传，见台账）；T3-1 确认 `mysqldialect` 对 `type:json/jsonb` 的内联格式化与 tag 值适用性。验收不只看 `AppendJSON` 是否存在，还要验**转义正确性**——含单引号、反斜杠、控制字符的 JSON 值各写一条，读回文本与 PG 落库一致（`exists ≠ escape correctness`）；若需方言模型接缝，记录方案后再进 T3-2。
   - 验收：每项 pass/fail 有测试或命令证据；任一门禁失败即停止，记录后回到 ADR 决策。
 - [ ] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、错误映射加 1062、显式 INSERT 列、JSON 类型/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
   - users/OAuth/Todos/Audit 全部走客户端 UUID + 显式列（ADR 0002 决策 3；PG 侧已由 T2-0 统一，不再依赖库默认）。

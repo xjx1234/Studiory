@@ -64,6 +64,7 @@ func (r *oauthRow) toRepo() *repo.UserOAuth {
 // type:jsonb 会参与 DML 编码（bun FieldAppender 走 AppendJSONValue 再内联），
 // 因此字段必须是 json.RawMessage：string/[]byte 会被再编码成 JSON 字符串
 // （后者还是 base64）。MySQL 方言的 AppendJSON 支持由 T3-1 spike 验证。
+// 将来若补 bun 读路径，注意 Scan 与写入各是一套编码器，须分别验证，不能只靠写入用例。
 type auditRow struct {
 	bun.BaseModel `bun:"table:admin_audit_logs,alias:a"`
 

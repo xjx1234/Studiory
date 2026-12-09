@@ -18,6 +18,8 @@ type auditRepo struct {
 var _ repo.AdminAuditRepo = (*auditRepo)(nil)
 
 // Create 统一写路径：客户端 UUID + 显式列，created_at 交给库默认（ADR 0002 决策 3）。
+// 调用方传入的 entry.ID 与 entry.CreatedAt 不生效（ID 恒为新生成，created_at 交给
+// 库默认），与 legacy 一致；conformance 的 sentinel 用例锁定调用方时间戳被忽略。
 // 错误不包装：审计写入没有 not-found 语义，与 legacy 两实现一致。
 func (r *auditRepo) Create(ctx context.Context, entry *repo.AdminAuditLog) error {
 	if entry == nil {
