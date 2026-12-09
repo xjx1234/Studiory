@@ -57,7 +57,7 @@
   - 验收：conformance 双跑绿；`wrapErr` 的 23505 判断与 `withAdminTx` 的隔离/重试不再以引擎条件写在共享文件。
 - [ ] **T2-1（P0）bunstore 实现 Audit**：`Create` + JSON 序列化（nil → JSON null）；`Store.Audit()` 改为返回 bun 实现，不再委托 legacy；INSERT 显式列 `id, operator_id, target_id, action, before_value, after_value`。
   - `id` 由 Go 侧生成并显式写入（MySQL 无库默认，PG 也可接受显式 id）；`created_at` 不进 INSERT，交给库默认。不得写入零值 UUID。
-  - `before_value`/`after_value` 先按 PG 需要落 `type:jsonb`；该 tag 是否参与 DML 编码由 T3-1 spike 验证——若参与，T3-2 前补方言模型接缝。进台账；共享读回用 `::text` / `CAST(... AS CHAR)`，但按 T1-1 的规则只做单键/逐 key 断言，并区分 JSON null 文本与 SQL NULL。
+  - `before_value`/`after_value` 落 `type:jsonb` + `json.RawMessage`：已对照 pinned bun 源码（`schema/append_value.go` 的 `FieldAppender`/`AppendJSONValue`）并经 conformance 实测确认，该 tag **参与 DML 编码**（字段值先 `json.Marshal` 再内联进 INSERT）；`string` 会被再编码成 JSON 字符串、`[]byte` 会变成 base64 字符串，`json.RawMessage` 才原样透传。MySQL 侧的 `AppendJSON` 支持仍由 T3-1 验证。进台账；共享读回用 `::text` / `CAST(... AS CHAR)`，但按 T1-1 的规则只做单键/逐 key 断言，并区分 JSON null 文本与 SQL NULL。
 - [ ] **T2-2（P0）bunstore 实现 Todos**：复用 users 的查询构造器风格；分页、排序、not found 与 legacy 一致；`Store.Todos()` 改为返回 bun 实现。
   - INSERT 显式列 `id, user_id, title`；`id` 由 Go 侧生成（MySQL 无库默认），`created_at`/`updated_at` 不写；不得写入零值 UUID 或零值时间。
 - [ ] **T2-3（P0）迁移 conformance harness 并加 PG `bun` subtest**：在删除 `pg` 包前，把容器/迁移/`testDB`/`pollLockWaiters` 迁到 `internal/repo/conformance/pgharness`（ADR 0002 决策 4），复用 `testutil/integration.StartPostgres` 并确保 Close；CI 步骤路径同步指向 harness 包。与 T2-4 同一 PR，先加 bun subtest 再切单池。
@@ -81,7 +81,7 @@
 - [ ] **T3-1（P0）方言 spike（时间盒 1 天，硬门禁）**：按台账方言表验证 bun `mysqldialect`：客户端 UUID、无 `RETURNING` 的插入/回查、UUID 扫描、`CURRENT_TIMESTAMP(6)`、JSON 类型/读写、`ILIKE`→`LIKE`、1062 归一、LastAdmin 死锁/隔离、借用连接的 Close 语义。
   - 同时验证 **id 与零值**：MySQL 的 users/user_oauth/todos/admin_audit_logs 主键都无库默认；若 bun 把零值 UUID 写进 INSERT，会得到全零主键。必须确认客户端 UUID 显式写入与回查。
   - 同时验证 **UPDATE 0 行受影响 ≠ 不存在**：legacy 的 users/todos 更新都是「Exec 后回查」，只有 CAS 用 `RowsAffected`；值未变化的 no-op 更新必须返回行，而不是 `ErrNotFound`。
-  - 同时验证 **JSON `type:` tag**：`bun:"type:jsonb"` 是编译期 tag，确认只影响 DDL（由 golang-migrate 负责，可忽略）还是参与 DML 编码；若参与，模型需要方言接缝。
+  - 同时验证 **JSON `type:` tag 的 MySQL 侧**：PG 侧 T2-1 已实测该 tag 参与 DML 编码（模型用 `json.RawMessage` 透传，见台账）；T3-1 确认 `mysqldialect` 对 `type:json/jsonb` 的内联格式化（`AppendJSON` 是否存在、输出是否为合法 JSON 文本）以及 tag 值对 MySQL 是否适用；若需方言模型接缝，记录方案后再进 T3-2。
   - 验收：每项 pass/fail 有测试或命令证据；任一门禁失败即停止，记录后回到 ADR 决策。
 - [ ] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、错误映射加 1062、显式 INSERT 列、JSON 类型/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
   - users/OAuth/Todos/Audit 全部走客户端 UUID + 显式列（ADR 0002 决策 3；PG 侧已由 T2-0 统一，不再依赖库默认）。
