@@ -1,35 +1,35 @@
 # 多数据库迁移待办（Step 2 后审计）
 
-- 状态：审计快照（2026-12-08，修订 3）
-- 审计基线：`main @ 4b87015`，CI run 47988692072 五个 job 全绿
+- 状态：迁移进行中（2026-12-09，修订 4；初始审计快照 2026-12-08）
+- 现状矩阵基线：`main @ c5ef5dc`（T2-0..T2-6 完成），CI run 48240666238 五个 job 全绿
 - 范围：完成 bun 四步计划的 Step 3/4 与 Phase D 前置；不改 `repo.Storage`、service/handler 行为；不含 KV/Mongo
 - 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[ADR 0002](adr/0002-bun-step3-4-boundaries.md)、[多数据库支持方案](db-strategy-proposal.md)、[选型短评](db-layer-selection-brief.md)、[raw SQL 台账](db-raw-sql-ledger.md)
 
 ## 结论（先看四条）
 
-1. **删 sqlc 只被 PG Todos/Audit 阻塞**。sqlc 生成物只被 `repo/pg` 消费，MySQL 手写实现不依赖 sqlc；PG 两个模块迁到 bun、切单池后即可删除 sqlc，不必等 MySQL bunstore。
+1. **删 sqlc 只被 PG Todos/Audit 阻塞**。sqlc 生成物只被 `repo/pg` 消费，MySQL 手写实现不依赖 sqlc；PG 两个模块迁到 bun、切单池后即可删除 sqlc，不必等 MySQL bunstore。（已完成：T2-6 删除 sqlc 与 `repo/pg`。）
 2. **推荐顺序**：先扩 conformance（legacy 双引擎基线）→ PG Audit → PG Todos → PG 单池 → 删 sqlc → MySQL 方言 spike → MySQL bunstore → MySQL app/e2e。每一步都以前一步的 CI 绿为门槛。
-3. **Audit 的 repo SQL 目前零执行测试**。service 层有 `FakeAuditRepo` 单测，e2e 的 admin 流程只做 ping/list/get，`pg/audit_repo.go`、`mysql/audit_repo.go` 的 INSERT/JSON 编码没有真实执行路径；T1-1 是从 0 建立第一条 SQL 断言，不是「抽离现有用例」。
+3. **Audit 的 repo SQL 目前零执行测试**（审计时状态；已由 T1-1 的共享 Audit conformance 解决）。service 层有 `FakeAuditRepo` 单测，e2e 的 admin 流程只做 ping/list/get，`pg/audit_repo.go`、`mysql/audit_repo.go` 的 INSERT/JSON 编码没有真实执行路径；T1-1 是从 0 建立第一条 SQL 断言，不是「抽离现有用例」。
 4. **MySQL 正式支持承诺**以 conformance `bun` subtest + app/e2e 进 CI 为准；在那之前文档只能写「测试目标」。README 当前没有 MySQL 支持表述，新增章节时按测试目标写。
 
 ## 现状矩阵（已验证）
 
 | 维度 | 现状 | 证据 |
 |------|------|------|
-| PG 生产实现 | bun 承载 users/OAuth/tx；legacy pgxpool 承载 Todos/Audit | [factory.go](../backend/internal/repo/factory/factory.go)、[bunstore/store.go](../backend/internal/repo/bunstore/store.go) |
+| PG 生产实现 | bun 单池承载全量 Storage（users/OAuth/todos/audit/tx）；`repo/pg` 与 sqlc 已删除 | [factory.go](../backend/internal/repo/factory/factory.go)、[bunstore/store.go](../backend/internal/repo/bunstore/store.go) |
 | MySQL 生产实现 | 手写 `database/sql` 全量 Storage（users/OAuth/todos/audit/tx） | [mysql/store.go](../backend/internal/repo/mysql/store.go) |
-| sqlc 消费者 | 仅 `repo/pg`（4 个 query 文件、生成物 `sqlc/gen`） | [sqlc.yaml](../backend/sqlc.yaml)、`grep -rn sqlcgen backend` |
-| 共享 conformance | 仅 Users/OAuth；PG 跑 `legacy`+`bun`，MySQL 只跑 `legacy` | [conformance/env.go](../backend/internal/repo/conformance/env.go) |
-| conformance harness 位置 | PG/MySQL 的 `TestMain`、容器、`testDB`、`pollLockWaiters` 都在各自实现包内；删包会连 bun conformance 一起删掉 | [pg/integration_test.go](../backend/internal/repo/pg/integration_test.go)、[mysql/store_integration_test.go](../backend/internal/repo/mysql/store_integration_test.go) |
-| Todos 覆盖 | 各驱动包内有集成测试，但未抽共享 conformance | [pg/integration_test.go](../backend/internal/repo/pg/integration_test.go)、[mysql/store_integration_test.go](../backend/internal/repo/mysql/store_integration_test.go) |
+| sqlc 消费者 | 无；sqlc（query/gen/yaml、Makefile 目标、CI 安装/校验步骤、lint 排除）随 T2-6 删除 | `grep -rn "repo/sqlc" backend`（应为空） |
+| 共享 conformance | Users/OAuth/tx/Todos/Audit 全量套件；PG 只跑 `bun`，MySQL 只跑 `legacy` | [conformance/env.go](../backend/internal/repo/conformance/env.go)、[mysql 套件入口](../backend/internal/repo/mysql/conformance_integration_test.go) |
+| conformance harness 位置 | PG 的 `TestMain`、容器、`testDB`、`pollLockWaiters` 在 `conformance/pgharness`；MySQL 仍在实现包内（T3-3 迁入 `mysqlharness`） | [pgharness/main_test.go](../backend/internal/repo/conformance/pgharness/main_test.go)、[mysql/store_integration_test.go](../backend/internal/repo/mysql/store_integration_test.go) |
+| Todos 覆盖 | PG 走共享 conformance（bun）；MySQL 仍是实现包内集成测试 | [conformance/todos.go](../backend/internal/repo/conformance/todos.go)、[mysql/store_integration_test.go](../backend/internal/repo/mysql/store_integration_test.go) |
 | Audit 覆盖 | repo SQL 零执行测试；service 用 `FakeAuditRepo`；e2e 不触发 role/status 变更 | [service/admin/service_test.go](../backend/internal/service/admin/service_test.go)、[e2e/api_test.go](../backend/e2e/api_test.go) |
 | dbparity 边界 | 只覆盖结构对齐、外键级联/置空、迁移回放；**不是 Todos/Audit 的 CRUD oracle** | [behavior_integration_test.go](../backend/internal/dbparity/behavior_integration_test.go) |
-| e2e 装配 | 直接 `import repo/pg`，用 `pg.NewStore` 创建管理员；删 `pg` 包会编译失败，且 `constraints_test` 跳过 `_test.go` 未拦住 | [e2e/main_test.go](../backend/e2e/main_test.go) |
-| 连接池 | PG 过渡期双池，`DB_MAX_CONNS >= 2` 且 legacy 份额封顶；MySQL 单池 | [factory.go](../backend/internal/repo/factory/factory.go) |
+| e2e 装配 | 通过 `app.App` 的 `repo.Storage` 装配管理员，不再 import `repo/pg` | [e2e/main_test.go](../backend/e2e/main_test.go) |
+| 连接池 | PG 单池（bun 拥有并关闭 SQLDB）；MySQL 单池 | [factory.go](../backend/internal/repo/factory/factory.go) |
 | MySQL app/e2e | 未覆盖；app 集成与 e2e 只跑 PG+Redis | [app_integration_test.go](../backend/internal/app/app_integration_test.go)、[e2e/main_test.go](../backend/e2e/main_test.go) |
 | 语句超时 | PG 已下发 `statement_timeout`；MySQL 未实现 | [postgres.go](../backend/internal/store/postgres.go)、[env-vars.md](env-vars.md) |
 | MySQL bun 方言风险 | `RETURNING`、客户端 UUID、`ILIKE`、`CURRENT_TIMESTAMP(6)`、1062、死锁重试、JSON 类型均未在 bun 路径验证 | [db-raw-sql-ledger.md](db-raw-sql-ledger.md) 方言相关节 |
-| 文档/工具链 | README、architecture、tech guide、examples、Makefile、CI、lint 排除、rename 脚本仍带 sqlc/双池口径 | [README.md](../README.md)、[ci.yml](../.github/workflows/ci.yml)、[.golangci.yml](../backend/.golangci.yml) |
+| 文档/工具链 | README、architecture、tech guide、examples、Makefile、CI、lint、rename 脚本已去 sqlc/双池口径；历史研究文档与 raw SQL 台账的 legacy 小节保留（台账收尾见 T2-7） | [README.md](../README.md)、[ci.yml](../.github/workflows/ci.yml)、[.golangci.yml](../backend/.golangci.yml) |
 
 ## Phase 0：决策与契约
 
@@ -72,9 +72,10 @@
   - e2e：`e2eStore` 从 `*pg.Store` 改为 `repo.Storage`（`a.Store`），解除对 `repo/pg` 的编译依赖，并让管理员创建走 bun 写路径。
   - 验收：`DB_MAX_CONNS=1` 可启动；`statement_timeout` 在 SQLDB 上仍生效；Close 只关 SQLDB；e2e 不再 import `repo/pg`。
 - [x] **T2-5（P0）测试与文档同步**：删除已无调用方的 `store.NewPostgres` 与无注册方的 `metrics/pgx_collector.go`；记录 `impl` label 去留决策（单池后取值不变：PG=`bun`、MySQL=`legacy`，记于 ADR 0002 修订条目与 `metrics.md`）。factory 集成测试单池断言与 `metrics.md`/`env-vars.md`/`deploy.md`/`.env.example` 的双池口径已在 T2-4 随行为变化同步；`pgxpool` 依赖保留到 T2-6 删包后统一 `go mod tidy`。
-- [ ] **T2-6（P1）删除 sqlc 与 pg legacy**：`sqlc/query`、`sqlc/gen`、`sqlc.yaml`、`pg` 包、Makefile `sqlc`、CI 安装/校验步骤、lint 排除、`backend/docs/sqlc.md`、rename 脚本跳过路径。
+- [x] **T2-6（P1）删除 sqlc 与 pg legacy**：`sqlc/query`、`sqlc/gen`、`sqlc.yaml`、`pg` 包、Makefile `sqlc`、CI 安装/校验步骤、lint 排除、`backend/docs/sqlc.md`、rename 脚本跳过路径。
   - 同步扫描文档与约束测试：`docs/architecture.md` 的 sqlc 整节、`constraints_test.go` 中以 `repo/pg`/`sqlc/gen` 为路径的悬空示例、README/tech guide/examples 的 sqlc 步骤；`go mod tidy`；双 tag lint + CI 全绿。
   - 验收：`grep -rn "repo/sqlc" backend` 为空（按 import 路径判断，不依赖别名）；conformance harness 已迁到存活包；e2e 编译通过；删除 PG `legacy` subtest 前确认 Users/OAuth/tx 的 `bun` 用例仍绿；覆盖率按 CI 实测重估，不得静默降门槛。
+  - 落地：`go mod tidy` 零 diff（pgxpool 仍经 `testutil/integration` 保留）；本地覆盖率 65.0%（门槛仍 55%）；CI run 48240666238 五个 job 全绿，integration 已实跑 bun-only pgharness。遗留：`000002_*.up.sql` 首行注释为历史产物（迁移不可改，已在 todo-module 示例页注明）；pgharness 的 DSN-only 评估留到 T3-3。
 - [ ] **T2-7（P1）raw SQL 台账收尾**：范围收敛到 bunstore + test-only upsert；删除 legacy 行；复核命令更新。
 - [ ] **T2-8（P2）单池后重估 N-8**：审计与用户更新此时在同一个 `bun.DB` 上，重新评估「变更 + 审计同事务」的成本；若需改 `repo.Storage` 契约则回到 ADR，不夹带进迁移。
 
