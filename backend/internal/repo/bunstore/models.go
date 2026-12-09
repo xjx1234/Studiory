@@ -1,6 +1,7 @@
 package bunstore
 
 import (
+	"encoding/json"
 	"time"
 
 	"backend/internal/repo"
@@ -57,4 +58,20 @@ func (r *oauthRow) toRepo() *repo.UserOAuth {
 		OpenID:    r.OpenID,
 		CreatedAt: r.CreatedAt,
 	}
+}
+
+// auditRow 只用于 INSERT（审计为 append-only，读回由 conformance 直连 SQL）。
+// type:jsonb 会参与 DML 编码（bun FieldAppender 走 AppendJSONValue 再内联），
+// 因此字段必须是 json.RawMessage：string/[]byte 会被再编码成 JSON 字符串
+// （后者还是 base64）。MySQL 方言的 AppendJSON 支持由 T3-1 spike 验证。
+type auditRow struct {
+	bun.BaseModel `bun:"table:admin_audit_logs,alias:a"`
+
+	ID          uuid.UUID       `bun:"id,pk"`
+	OperatorID  *uuid.UUID      `bun:"operator_id"`
+	TargetID    *uuid.UUID      `bun:"target_id"`
+	Action      string          `bun:"action"`
+	BeforeValue json.RawMessage `bun:"before_value,type:jsonb"`
+	AfterValue  json.RawMessage `bun:"after_value,type:jsonb"`
+	CreatedAt   time.Time       `bun:"created_at"`
 }
