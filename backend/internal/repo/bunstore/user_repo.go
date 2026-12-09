@@ -144,15 +144,15 @@ func applyUserFilters(q *bun.SelectQuery, d Dialect, keyword, status string) {
 
 func (r *userRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) (*repo.User, error) {
 	var updated *repo.User
-	err := r.withAdminTx(ctx, func(idb bun.IDB) error {
-		active, err := lockActiveAdminIDs(ctx, idb)
+	err := r.withAdminTx(ctx, func(txCtx context.Context, idb bun.IDB) error {
+		active, err := lockActiveAdminIDs(txCtx, idb)
 		if err != nil {
 			return err
 		}
 		if _, isActiveAdmin := active[id]; isActiveAdmin && role != repo.RoleAdmin && len(active) == 1 {
 			return repo.ErrLastAdmin
 		}
-		updated, err = updateUserOn(ctx, idb, r.d, id, "role = ?", role)
+		updated, err = updateUserOn(txCtx, idb, r.d, id, "role = ?", role)
 		return err
 	})
 	if err != nil {
@@ -163,15 +163,15 @@ func (r *userRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) (*
 
 func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*repo.User, error) {
 	var updated *repo.User
-	err := r.withAdminTx(ctx, func(idb bun.IDB) error {
-		active, err := lockActiveAdminIDs(ctx, idb)
+	err := r.withAdminTx(ctx, func(txCtx context.Context, idb bun.IDB) error {
+		active, err := lockActiveAdminIDs(txCtx, idb)
 		if err != nil {
 			return err
 		}
 		if _, isActiveAdmin := active[id]; isActiveAdmin && status != repo.StatusActive && len(active) == 1 {
 			return repo.ErrLastAdmin
 		}
-		updated, err = updateUserOn(ctx, idb, r.d, id, "status = ?", status)
+		updated, err = updateUserOn(txCtx, idb, r.d, id, "status = ?", status)
 		return err
 	})
 	if err != nil {
@@ -200,13 +200,14 @@ func updateUserOn(ctx context.Context, idb bun.IDB, d Dialect, id uuid.UUID, set
 }
 
 // withAdminTx 在事务内串行化后台角色/状态变更；已在 WithUserOAuthTx 内时复用调用方事务。
-// 隔离级别与重试策略由 dialect 提供。
-func (r *userRepo) withAdminTx(ctx context.Context, fn func(bun.IDB) error) error {
+// 隔离级别与重试策略由 dialect 提供；fn 收到事务 ctx，事务内操作必须使用它
+// （runTx 实现可能派生 ctx，外层 ctx 不保证对事务生效）。
+func (r *userRepo) withAdminTx(ctx context.Context, fn func(context.Context, bun.IDB) error) error {
 	if r.tx {
-		return fn(r.idb)
+		return fn(ctx, r.idb)
 	}
-	return r.d.runTx(ctx, r.db, func(_ context.Context, tx bun.Tx) error {
-		return fn(tx)
+	return r.d.runTx(ctx, r.db, func(txCtx context.Context, tx bun.Tx) error {
+		return fn(txCtx, tx)
 	})
 }
 

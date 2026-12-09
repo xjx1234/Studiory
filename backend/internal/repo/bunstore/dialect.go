@@ -14,6 +14,9 @@ type Dialect interface {
 	// uniqueViolation 判断是否为唯一键冲突（PG 23505 / MySQL 1062）。
 	uniqueViolation(err error) bool
 	// runTx 以方言的隔离级别与重试策略执行事务。
+	// 实现可以在内部派生 ctx（重试/超时作用域）；内部 fn 必须使用回调收到的
+	// ctx 执行事务内操作，而不是外层 ctx。（WithUserOAuthTx 的回调签名由
+	// repo.Storage 决定，不受此约定约束。）
 	runTx(ctx context.Context, db *bun.DB, fn func(context.Context, bun.Tx) error) error
 	// updatedAtExpr 返回写 updated_at 的 SQL 表达式（UPDATE 用，INSERT 交给库默认）。
 	updatedAtExpr() string

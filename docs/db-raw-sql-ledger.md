@@ -82,6 +82,10 @@ conformance 固定）；`todoRepo` 在文件末尾，按方法名定位。
 | `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr` | MySQL 覆盖方法返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
 | 写入路径（`Create`/`CreateOAuth`/`updateUserOn`） | 无 `RETURNING` | — | T2-0 已按 ADR 0002 决策 3 统一为客户端 UUID + 显式列 + Exec 回查，MySQL 分支无需再改造写路径 |
 
+写入后果（已知语义，非回归）：INSERT 成功但按 id 回查失败时，调用返回错误而记录已落库——
+与 legacy MySQL「先 INSERT 后回查」一致；调用方重试会命中原生唯一约束 → `ErrAlreadyExists`。
+UPDATE 同理：更新已生效但回查失败会返回错误，重试幂等。
+
 ## Legacy Todos（迁移对照，T2-2）
 
 PG 侧（sqlc）：查询在 [`todos.sql`](../backend/internal/repo/sqlc/query/todos.sql)，包装在

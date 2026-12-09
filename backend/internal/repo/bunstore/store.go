@@ -25,15 +25,24 @@ type Store struct {
 }
 
 // New 创建拥有 db 的 Store：Close 时关闭 bun 的 database/sql 句柄。
-// d 由工厂装配时选择（PG 用 Postgres()）。
+// d 由工厂装配时选择（PG 用 Postgres()）；传 nil 属于装配错误，立即 panic
+// 而不是让错误映射在运行期静默降级。
 func New(db *bun.DB, legacy repo.Storage, d Dialect) *Store {
+	requireDialect(d)
 	return &Store{db: db, idb: db, d: d, legacy: legacy, ownsDB: true}
 }
 
 // NewBorrowed 创建借用 db 的 Store：db 由 legacy 持有并负责关闭，
 // 本 Store 只关闭 legacy，避免借用方先关掉持有方的连接池。
 func NewBorrowed(db *bun.DB, legacy repo.Storage, d Dialect) *Store {
+	requireDialect(d)
 	return &Store{db: db, idb: db, d: d, legacy: legacy}
+}
+
+func requireDialect(d Dialect) {
+	if d == nil {
+		panic("bunstore: Dialect 不能为 nil，须由装配方显式选择方言")
+	}
 }
 
 func (s *Store) Users() repo.UserRepo {
