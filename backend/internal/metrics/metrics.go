@@ -1,5 +1,5 @@
 // Package metrics 提供 Prometheus 指标采集：HTTP 中间件、/metrics handler，
-// 以及 pgxpool / Redis 连接池的自定义 Collector。
+// 以及 database/sql 连接池 / Redis 的自定义 Collector。
 //
 // 设计要点：
 //   - 使用独立的 *prometheus.Registry（不污染全局 DefaultRegisterer，便于测试）。
@@ -95,7 +95,7 @@ func (m *Metrics) ObserveCodeCleanup(channel, result string) {
 	m.cleanupTotal.WithLabelValues(channel, result).Inc()
 }
 
-// Registerer 返回底层注册表，供注册自定义 Collector（pgxpool / Redis）。
+// Registerer 返回底层注册表，供注册自定义 Collector（SQL 连接池 / Redis）。
 func (m *Metrics) Registerer() prometheus.Registerer {
 	return m.registry
 }
