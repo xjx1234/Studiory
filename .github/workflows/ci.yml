@@ -123,7 +123,7 @@ jobs:
       # ubuntu-latest 自带 Docker，testcontainers 直接可用
       # 各步统一走 run-and-annotate.sh：保留真实退出码 + 失败原因写进 annotation
       - name: Integration tests (repo layer)
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" pg-integration go test -tags=integration -count=1 ./internal/repo/pg/...
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" pg-integration go test -tags=integration -count=1 ./internal/repo/conformance/pgharness/...
 
       - name: Integration tests (repo factory / PostgreSQL)
         # factory 的 PG 分支：句柄选择、连接池参数映射、Close 后不可用。

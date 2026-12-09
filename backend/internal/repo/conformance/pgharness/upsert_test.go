@@ -1,9 +1,11 @@
 //go:build integration
 
-package pg
+package pgharness_test
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
 	"testing"
 
 	"backend/internal/repo"
@@ -70,4 +72,9 @@ func TestBunUpsertOnConflict(t *testing.T) {
 	if count != 1 {
 		t.Errorf("upsert rows = %d, want 1", count)
 	}
+}
+
+func uniquePhone() string {
+	id := uuid.New()
+	return fmt.Sprintf("137%08d", binary.BigEndian.Uint32(id[:4])%100000000)
 }
