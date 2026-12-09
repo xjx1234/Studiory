@@ -52,7 +52,7 @@
 
 ## Phase 2：PG 单实现 + 删除 sqlc
 
-- [ ] **T2-0（P0）引入 dialect 接缝并统一 users/OAuth 写入**：按 ADR 0002 决策 2/3，把错误映射、事务重试与隔离、时间戳表达式、插入/更新策略、关键字/大小写算子收进 `dialect.go` + `dialect_pg.go`；users/OAuth 的 Create 改为客户端 UUID + 显式列 + Exec 回查，update 走 Exec 后回查，去掉 `Returning("*")` 依赖。
+- [x] **T2-0（P0）引入 dialect 接缝并统一 users/OAuth 写入**：按 ADR 0002 决策 2/3，把错误映射、事务重试与隔离、时间戳表达式、插入/更新策略、关键字/大小写算子收进 `dialect.go` + `dialect_pg.go`；users/OAuth 的 Create 改为客户端 UUID + 显式列 + Exec 回查，update 走 Exec 后回查，去掉 `Returning("*")` 依赖。
   - 借现有 Users/OAuth conformance 的 `legacy`+`bun` 双跑验证，不依赖 T1-1/T1-2 的 Audit/Todos 套件；先于 T2-1/T2-2 合并。
   - 验收：conformance 双跑绿；`wrapErr` 的 23505 判断与 `withAdminTx` 的隔离/重试不再以引擎条件写在共享文件。
 - [ ] **T2-1（P0）bunstore 实现 Audit**：`Create` + JSON 序列化（nil → JSON null）；`Store.Audit()` 改为返回 bun 实现，不再委托 legacy；INSERT 显式列 `id, operator_id, target_id, action, before_value, after_value`。
