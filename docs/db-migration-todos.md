@@ -21,8 +21,8 @@
 | sqlc 消费者 | 无；sqlc（query/gen/yaml、Makefile 目标、CI 安装/校验步骤、lint 排除）随 T2-6 删除 | `grep -rn "repo/sqlc" backend`（应为空） |
 | 共享 conformance | Users/OAuth/tx/Todos/Audit 全量套件；PG 只跑 `bun`，MySQL 只跑 `legacy` | [conformance/env.go](../backend/internal/repo/conformance/env.go)、[mysql 套件入口](../backend/internal/repo/mysql/conformance_integration_test.go) |
 | conformance harness 位置 | PG 的 `TestMain`、容器、`testDB`、`pollLockWaiters` 在 `conformance/pgharness`；MySQL 仍在实现包内（T3-3 迁入 `mysqlharness`） | [pgharness/main_test.go](../backend/internal/repo/conformance/pgharness/main_test.go)、[mysql/store_integration_test.go](../backend/internal/repo/mysql/store_integration_test.go) |
-| Todos 覆盖 | PG 走共享 conformance（bun）；MySQL 仍是实现包内集成测试 | [conformance/todos.go](../backend/internal/repo/conformance/todos.go)、[mysql/store_integration_test.go](../backend/internal/repo/mysql/store_integration_test.go) |
-| Audit 覆盖 | repo SQL 零执行测试；service 用 `FakeAuditRepo`；e2e 不触发 role/status 变更 | [service/admin/service_test.go](../backend/internal/service/admin/service_test.go)、[e2e/api_test.go](../backend/e2e/api_test.go) |
+| Todos 覆盖 | PG 与 MySQL 都跑共享 conformance（PG 仅 `bun`，MySQL 仅 `legacy`） | [conformance/todos.go](../backend/internal/repo/conformance/todos.go)、[mysql 套件入口](../backend/internal/repo/mysql/conformance_integration_test.go) |
+| Audit 覆盖 | PG 与 MySQL 都跑共享 Audit conformance（PG 仅 `bun`，MySQL 仅 `legacy`）；service 层保留 `FakeAuditRepo` 单测；e2e 已覆盖一次真实审计写入（T1-0） | [conformance/audit.go](../backend/internal/repo/conformance/audit.go)、[e2e/api_test.go](../backend/e2e/api_test.go) |
 | dbparity 边界 | 只覆盖结构对齐、外键级联/置空、迁移回放；**不是 Todos/Audit 的 CRUD oracle** | [behavior_integration_test.go](../backend/internal/dbparity/behavior_integration_test.go) |
 | e2e 装配 | 通过 `app.App` 的 `repo.Storage` 装配管理员，不再 import `repo/pg` | [e2e/main_test.go](../backend/e2e/main_test.go) |
 | 连接池 | PG 单池（bun 拥有并关闭 SQLDB）；MySQL 单池 | [factory.go](../backend/internal/repo/factory/factory.go) |
@@ -80,6 +80,7 @@
   - 落地：删除 PG legacy 小节（`sqlc/query/*`、`pg/todo_repo.go`）、Legacy Audit 行、Legacy 方言差异汇总与失效复核命令；新增 `NewRaw` 零逃逸复核；MySQL legacy 仅留一行现状说明（T3-7 删除实现时移除）。三条复核命令均按新路径实测可跑。
 - [x] **T2-8（P2）单池后重估 N-8**：审计与用户更新此时在同一个 `bun.DB` 上，重新评估「变更 + 审计同事务」的成本；若需改 `repo.Storage` 契约则回到 ADR，不夹带进迁移。
   - 结论（记于 ADR 0002 修订）：bunstore 侧机制便宜——事务内 `Store` 可按 tx 构造任意 repo，`UpdateRole`/`UpdateStatus` 已能复用外层事务；但落地需（a）新增事务运行器接口（`repo.Storage` 契约级变更，先 ADR）、（b）手写 MySQL 第二份实现（T3-4 即删；MySQL 侧还需把死锁重试上移到外层运行器，闭包须保持纯 DB）、（c）审计失败转 fail-closed 的行为决策。决定推迟到 T3-4 后以单一 bun 实现立项；过渡期如需收紧，先加 `admin_audit_write_failed_total` 指标 + 告警。同事务会顺带修复 service 在事务外读 before 快照的竞态。
+- **Phase 2 收口（2026-12-09）**：CI run 48240666238 五个 job 全绿，本地覆盖率 65%（CI 门槛 55% 未降）；G2/G3 通过。G2 的 `legacy` 子测试在 T2-3 满足后随 T2-6 删除实现而移除——T2-6 起 PG conformance 只跑 `bun`，回看 G2 时勿以为 `legacy` 仍在跑；G3 的 sqlc 零消费者删除已完成。
 
 ## Phase 3：MySQL 单实现 + 正式支持门槛
 
@@ -111,8 +112,8 @@
 | 门禁 | 触发阶段 | 判定 |
 |------|----------|------|
 | G1 | Phase 1 | PG/MySQL legacy conformance（Users/OAuth/Audit/Todos）全绿；e2e 至少触发一次真实审计写入 |
-| G2 | Phase 2 | PG conformance `legacy`+`bun` 全绿；PG app/e2e 全绿；单池启动/Close/timeout 断言通过；e2e 不再依赖 `repo/pg` |
-| G3 | Phase 2 | sqlc 零消费者后删除；conformance harness 已迁到存活包；sqlc drift 步骤移除，其余 CI job 全绿 |
+| G2 | Phase 2 | PG conformance `legacy`+`bun` 全绿；PG app/e2e 全绿；单池启动/Close/timeout 断言通过；e2e 不再依赖 `repo/pg`（已通过 2026-12-09；`legacy` 子测试随 T2-6 删除） |
+| G3 | Phase 2 | sqlc 零消费者后删除；conformance harness 已迁到存活包；sqlc drift 步骤移除，其余 CI job 全绿（已通过 2026-12-09） |
 | G4 | Phase 3 | MySQL conformance `legacy`+`bun` 全绿；MySQL app/e2e 全绿；语句超时有结论 |
 | G5 | 全程 | dbparity 结构/行为、迁移升级回放、现有 5 个 CI job（T3-5 新增 MySQL e2e job 后为 6 个）保持绿；integration/lint 双 tag 模式不退化 |
 
