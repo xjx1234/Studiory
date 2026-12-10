@@ -17,7 +17,7 @@
 | 维度 | 现状 | 证据 |
 |------|------|------|
 | PG 生产实现 | bun 单池承载全量 Storage（users/OAuth/todos/audit/tx）；`repo/pg` 与 sqlc 已删除 | [factory.go](../backend/internal/repo/factory/factory.go)、[bunstore/store.go](../backend/internal/repo/bunstore/store.go) |
-| MySQL 生产实现 | bun 单池（T3-4 起，与 PG 同实现）；手写 `database/sql` 实现退出生产装配，仅存测试 oracle（T3-7 删）；正式支持待 G4（T3-5 app/e2e + T3-6 语句超时结论） | [factory.go](../backend/internal/repo/factory/factory.go)、[dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go) |
+| MySQL 生产实现 | bun 单池（T3-4 起，与 PG 同实现）；手写 `database/sql` 实现退出生产装配，仅存测试 oracle（T3-7 删）；G4 已达成（T3-5 app/e2e + T3-6 语句超时结论），「正式支持」表述收口归 T4-2 | [factory.go](../backend/internal/repo/factory/factory.go)、[dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go) |
 | sqlc 消费者 | 无；sqlc（query/gen/yaml、Makefile 目标、CI 安装/校验步骤、lint 排除）随 T2-6 删除 | `grep -rn "repo/sqlc" backend`（应为空） |
 | 共享 conformance | Users/OAuth/tx/Todos/Audit 全量套件；PG 只跑 `bun`，MySQL 跑 `legacy` + `bun`（同库同句柄双跑） | [conformance/env.go](../backend/internal/repo/conformance/env.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
 | conformance harness 位置 | `TestMain`、容器、`testDB`、锁等待夹具在 `conformance/pgharness` 与 `conformance/mysqlharness`（ADR 0002 决策 4）；mysql 实现包只留迁移/upsert 等驱动特化测试（T3-7 迁入 mysqlharness） | [pgharness/main_test.go](../backend/internal/repo/conformance/pgharness/main_test.go)、[mysqlharness/main_test.go](../backend/internal/repo/conformance/mysqlharness/main_test.go) |
@@ -139,15 +139,16 @@
     - CI 新增独立 job `E2E (MySQL)`（5 → 6 个 job）：同一 e2e 二进制置 `E2E_DB_DRIVER=mysql`，迁移由 `StartMySQL` 应用；PG 的 e2e step 不变。
     - 验证（本地，无 Docker）：临时 MySQL 8.4 + PG16（证据后删除）经 scratch 复刻跑通 app 启动链，两引擎各 4/4 subtest；MySQL 审计直查方言探针（CAST 文本格式、`?` 绑定、SQL NULL 与 JSON null 区分）通过；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。完整 HTTP e2e 需 Docker + 真实 Redis，本地无 redis-server，由 CI `E2E (MySQL)` job 实跑。
     - CI 验证：run 48475866697（`a5a487c`）6 个 job 全绿（首次出现 `E2E (MySQL)` job）；integration job 的 app 启动步骤双驱动 subtest（postgres/mysql）通过，`E2E (MySQL)` job 在 MySQL+Redis 容器上实跑全量 HTTP e2e（auth/todos/admin/OAuth，含审计直查 MySQL 方言断言）。
-- [ ] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（按文档仅只读 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
+- [x] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（按文档仅只读 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
   - 若复用 T3-1 的 `innodb_trx` 探针：需 PROCESS 权限（T3-1 spike 用 root；`StartMySQL` 的 app 用户未授，须走 AdminDSN 或补授）。
   - spike 必须覆盖边界：（a）`SELECT ... FOR UPDATE`（LastAdmin 守卫的锁定读）是否受 `max_execution_time` 约束——按文档预计不受；（b）锁等待兜底是 `innodb_lock_wait_timeout`（默认 50s）；（c）请求级 ctx 取消时驱动会关闭底层连接，但服务端阻塞在锁等待后对断连的感知与锁释放时点需实测。这三点决定「DML 靠请求级 timeout」能否算闭环。
-  - 落地（2026-12-10，待 CI）：
+  - 落地（2026-12-10）：
     - 结论：实现（非「不支持」）。`store.NewMySQL` 解析 DSN 后经 `applyMySQLStatementTimeout` 注入两个会话参数：`max_execution_time`（毫秒；正超时下限 1ms）与 `innodb_lock_wait_timeout`（`ceil` 到秒、最少 1s）；`DB_STATEMENT_TIMEOUT=0` 不设置（沿用库默认：不限 / 50s）。factory `Options.StatementTimeout` 的「仅 PostgreSQL 生效」注释废止，两驱动同预算下发（PG `statement_timeout` 语义不变）。
     - 边界实测（MySQL 8.4.13 + AdminDSN 的 `innodb_trx`/`processlist` 探针，临时实例）：（a）**锁定读受约束**——`SELECT ... FOR UPDATE` 的锁等待在 400ms 预算下 404ms 报 3024，早于 2s 的锁等待超时（推翻上方「预计不受」；实测与文档「read-only SELECT」定义一致），LastAdmin 锁定读因此有服务端上限；（b）DML 不受约束——被锁 `UPDATE` 由 `innodb_lock_wait_timeout` 兜底（2s 报 1205），非锁型慢 DML 正常完成（SLEEP 0.6s 不报错）；（c）ctx 取消——驱动 `cancel`→`cleanup` 关闭 TCP 连接后调用方 ~500ms 即返回，但服务端线程继续阻塞：6s 锁等待预算下幻影事务到 ~6.1s 才消失（期间 `innodb_trx` 有行、processlist `updating`）；若持锁方在期间释放，已取消请求的 `UPDATE` 照常执行并**提交**（实测 v 0→1，随后写结果失败线程退出）。故「DML 靠请求级 timeout」只在客户端侧闭环（调用方及时返回），服务端执行/提交不在取消语义内；服务端锁等待上限靠本步参数，非锁型长 DML 仍无上限（登记为限制）。
     - 断言取舍：`SLEEP()`/`BENCHMARK()` 会吸收中断（返回 1/0、err nil，不报 3024），不能作探针；集成断言改用 8000×8000 cross join 扫描。`TestFactoryMySQL`（`StatementTimeout=250ms`）增加三条边界断言：扫描 SELECT→3024、锁定读锁等待→3024、被锁 DML→1205@~1s（`ceil(250ms)=1s` 锁等待；若被 `max_execution_time` 抢先会是 3024@250ms）。`store` 增加 `applyMySQLStatementTimeout` 纯函数单测（毫秒取整、秒向上取整、0/负值不设置、保留既有 Params）。
     - 文档：[env-vars.md](env-vars.md)（配置语义 + DML/ctx 取消边界）、[deploy.md](deploy.md) 映射表、`.env.example`、ADR 0002 修订与「待验证」T3-6 段同步。
     - 验证（本地，无 Docker）：临时 MySQL 8.4.13 经 `factory.Open` 实测会话变量 250/1、cross join 3024@250ms、锁定读 3024@252ms、被锁 DML 1205@1.004s；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿（scratch 探针包在证据后删除）。
+    - CI 验证：run 48479010452（`d0064fd`）6 个 job 全绿；integration job 的 `Integration tests (repo factory / MySQL)` 步骤实跑三条边界断言（3024 扫描读 / 3024 锁定读 / 1205 被锁 DML），并覆盖修订后的 `holdRowLock`（`db.BeginTx` + cleanup 显式 `Rollback`，不依赖池关闭兜底——pinned go-sql-driver `ResetSession` 不回滚残留事务）。
 - [ ] **T3-7（P2）清理 mysql 手写实现与驱动特化测试**：删除生产实现与对应集成测试；dbparity 保持原处；迁移升级回放与 upsert 探针保留，迁入 `conformance/mysqlharness`（ADR 0002 决策 4）。
 
 ## Phase 4：迁移标准化（Phase D，独立立项）
@@ -163,7 +164,7 @@
 | G1 | Phase 1 | PG/MySQL legacy conformance（Users/OAuth/Audit/Todos）全绿；e2e 至少触发一次真实审计写入 |
 | G2 | Phase 2 | PG conformance `legacy`+`bun` 全绿；PG app/e2e 全绿；单池启动/Close/timeout 断言通过；e2e 不再依赖 `repo/pg`（已通过 2026-12-09；`legacy` 子测试随 T2-6 删除） |
 | G3 | Phase 2 | sqlc 零消费者后删除；conformance harness 已迁到存活包；sqlc drift 步骤移除，其余 CI job 全绿（已通过 2026-12-09） |
-| G4 | Phase 3 | MySQL conformance `legacy`+`bun` 全绿；MySQL app/e2e 全绿；语句超时有结论 |
+| G4 | Phase 3 | MySQL conformance `legacy`+`bun` 全绿；MySQL app/e2e 全绿；语句超时有结论（已通过 2026-12-10：conformance 双跑全绿；`E2E (MySQL)` run 48475866697；语句超时 run 48479010452） |
 | G5 | 全程 | dbparity 结构/行为、迁移升级回放、现有 5 个 CI job（T3-5 新增 MySQL e2e job 后为 6 个）保持绿；integration/lint 双 tag 模式不退化 |
 
 本地复核命令（与 CI 同口径）：
