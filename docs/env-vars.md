@@ -72,6 +72,7 @@
 
 - `DB_SSL_MODE` 仅对 PostgreSQL 生效；MySQL 的 TLS 由 DSN 的 `tls` 参数控制。
 - `DB_STATEMENT_TIMEOUT` 在 MySQL 下的边界：只读 SELECT（含锁定读的锁等待）受 `max_execution_time` 约束；DML 语句本身不受约束，只有锁等待由 `innodb_lock_wait_timeout` 兜底。请求级 ctx 取消只会让驱动关闭客户端连接，不会中止服务端执行——阻塞语句持续到锁等待结束（最坏约等于该预算，此前为默认 50s）；其间锁若被释放，已取消请求的 DML 仍可能提交（实测 MySQL 8.4）。需要真正终止服务端语句只能 `KILL`。
+- DSN 同名参数会被本配置覆盖：`DB_STATEMENT_TIMEOUT` 默认 `3s`（>0），连接建立时总按它下发，`DATABASE_URL` 里手写的同名参数（PG `statement_timeout`、MySQL `max_execution_time` / `innodb_lock_wait_timeout`）会被覆盖；只有显式设为 `0` 才不下发、DSN 原值生效。
 - 应用运行期不需要 `multiStatements`（仓储逐条执行）；迁移 CLI 的 `mysql://` URL 形式会自动打开该选项，程序化构造迁移驱动（`WithInstance`）时需在 DSN 显式加 `multiStatements=true`，否则多语句迁移文件只执行第一条。部署、失败处置与迁移账号权限见 [deploy.md](deploy.md) 的「MySQL 部署」章节。
 
 ---

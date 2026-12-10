@@ -153,7 +153,7 @@
 ## Phase 4：迁移标准化（Phase D，独立立项）
 
 - [ ] **T4-1（P2）Atlas 声明式 schema + drift check**：PG/MySQL 双版生成；golang-migrate 继续执行；custom migration 明确标注不参与生成。
-- [ ] **T4-2（P2）文档与承诺收口**：README「选择数据库」章节、能力矩阵（实测支持/协议兼容/明确不支持）、《新增一种方言》runbook；MySQL 支持表述与 CI 矩阵一致；T3-5 未绿前只写测试目标。
+- [ ] **T4-2（P2）文档与承诺收口**：README「选择数据库」章节、能力矩阵（实测支持/协议兼容/明确不支持）、《新增一种方言》runbook；MySQL 支持表述与 CI 矩阵一致；T3-5 未绿前只写测试目标。同时全量审计 service 是否存在依赖「请求超时即 DB 已回滚」的逻辑（MySQL 的 ctx 取消只断客户端连接、被取消的 DML 仍可能提交，PG 无此行为；边界见 [env-vars.md](env-vars.md)）——有则写入能力矩阵限制项。
 - [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
 
 ## 门禁与 CI 映射
