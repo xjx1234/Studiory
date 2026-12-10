@@ -26,9 +26,9 @@
 | dbparity 边界 | 只覆盖结构对齐、外键级联/置空、迁移回放；**不是 Todos/Audit 的 CRUD oracle** | [behavior_integration_test.go](../backend/internal/dbparity/behavior_integration_test.go) |
 | e2e 装配 | 通过 `app.App` 的 `repo.Storage` 装配管理员，不再 import `repo/pg` | [e2e/main_test.go](../backend/e2e/main_test.go) |
 | 连接池 | PG 单池（bun 拥有并关闭 SQLDB）；MySQL 单池 | [factory.go](../backend/internal/repo/factory/factory.go) |
-| MySQL app/e2e | 未覆盖；app 集成与 e2e 只跑 PG+Redis | [app_integration_test.go](../backend/internal/app/app_integration_test.go)、[e2e/main_test.go](../backend/e2e/main_test.go) |
+| MySQL app/e2e | app 启动链与 HTTP e2e 双驱动：`E2E_DB_DRIVER` 默认 postgres，MySQL 走独立 CI job `E2E (MySQL)`（T3-5） | [app_integration_test.go](../backend/internal/app/app_integration_test.go)、[e2e/main_test.go](../backend/e2e/main_test.go)、[ci.yml](../.github/workflows/ci.yml) |
 | 语句超时 | PG 已下发 `statement_timeout`；MySQL 未实现 | [postgres.go](../backend/internal/store/postgres.go)、[env-vars.md](env-vars.md) |
-| MySQL bun 方言风险 | `RETURNING`、客户端 UUID、`ILIKE`、`CURRENT_TIMESTAMP(6)`、1062、死锁重试、JSON 类型均未在 bun 路径验证 | [db-raw-sql-ledger.md](db-raw-sql-ledger.md) 方言相关节 |
+| MySQL bun 方言 | 已验证：无 `RETURNING`/`ILIKE`；客户端 UUID、`CURRENT_TIMESTAMP(6)`、1062→`ErrAlreadyExists`、1213 重试、JSON 绑定均在 bun 路径经 T3-1 spike 与 T3-3 conformance 双跑实测（含转义与 collation 口径） | [db-raw-sql-ledger.md](db-raw-sql-ledger.md) 方言相关节、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
 | 文档/工具链 | README、architecture、tech guide、examples、Makefile、CI、lint、rename 脚本已去 sqlc/双池口径；raw SQL 台账已收敛为 bunstore + test-only upsert；历史研究文档保留 | [README.md](../README.md)、[ci.yml](../.github/workflows/ci.yml)、[.golangci.yml](../backend/.golangci.yml) |
 
 ## Phase 0：决策与契约
@@ -132,6 +132,12 @@
     - CI 验证：run 48473236670（`ef0b6e9`）五个 job 全绿；integration job 的 `Integration tests (repo factory / MySQL)` 步骤实跑 `TestFactoryMySQL`（`*bunstore.Store` 断言 + sql_mode 守卫失败分支），`Integration tests (mysql repo layer)` 继续覆盖 mysqlharness 双跑。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
   - 若延期，README/能力矩阵不得出现「正式支持」表述；只能写「测试目标」。
+  - 落地（2026-12-10）：
+    - e2e driver 参数化：`E2E_DB_DRIVER`（默认 postgres）选择 `integration.StartMySQL`/`StartPostgres`，`testConfig` 显式设 `DBDriver`；MySQL 复用 `StartMySQL` 已归一化的 DSN（`config.NormalizeMySQLDSN` 在容器启动时完成；e2e 直构 `Config` 会旁路 `config.Load` 的归一，依赖该保证并在 TestMain 注释写明）。
+    - 审计直查断言去 PG 专有语法：`assertAdminAudit` 按驱动选择 `::text`+`$N`（PG）或 `CAST ... AS CHAR`+`?`（MySQL）；JSON 单键文本格式（`{"role": "user"}`）沿用 T1-1 conformance 在 MySQL 8.4 的实测结论。
+    - app 启动链双驱动：`TestNew_StartupHealthCheckAndShutdown` 的 postgres/mysql 两个 subtest 共用 `testAppStartupChain`（/health、/ready、Redis 故障 503、Shutdown 后 SQLDB 与 Redis 均关闭），两引擎都断言 `DB_MAX_CONNS=1` 可启动。
+    - CI 新增独立 job `E2E (MySQL)`（5 → 6 个 job）：同一 e2e 二进制置 `E2E_DB_DRIVER=mysql`，迁移由 `StartMySQL` 应用；PG 的 e2e step 不变。
+    - 验证（本地，无 Docker）：临时 MySQL 8.4 + PG16（证据后删除）经 scratch 复刻跑通 app 启动链，两引擎各 4/4 subtest；MySQL 审计直查方言探针（CAST 文本格式、`?` 绑定、SQL NULL 与 JSON null 区分）通过；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。完整 HTTP e2e 需 Docker + 真实 Redis，本地无 redis-server，由 CI `E2E (MySQL)` job 实跑（CI 结果在勾选时补记）。
 - [ ] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（按文档仅只读 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
   - 若复用 T3-1 的 `innodb_trx` 探针：需 PROCESS 权限（T3-1 spike 用 root；`StartMySQL` 的 app 用户未授，须走 AdminDSN 或补授）。
   - spike 必须覆盖边界：（a）`SELECT ... FOR UPDATE`（LastAdmin 守卫的锁定读）是否受 `max_execution_time` 约束——按文档预计不受；（b）锁等待兜底是 `innodb_lock_wait_timeout`（默认 50s）；（c）请求级 ctx 取消时驱动会关闭底层连接，但服务端阻塞在锁等待后对断连的感知与锁释放时点需实测。这三点决定「DML 靠请求级 timeout」能否算闭环。

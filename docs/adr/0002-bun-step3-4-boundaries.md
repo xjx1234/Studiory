@@ -6,6 +6,7 @@
 - 修订：2026-12-09 按 T2-5 实施记录决策 5 的 `impl` label 去留——保留该 label，单池后取值不变（PG=`bun`、MySQL=`legacy`），看板按此聚合；`store.NewPostgres` 与 `metrics/pgx_collector.go` 已删除。
 - 修订：2026-12-09 按 T2-8 重估 N-8（变更 + 审计同事务）：单池后 bunstore 侧机制成本低（事务内 `Store` 可按 tx 构造任意 repo，`UpdateRole` 已复用外层事务），但落地需（a）新增事务运行器接口——属 `repo.Storage` 契约级变更，须先另立 ADR；（b）为手写 MySQL 写第二份实现（T3-4 即删除）；（c）把审计失败从「记录并继续」改为 fail-closed 的行为决策。决定：不在迁移内实施，T3-4 后以单一 bun 实现立项落地；过渡期如需收紧，先加 `admin_audit_write_failed_total` 指标 + 告警（无契约变更）。
 - 修订：2026-12-10 按 T3-4 实施：工厂 MySQL 分支改为 `store.NewMySQL` → `bun.NewDB` → `bunstore.New`（生产由 `New` 拥有句柄，`NewBorrowed` 仅测试）；`impl` label 取值随生产实现统一为 `bun`；手写 mysql 实现退出生产装配，文件与驱动特化测试保留为引擎 oracle（D5：删除须在 T3-3/T3-5 绿后，归 T3-7）。
+- 修订：2026-12-10 按 T3-5 实施：e2e 经 `E2E_DB_DRIVER` 参数化（默认 postgres；MySQL 复用 `StartMySQL` 已归一的 DSN），审计直查断言按驱动选择占位符与列文本转换；app 启动链与 HTTP e2e 在 MySQL+Redis 上新增独立 CI job（G4 的 app/e2e 半边；「正式支持」仍待 T3-6 语句超时结论）。
 - 相关：[ADR 0001](0001-bun-step2-slice.md)、[多数据库迁移待办](../db-migration-todos.md)、[多数据库支持方案](../db-strategy-proposal.md)、[raw SQL 台账](../db-raw-sql-ledger.md)
 
 ## 背景
