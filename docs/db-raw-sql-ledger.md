@@ -58,16 +58,16 @@ grep -RnE 'CURRENT_TIMESTAMP|ILIKE|lower\(' backend/internal/repo/bunstore/diale
 
 ## 生产片段：bunstore 方言相关（方言实现提供，MySQL 接入时必须处理）
 
-片段来源列指向当前唯一的生产方言实现 `dialect_pg.go`；MySQL 方言（`dialect_mysql.go`）落地时
-只需实现同一接口，共享 repo 文件不改。
+片段来源列为两套方言实现（`dialect_pg.go` / `dialect_mysql.go`）；共享 repo 文件不区分引擎，
+方言差异只经策略接口表达（ADR 0002 决策 2）。
 
 | 位置 | 片段 | 来源 | MySQL 接入动作 |
 |------|------|------|----------------|
-| `user_repo.go` `GetByEmail` | `lower(email) = lower(?)` | `dialect_pg.go` `ciEqCond` | MySQL 覆盖方法返回 `email = ?` 即可：`email` 列是 ci 排序规则（见 [000005_identity_collation.up.sql](../backend/migrations/mysql/000005_identity_collation.up.sql)），不区分大小写且命中唯一索引；不要对列包函数 |
-| `user_repo.go` `applyUserFilters` | `(phone ILIKE ? OR email ILIKE ? OR nickname ILIKE ?)` | `dialect_pg.go` `likeOp` | MySQL 覆盖方法返回 `LIKE`；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
+| `user_repo.go` `GetByEmail` | `lower(email) = lower(?)` | `dialect_pg.go` `ciEqCond`；MySQL：`dialect_mysql.go` | 已实现（T3-2）：返回 `email = ?`——`email` 列是 ci 排序规则（见 [000005_identity_collation.up.sql](../backend/migrations/mysql/000005_identity_collation.up.sql)），不区分大小写且命中唯一索引；不包函数（`lower(col)` 会使唯一索引失效） |
+| `user_repo.go` `applyUserFilters` | `(phone ILIKE ? OR email ILIKE ? OR nickname ILIKE ?)` | `dialect_pg.go` `likeOp`；MySQL：`dialect_mysql.go` | 已实现（T3-2）：返回 `LIKE`；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
 | （非 SQL 片段）排序规则语义差 | ci 列 `josé@x.com = jose@x.com`、`'a ' = 'a'`；`_bin` 列 `'a ' = 'a'` | MySQL 排序规则 | ci 口径比 PG `lower()` 更宽：**accent-insensitive + PAD SPACE**——`=` 把重音变体视为同一邮箱（唯一索引更严，legacy 既有）、`LIKE` 折叠重音、尾随空格被忽略；`_bin` 列大小写敏感但同样 PAD SPACE（`open_id = ?` 忽略尾随空格）。T3-2 决策保留 ci；conformance 不覆盖，证据 `scripts/spike-mysql.sql` 第 4 节 |
 | （非 SQL 片段）字符串 NUL | `'\x00'` 静默丢弃 | `mysqldialect@v1.3.0` `AppendString` | PG 服务端对 NUL 报错、legacy MySQL 走驱动参数化（二进制协议）原样保留；bun 化后 MySQL 侧自由文本（nickname/avatar 等）含 NUL 会丢字符。仅登记不校验（NUL 非正常输入） |
-| `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn`、`todo_repo.go` `Update` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr` | MySQL 覆盖方法返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
+| `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn`、`todo_repo.go` `Update` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr`；MySQL：`dialect_mysql.go` | 已实现（T3-2）：返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
 | 写入路径（`Create`/`CreateOAuth`/`updateUserOn`） | 无 `RETURNING` | — | T2-0 已按 ADR 0002 决策 3 统一为客户端 UUID + 显式列 + Exec 回查，MySQL 分支无需再改造写路径 |
 
 上表 MySQL 接入动作已由 T3-1（临时 MySQL 8.4 实例 + 临时 integration 测试）逐项实测：
@@ -99,7 +99,8 @@ JSON 绑定是**模型级方言点**：`auditRow` 的 `before_value`/`after_valu
 依赖默认 `sql_mode`（无 `NO_BACKSLASH_ESCAPES`）；默认 mode 下单引号、反斜杠、`\n`/`\t`、
 NUL、双引号、unicode 逐组写读语义一致（SQL 函数与 bun Scan 两路分别验证）。该 `sql_mode`
 是硬前置——`AppendString` 同样依赖反斜杠转义，坏 mode 会静默写坏含反斜杠的字符串入参；
-T3-2 在 `factory.Open` 的 MySQL 分支做 DB 往返校验，不满足即 fail-fast。`type:jsonb` 在 MySQL 模型
+T3-2 已实现 `factory.Open` MySQL 分支的 `verifyMySQLSessionMode`（DB 往返校验 `@@sql_mode`，
+不满足即 fail-fast 并关闭句柄）。`type:jsonb` 在 MySQL 模型
 上无需接缝；`nil` `json.RawMessage` 会落 JSON 文本 `null`（`JSON_TYPE='NULL'`），不会落 SQL NULL。
 
 ## 生产片段：bunstore Todos（T2-2 起）

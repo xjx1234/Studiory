@@ -106,6 +106,12 @@
   - sql_mode 前置：在 `factory.Open` 的 MySQL 分支做一次 DB 往返校验 `@@sql_mode` 不含 `NO_BACKSLASH_ESCAPES`（`AppendJSON`/`AppendString` 的转义依赖默认反斜杠 mode；不满足即返回错误，不降级）。`mysqlDialect()` 是纯构造器、无 DB 访问，不承担该检查；只查这一项（`ANSI_QUOTES` 等不影响 appender）。
   - 排序规则口径：**保留 ci**（`email = ?`/`LIKE` 与 legacy 及存量唯一索引一致；`lower(?) + COLLATE utf8mb4_bin` 会改唯一性口径与存量数据，否决）。accent-insensitive + PAD SPACE 与 PG `lower()` 的差异登记于台账，conformance 抓不到，证据 `scripts/spike-mysql.sql` 第 4 节。
   - 1213 重试经 `runTx` 覆盖其全部使用方（`WithUserOAuthTx` + `withAdminTx`），不拆 `runAdminTx`：回调必须无 DB 外副作用。唯一生产调用方 login.go 的回调已核实为纯 DB（建 user + 绑 OAuth），重试安全；legacy MySQL 的 `WithUserOAuthTx` 不重试，bun 起统一重试属于接受的行为升级，须在 T3-2 实现说明里记录该差异。
+  - 落地（2026-12-10）：
+    - 新增 [dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go)（`MySQL()`）：1062 归一（`*mysql.MySQLError`）；`runTx` = `RunInTx` READ COMMITTED + 仅 1213 整事务重试（3 次、线性 10ms，镜像 legacy `retryOnDeadlock`；1205 与普通错误不重试，ctx 取消中止）；`updatedAtExpr=CURRENT_TIMESTAMP(6)`；`likeOp=LIKE`；`ciEqCond` 裸 `col = ?`（不包 `lower()`，保住唯一索引命中）。插入/回查、显式列、JSON cast 由 T2-0..T2-2 共享实现承载（T3-1 已验证 MySQL 行为），本阶段零共享代码改动。
+    - `factory.Open` MySQL 分支新增 `verifyMySQLSessionMode`：`SELECT @@sql_mode` DB 往返，含 `NO_BACKSLASH_ESCAPES` 即关句柄、拒绝启动；仅此一项。该守卫在 T3-4 切换前已作用于 legacy 启动路径（坏 mode 部署提前失败，属预期 fail-fast）。
+    - 1213 重试经 `runTx` 同时覆盖 `WithUserOAuthTx`（legacy MySQL 该路径不重试，属接受的行为升级；login.go 回调纯 DB 已核实）——差异记录于 ADR 0002「后果」。
+    - 验证（本地）：单测钉住方言片段与 1062/1213/1205 分类 + 重试辅助函数（重试至成功/耗尽、1205 与普通错误直达、ctx 取消中止）；临时 MySQL 8.4 实例（证据后删除）实测守卫两分支（默认 mode 放行；DSN 注入 `NO_BACKSLASH_ESCAPES` 拒绝）+ `bun.NewDB` + `NewBorrowed(MySQL())` 装配 + 空事务经 `runTx` 成功；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。
+    - CI：`TestFactoryMySQL` 新增守卫失败分支断言（DSN `sql_mode` 参数注入，默认放行由同用例的既有 Open 覆盖）——推送后随 CI 确认。
 - [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, d Dialect)`；断言借用方 Close 不关闭共享句柄（由 harness/持有方关闭一次，避免双重关闭）。harness 位置按 ADR 0002 决策 4 落 `internal/repo/conformance/mysqlharness`，沿用 T1-3 的套件入口拆分/可选夹具。
 - [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
