@@ -1,7 +1,8 @@
 //go:build integration
 
-// 集成测试：用 testcontainers 起一个临时 PostgreSQL + miniredis 验证 app.New() 的
-// 完整启动流程（PG/Redis 连接 → Repo/Service 装配 → 路由构建）与健康检查端到端行为。
+// 集成测试：用 testcontainers 起临时 PostgreSQL 与 MySQL 各一个 + miniredis，
+// 验证 app.New() 的完整启动流程（数据库/Redis 连接 → Repo/Service 装配 → 路由构建）
+// 与健康检查端到端行为。两种驱动跑同一条链路（G4：MySQL app 启动/ready/shutdown）。
 //
 // 运行方式（需要本机有 Docker）：
 //
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"backend/internal/config"
+	factory "backend/internal/repo/factory"
 	"backend/internal/testutil/integration"
 
 	"github.com/alicebob/miniredis/v2"
@@ -26,16 +28,18 @@ import (
 	"go.uber.org/zap"
 )
 
-func integrationTestConfig(databaseURL, redisURL string) *config.Config {
+func integrationTestConfig(driver, databaseURL, redisURL string) *config.Config {
 	return &config.Config{
 		AppEnv:                  "test",
+		DBDriver:                driver,
 		ServerAddr:              ":0",
 		ServerReadHeaderTimeout: 5 * time.Second,
 		ServerReadTimeout:       15 * time.Second,
 		ServerWriteTimeout:      30 * time.Second,
 		ServerIdleTimeout:       120 * time.Second,
 		DatabaseURL:             databaseURL,
-		// T2-4 验收：PG 单池后 DB_MAX_CONNS=1 也必须能启动（双池时代要求 >= 2）。
+		// T2-4 验收：单池后 DB_MAX_CONNS=1 也必须能启动（双池时代要求 >= 2）；
+		// 两种驱动同口径（MySQL 即 MaxOpenConns=1 / MaxIdleConns=1）。
 		DBMaxConns:             1,
 		DBMinConns:             1,
 		RedisURL:               redisURL,
@@ -75,24 +79,34 @@ func doReadyRequest(router *gin.Engine, path string) (*httptest.ResponseRecorder
 	return w, body
 }
 
-// TestNew_StartupHealthCheckAndShutdown 覆盖完整的启动 → 健康检查 → 优雅关闭链路：
-//  1. app.New() 成功装配所有资源（PG/Redis/Router/Server）；
+// TestNew_StartupHealthCheckAndShutdown 在两种驱动上各跑一遍完整链路：
+//  1. app.New() 成功装配所有资源（数据库/Redis/Router/Server）；
 //  2. /health 与 /ready 在依赖健康时返回成功；
 //  3. Redis 故障时 /ready 正确探测到并返回 503；
-//  4. Shutdown 后 PG/Redis 连接均被释放。
+//  4. Shutdown 后数据库/Redis 连接均被释放。
 func TestNew_StartupHealthCheckAndShutdown(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	ctx := context.Background()
 
-	pgEnv, err := integration.StartPostgres(ctx)
-	if err != nil {
-		t.Fatalf("start postgres: %v", err)
-	}
-	defer pgEnv.Close(ctx)
+	t.Run("postgres", func(t *testing.T) {
+		pgEnv := integration.MustStartPostgres(context.Background(), t)
+		t.Cleanup(func() { pgEnv.Close(context.Background()) })
+		testAppStartupChain(t, factory.DriverPostgres, pgEnv.DSN)
+	})
+	t.Run("mysql", func(t *testing.T) {
+		mysqlEnv := integration.MustStartMySQL(context.Background(), t)
+		t.Cleanup(func() { mysqlEnv.Close(context.Background()) })
+		testAppStartupChain(t, factory.DriverMySQL, mysqlEnv.DSN)
+	})
+}
+
+func testAppStartupChain(t *testing.T, driver, databaseURL string) {
+	t.Helper()
+
+	ctx := context.Background()
 
 	mr := miniredis.RunT(t)
 
-	cfg := integrationTestConfig(pgEnv.DSN, "redis://"+mr.Addr()+"/0")
+	cfg := integrationTestConfig(driver, databaseURL, "redis://"+mr.Addr()+"/0")
 
 	a, err := New(ctx, cfg, zap.NewNop())
 	if err != nil {
@@ -126,13 +140,13 @@ func TestNew_StartupHealthCheckAndShutdown(t *testing.T) {
 		}
 	})
 
-	t.Run("shutdown releases postgres and redis connections", func(t *testing.T) {
+	t.Run("shutdown releases database and redis connections", func(t *testing.T) {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		a.Shutdown(shutdownCtx)
 
 		if err := a.SQLDB.PingContext(context.Background()); err == nil {
-			t.Fatal("expected postgres pool to be closed after Shutdown")
+			t.Fatal("expected database pool to be closed after Shutdown")
 		}
 		if err := a.Redis.Ping(context.Background()).Err(); err == nil {
 			t.Fatal("expected redis client to be closed after Shutdown")
