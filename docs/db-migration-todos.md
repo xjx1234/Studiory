@@ -142,6 +142,12 @@
 - [ ] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（按文档仅只读 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
   - 若复用 T3-1 的 `innodb_trx` 探针：需 PROCESS 权限（T3-1 spike 用 root；`StartMySQL` 的 app 用户未授，须走 AdminDSN 或补授）。
   - spike 必须覆盖边界：（a）`SELECT ... FOR UPDATE`（LastAdmin 守卫的锁定读）是否受 `max_execution_time` 约束——按文档预计不受；（b）锁等待兜底是 `innodb_lock_wait_timeout`（默认 50s）；（c）请求级 ctx 取消时驱动会关闭底层连接，但服务端阻塞在锁等待后对断连的感知与锁释放时点需实测。这三点决定「DML 靠请求级 timeout」能否算闭环。
+  - 落地（2026-12-10，待 CI）：
+    - 结论：实现（非「不支持」）。`store.NewMySQL` 解析 DSN 后经 `applyMySQLStatementTimeout` 注入两个会话参数：`max_execution_time`（毫秒；正超时下限 1ms）与 `innodb_lock_wait_timeout`（`ceil` 到秒、最少 1s）；`DB_STATEMENT_TIMEOUT=0` 不设置（沿用库默认：不限 / 50s）。factory `Options.StatementTimeout` 的「仅 PostgreSQL 生效」注释废止，两驱动同预算下发（PG `statement_timeout` 语义不变）。
+    - 边界实测（MySQL 8.4.13 + AdminDSN 的 `innodb_trx`/`processlist` 探针，临时实例）：（a）**锁定读受约束**——`SELECT ... FOR UPDATE` 的锁等待在 400ms 预算下 404ms 报 3024，早于 2s 的锁等待超时（推翻上方「预计不受」；实测与文档「read-only SELECT」定义一致），LastAdmin 锁定读因此有服务端上限；（b）DML 不受约束——被锁 `UPDATE` 由 `innodb_lock_wait_timeout` 兜底（2s 报 1205），非锁型慢 DML 正常完成（SLEEP 0.6s 不报错）；（c）ctx 取消——驱动 `cancel`→`cleanup` 关闭 TCP 连接后调用方 ~500ms 即返回，但服务端线程继续阻塞：6s 锁等待预算下幻影事务到 ~6.1s 才消失（期间 `innodb_trx` 有行、processlist `updating`）；若持锁方在期间释放，已取消请求的 `UPDATE` 照常执行并**提交**（实测 v 0→1，随后写结果失败线程退出）。故「DML 靠请求级 timeout」只在客户端侧闭环（调用方及时返回），服务端执行/提交不在取消语义内；服务端锁等待上限靠本步参数，非锁型长 DML 仍无上限（登记为限制）。
+    - 断言取舍：`SLEEP()`/`BENCHMARK()` 会吸收中断（返回 1/0、err nil，不报 3024），不能作探针；集成断言改用 8000×8000 cross join 扫描。`TestFactoryMySQL`（`StatementTimeout=250ms`）增加三条边界断言：扫描 SELECT→3024、锁定读锁等待→3024、被锁 DML→1205@~1s（`ceil(250ms)=1s` 锁等待；若被 `max_execution_time` 抢先会是 3024@250ms）。`store` 增加 `applyMySQLStatementTimeout` 纯函数单测（毫秒取整、秒向上取整、0/负值不设置、保留既有 Params）。
+    - 文档：[env-vars.md](env-vars.md)（配置语义 + DML/ctx 取消边界）、[deploy.md](deploy.md) 映射表、`.env.example`、ADR 0002 修订与「待验证」T3-6 段同步。
+    - 验证（本地，无 Docker）：临时 MySQL 8.4.13 经 `factory.Open` 实测会话变量 250/1、cross join 3024@250ms、锁定读 3024@252ms、被锁 DML 1205@1.004s；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿（scratch 探针包在证据后删除）。
 - [ ] **T3-7（P2）清理 mysql 手写实现与驱动特化测试**：删除生产实现与对应集成测试；dbparity 保持原处；迁移升级回放与 upsert 探针保留，迁入 `conformance/mysqlharness`（ADR 0002 决策 4）。
 
 ## Phase 4：迁移标准化（Phase D，独立立项）

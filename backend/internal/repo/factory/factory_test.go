@@ -33,10 +33,11 @@ func TestOptionsMapping(t *testing.T) {
 
 	my := mysqlOptions(opts)
 	wantMySQL := store.MySQLOptions{
-		MaxOpenConns:    3,
-		MaxIdleConns:    1,
-		ConnMaxIdleTime: 2 * time.Minute,
-		ConnMaxLifetime: 10 * time.Minute,
+		MaxOpenConns:     3,
+		MaxIdleConns:     1,
+		ConnMaxIdleTime:  2 * time.Minute,
+		ConnMaxLifetime:  10 * time.Minute,
+		StatementTimeout: 250 * time.Millisecond,
 	}
 	if my != wantMySQL {
 		t.Fatalf("mysql options = %+v, want %+v", my, wantMySQL)

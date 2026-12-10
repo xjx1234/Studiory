@@ -62,8 +62,9 @@ type Config struct {
 	DBMaxConnIdle time.Duration
 	DBMaxConnLife time.Duration
 
-	// DBStatementTimeout PostgreSQL statement_timeout（每个连接建立时下发）。
-	// 防止慢查询长期占用连接池；0 表示不设置（PostgreSQL 默认无限制）。
+	// DBStatementTimeout 语句预算（每个连接建立时下发）：PG 为 statement_timeout；
+	// MySQL 映射为 max_execution_time（只读 SELECT）与 innodb_lock_wait_timeout
+	// （DML 锁等待）。0 表示不设置。
 	DBStatementTimeout time.Duration
 
 	// ── Redis ─────────────────────────────────────────────────────────────

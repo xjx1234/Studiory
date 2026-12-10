@@ -148,7 +148,7 @@ app.send_code_request_timeout ≥ app.request_timeout
 
 | 配置项 | 环境变量 | 默认 | 作用 |
 |--------|----------|------|------|
-| `database.statement_timeout` | `DB_STATEMENT_TIMEOUT` | `3s` | PostgreSQL 语句超时，防慢查询占满连接池（MySQL 驱动下暂不生效） |
+| `database.statement_timeout` | `DB_STATEMENT_TIMEOUT` | `3s` | 语句预算，防慢查询占满连接池；PG=`statement_timeout`，MySQL=`max_execution_time`+`innodb_lock_wait_timeout`（边界见 [env-vars.md](env-vars.md)） |
 | `redis.read_timeout` | `REDIS_READ_TIMEOUT` | `3s` | 单次 Redis 读超时 |
 | `redis.write_timeout` | `REDIS_WRITE_TIMEOUT` | `3s` | 单次 Redis 写超时 |
 

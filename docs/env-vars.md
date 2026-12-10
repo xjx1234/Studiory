@@ -59,7 +59,7 @@
 | `DB_MIN_CONNS` | `2` | 否 | 最小空闲连接数。PG 下映射为 bun 句柄的 `MaxIdleConns`（不超过 `DB_MAX_CONNS`），MySQL 下映射为 `MaxIdleConns` |
 | `DB_MAX_CONN_IDLE` | `10m` | 否 | 空闲连接最大存活时间 |
 | `DB_MAX_CONN_LIFE` | `1h` | 否 | 连接最大存活时间 |
-| `DB_STATEMENT_TIMEOUT` | `3s` | 否 | PostgreSQL `statement_timeout`（连接建立时下发），防止慢查询长期占用连接池；`0` 表示不设置。MySQL 驱动下当前不生效 |
+| `DB_STATEMENT_TIMEOUT` | `3s` | 否 | 语句预算，连接建立时下发；`0` 表示不设置。PostgreSQL：`statement_timeout`（全部语句，超时 57014）。MySQL：映射为 `max_execution_time`（毫秒；只读 SELECT，含 `SELECT ... FOR UPDATE` 的锁等待，超时 3024）与 `innodb_lock_wait_timeout`（向上取整到秒、最少 1s；DML 锁等待兜底，超时 1205）；DML 语句本身没有服务端时限，边界见下方补充说明 |
 
 ### MySQL（`DB_DRIVER=mysql`）
 
@@ -71,7 +71,7 @@
 补充说明：
 
 - `DB_SSL_MODE` 仅对 PostgreSQL 生效；MySQL 的 TLS 由 DSN 的 `tls` 参数控制。
-- `DB_STATEMENT_TIMEOUT` 当前仅对 PostgreSQL 生效。
+- `DB_STATEMENT_TIMEOUT` 在 MySQL 下的边界：只读 SELECT（含锁定读的锁等待）受 `max_execution_time` 约束；DML 语句本身不受约束，只有锁等待由 `innodb_lock_wait_timeout` 兜底。请求级 ctx 取消只会让驱动关闭客户端连接，不会中止服务端执行——阻塞语句持续到锁等待结束（最坏约等于该预算，此前为默认 50s）；其间锁若被释放，已取消请求的 DML 仍可能提交（实测 MySQL 8.4）。需要真正终止服务端语句只能 `KILL`。
 - 应用运行期不需要 `multiStatements`（仓储逐条执行）；迁移 CLI 的 `mysql://` URL 形式会自动打开该选项，程序化构造迁移驱动（`WithInstance`）时需在 DSN 显式加 `multiStatements=true`，否则多语句迁移文件只执行第一条。部署、失败处置与迁移账号权限见 [deploy.md](deploy.md) 的「MySQL 部署」章节。
 
 ---

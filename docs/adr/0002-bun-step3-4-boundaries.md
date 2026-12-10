@@ -7,6 +7,7 @@
 - 修订：2026-12-09 按 T2-8 重估 N-8（变更 + 审计同事务）：单池后 bunstore 侧机制成本低（事务内 `Store` 可按 tx 构造任意 repo，`UpdateRole` 已复用外层事务），但落地需（a）新增事务运行器接口——属 `repo.Storage` 契约级变更，须先另立 ADR；（b）为手写 MySQL 写第二份实现（T3-4 即删除）；（c）把审计失败从「记录并继续」改为 fail-closed 的行为决策。决定：不在迁移内实施，T3-4 后以单一 bun 实现立项落地；过渡期如需收紧，先加 `admin_audit_write_failed_total` 指标 + 告警（无契约变更）。
 - 修订：2026-12-10 按 T3-4 实施：工厂 MySQL 分支改为 `store.NewMySQL` → `bun.NewDB` → `bunstore.New`（生产由 `New` 拥有句柄，`NewBorrowed` 仅测试）；`impl` label 取值随生产实现统一为 `bun`；手写 mysql 实现退出生产装配，文件与驱动特化测试保留为引擎 oracle（D5：删除须在 T3-3/T3-5 绿后，归 T3-7）。
 - 修订：2026-12-10 按 T3-5 实施：e2e 经 `E2E_DB_DRIVER` 参数化（默认 postgres；MySQL 复用 `StartMySQL` 已归一的 DSN），审计直查断言按驱动选择占位符与列文本转换；app 启动链与 HTTP e2e 在 MySQL+Redis 上新增独立 CI job（G4 的 app/e2e 半边；「正式支持」仍待 T3-6 语句超时结论）。
+- 修订：2026-12-10 按 T3-6 实施：`DB_STATEMENT_TIMEOUT` 在 MySQL 下经 DSN 参数映射为会话 `max_execution_time`（毫秒，只读 SELECT；实测锁定读的锁等待同样受约束，3024）与 `innodb_lock_wait_timeout`（向上取整到秒、最少 1s，DML 锁等待兜底 1205）；`0` 维持不设置。请求级 ctx 取消不中止服务端执行（阻塞语句持续到锁等待结束，最坏为该预算；期间锁若释放，已取消请求的 DML 仍会提交），边界写入 [env-vars](../env-vars.md)；D4 结论见「待验证」T3-6 段。
 - 相关：[ADR 0001](0001-bun-step2-slice.md)、[多数据库迁移待办](../db-migration-todos.md)、[多数据库支持方案](../db-strategy-proposal.md)、[raw SQL 台账](../db-raw-sql-ledger.md)
 
 ## 背景
@@ -104,7 +105,8 @@ Step 2 后的审计（[迁移待办](../db-migration-todos.md)）确认三件事
 
 ## 待验证
 
-- MySQL spike：**已完成（T3-1，2026-12-10）**——客户端 UUID 写入/回查、零值 id（DB 静默接受，不变量在 `uuid.New()` 构造侧）、UPDATE no-op（changed-rows 语义，必须 Exec 后回查）、`CURRENT_TIMESTAMP(6)`、JSON 类型/读回与转义、`LIKE` 大小写（ci/`_bin` 分流）、1062（`*mysql.MySQLError` 保留）、`LevelReadCommitted` 生效（`innodb_trx` 探针；`@@transaction_isolation` 不可作探针）、`FOR UPDATE` 阻塞与锁序反转 1213（重试闭包成功）、借用连接 Close（`bun.DB.Close` 关闭共享池）。**仍未覆盖**：`max_execution_time`、`innodb_lock_wait_timeout` 与 ctx 取消后的锁释放（归 T3-6/T3-3 验收）。证据见 [todos](../db-migration-todos.md) T3-1 落地段。
+- MySQL spike：**已完成（T3-1，2026-12-10）**——客户端 UUID 写入/回查、零值 id（DB 静默接受，不变量在 `uuid.New()` 构造侧）、UPDATE no-op（changed-rows 语义，必须 Exec 后回查）、`CURRENT_TIMESTAMP(6)`、JSON 类型/读回与转义、`LIKE` 大小写（ci/`_bin` 分流）、1062（`*mysql.MySQLError` 保留）、`LevelReadCommitted` 生效（`innodb_trx` 探针；`@@transaction_isolation` 不可作探针）、`FOR UPDATE` 阻塞与锁序反转 1213（重试闭包成功）、借用连接 Close（`bun.DB.Close` 关闭共享池）。当时未覆盖的 `max_execution_time`/`innodb_lock_wait_timeout`/ctx 取消锁释放已由 T3-6 补齐（见下一条）。证据见 [todos](../db-migration-todos.md) T3-1 落地段。
+- MySQL 语句超时（T3-6，2026-12-10）：实测 8.4.13——`max_execution_time` 中断扫描型只读 SELECT 报 3024（连接可复用）；**`SELECT ... FOR UPDATE` 的锁等待同样受其约束**（推翻「锁定读不受约束」的预期），DML 不受约束（慢 UPDATE 正常完成，被锁 UPDATE 走 1205）。锁等待兜底为 `innodb_lock_wait_timeout`（默认 50s，本步起与 `max_execution_time` 同预算下发）。ctx 取消只关闭客户端连接：服务端阻塞语句持续到锁等待结束（6s 预算实测 ~6.1s 消失），期间锁被释放则已取消请求的 DML 照常提交（实测写入生效）。`SLEEP()`/`BENCHMARK()` 吸收中断不报 3024，集成断言用 cross join 扫描。证据见 [todos](../db-migration-todos.md) T3-6 落地段。
 - JSON `type:` tag：`bun:"type:jsonb"` 是编译期 struct tag，无法按方言切换；已验证该 tag 参与 DML 编码（T2-1，pinned bun 源码 + conformance 实测，见[台账](../db-raw-sql-ledger.md)）。**T3-1 结论：不需要方言模型接缝**（`type:jsonb` + `json.RawMessage` 两方言一致）；转义正确性依赖 `sql_mode` 无 `NO_BACKSLASH_ESCAPES`，T3-2 已实现 `factory.Open` MySQL 分支的 `verifyMySQLSessionMode`（DB 往返校验 `@@sql_mode`；`mysqlDialect()` 纯构造器不承担），不满足即 fail-fast；`nil` `json.RawMessage` 落 JSON null 而非 SQL NULL。
 - PG 单池：`statement_timeout`、`MinConns <= MaxConns`、`database_sql_*` 指标。
 - Audit JSON：nil map → JSON null（文本 `"null"`）与 SQL NULL 的区分；单键/逐 key 文本断言。

@@ -28,13 +28,15 @@ const (
 // MaxConns/MinConns 在 PG 下是连接池上下限，在 MySQL 下分别对应
 // MaxOpenConns/MaxIdleConns（沿用配置层现有口径）。
 type Options struct {
-	Driver           string
-	DatabaseURL      string
-	MaxConns         int
-	MinConns         int
-	ConnMaxIdleTime  time.Duration
-	ConnMaxLifetime  time.Duration
-	StatementTimeout time.Duration // 仅 PostgreSQL 生效
+	Driver          string
+	DatabaseURL     string
+	MaxConns        int
+	MinConns        int
+	ConnMaxIdleTime time.Duration
+	ConnMaxLifetime time.Duration
+	// StatementTimeout PG：statement_timeout（全部语句）；MySQL：max_execution_time
+	// （只读 SELECT，含锁定读锁等待）+ innodb_lock_wait_timeout（DML 锁等待）。
+	StatementTimeout time.Duration
 }
 
 // DB 汇总仓储实现与底层句柄。PG 与 MySQL 都是单池，SQLDB 是唯一句柄。
@@ -112,10 +114,11 @@ func postgresOptions(opts Options) store.PostgresOptions {
 
 func mysqlOptions(opts Options) store.MySQLOptions {
 	return store.MySQLOptions{
-		MaxOpenConns:    opts.MaxConns,
-		MaxIdleConns:    opts.MinConns,
-		ConnMaxIdleTime: opts.ConnMaxIdleTime,
-		ConnMaxLifetime: opts.ConnMaxLifetime,
+		MaxOpenConns:     opts.MaxConns,
+		MaxIdleConns:     opts.MinConns,
+		ConnMaxIdleTime:  opts.ConnMaxIdleTime,
+		ConnMaxLifetime:  opts.ConnMaxLifetime,
+		StatementTimeout: opts.StatementTimeout,
 	}
 }
 

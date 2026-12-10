@@ -4,7 +4,9 @@ package factory
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -121,12 +123,13 @@ func TestFactoryMySQL(t *testing.T) {
 	})
 
 	opened, err := Open(ctx, Options{
-		Driver:          DriverMySQL,
-		DatabaseURL:     env.DSN,
-		MaxConns:        3,
-		MinConns:        1,
-		ConnMaxIdleTime: 2 * time.Minute,
-		ConnMaxLifetime: 10 * time.Minute,
+		Driver:           DriverMySQL,
+		DatabaseURL:      env.DSN,
+		MaxConns:         3,
+		MinConns:         1,
+		ConnMaxIdleTime:  2 * time.Minute,
+		ConnMaxLifetime:  10 * time.Minute,
+		StatementTimeout: 250 * time.Millisecond,
 	}, zap.NewNop())
 	if err != nil {
 		t.Fatalf("open mysql: %v", err)
@@ -146,6 +149,10 @@ func TestFactoryMySQL(t *testing.T) {
 		t.Fatalf("storage ping: %v", err)
 	}
 
+	// T3-6 验收：statement 预算经 DSN 参数下发（max_execution_time /
+	// innodb_lock_wait_timeout），三条边界见 assertStatementBudgetMySQL。
+	assertStatementBudgetMySQL(t, ctx, opened.SQLDB)
+
 	opened.Close()
 	if err := opened.SQLDB.PingContext(ctx); err == nil {
 		t.Fatal("db ping after Close: expected error")
@@ -161,6 +168,102 @@ func TestFactoryMySQL(t *testing.T) {
 		t.Fatal("open with NO_BACKSLASH_ESCAPES: expected start-up failure")
 	} else if !strings.Contains(err.Error(), "NO_BACKSLASH_ESCAPES") {
 		t.Fatalf("unexpected error for broken sql_mode: %v", err)
+	}
+}
+
+// assertStatementBudgetMySQL 验证 T3-6 的三条语句预算边界（机制见
+// store.applyMySQLStatementTimeout）：
+//  1. 扫描型只读 SELECT 超预算报 3024；
+//  2. 锁定读（FOR UPDATE）的锁等待同样受 max_execution_time 约束（3024）；
+//  3. 被锁 DML 不受 max_execution_time 约束，由同预算的 innodb_lock_wait_timeout
+//     兜底（1205）。
+//
+// SLEEP()/BENCHMARK() 会吸收中断（返回 1/0 而非报错），不能作为断言探针；
+// 这里用 8000×8000 的 cross join 制造真实的扫描耗时。
+func assertStatementBudgetMySQL(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+
+	seedCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var insert strings.Builder
+	insert.WriteString("INSERT IGNORE INTO probe_stmt (id) VALUES ")
+	for i := 1; i <= 8000; i++ {
+		if i > 1 {
+			insert.WriteByte(',')
+		}
+		fmt.Fprintf(&insert, "(%d)", i)
+	}
+	for _, stmt := range []string{
+		"CREATE TABLE IF NOT EXISTS probe_stmt (id INT PRIMARY KEY)",
+		"CREATE TABLE IF NOT EXISTS probe_stmt_lock (id INT PRIMARY KEY, v INT NOT NULL DEFAULT 0)",
+		insert.String(),
+		"REPLACE INTO probe_stmt_lock (id, v) VALUES (1, 0)",
+	} {
+		if _, err := db.ExecContext(seedCtx, stmt); err != nil {
+			t.Fatalf("seed probe tables: %v", err)
+		}
+	}
+
+	// holdRowLock 占用一个连接并持有 probe_stmt_lock id=1 的行锁；
+	// subtest 结束时关闭连接，未提交事务随之回滚、行锁释放。
+	holdRowLock := func(t *testing.T) {
+		t.Helper()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("guard conn: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if _, err := conn.ExecContext(ctx, "START TRANSACTION"); err != nil {
+			t.Fatalf("guard begin: %v", err)
+		}
+		if _, err := conn.ExecContext(ctx, "SELECT v FROM probe_stmt_lock WHERE id = 1 FOR UPDATE"); err != nil {
+			t.Fatalf("guard lock: %v", err)
+		}
+	}
+
+	t.Run("scan select times out", func(t *testing.T) {
+		start := time.Now()
+		var n int64
+		err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM probe_stmt a JOIN probe_stmt b ON a.id <> b.id").Scan(&n)
+		elapsed := time.Since(start)
+		requireMySQLError(t, err, 3024)
+		if elapsed > 5*time.Second {
+			t.Fatalf("3024 after %v, want bounded by statement timeout", elapsed)
+		}
+		if err := db.PingContext(ctx); err != nil {
+			t.Fatalf("connection unusable after 3024: %v", err)
+		}
+	})
+
+	t.Run("locked select times out", func(t *testing.T) {
+		holdRowLock(t)
+		start := time.Now()
+		_, err := db.ExecContext(ctx, "SELECT v FROM probe_stmt_lock WHERE id = 1 FOR UPDATE")
+		elapsed := time.Since(start)
+		requireMySQLError(t, err, 3024)
+		if elapsed > 5*time.Second {
+			t.Fatalf("3024 after %v, want bounded by statement timeout", elapsed)
+		}
+	})
+
+	t.Run("locked dml falls back to lock wait timeout", func(t *testing.T) {
+		holdRowLock(t)
+		start := time.Now()
+		_, err := db.ExecContext(ctx, "UPDATE probe_stmt_lock SET v = v + 1 WHERE id = 1")
+		elapsed := time.Since(start)
+		requireMySQLError(t, err, 1205)
+		// 锁等待预算 = ceil(250ms) = 1s；若被 max_execution_time 抢先会是 3024@250ms。
+		if elapsed < 900*time.Millisecond || elapsed > 5*time.Second {
+			t.Fatalf("1205 after %v, want ~innodb_lock_wait_timeout (1s)", elapsed)
+		}
+	})
+}
+
+func requireMySQLError(t *testing.T, err error, number uint16) {
+	t.Helper()
+	var me *drivermysql.MySQLError
+	if !errors.As(err, &me) || me.Number != number {
+		t.Fatalf("want MySQL error %d, got %v", number, err)
 	}
 }
 
