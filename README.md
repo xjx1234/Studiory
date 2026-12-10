@@ -43,7 +43,7 @@
 |------|------|------|------|
 | Go | 1.26+ | 编译/测试 | [go.dev/dl](https://go.dev/dl/) |
 | Docker | 20.10+ | 起 PG/Redis、全栈体验 | [docker.com](https://www.docker.com/) |
-| golang-migrate | 4.17+ | 数据库迁移 | `go install -tags 'postgres mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@latest` |
+| golang-migrate | 4.17+ | 数据库迁移 | `go install -tags 'postgres mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.17.0` |
 | golangci-lint | 2.15+ | 代码检查 | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest` |
 
 > 仅 `make up`（Docker 全栈）时不需要本地安装 Go/migrate；本地开发（`make run`）需要全部安装。
@@ -137,7 +137,7 @@ make migrate-up  # 执行迁移
 
 ### 选择数据库（`DB_DRIVER`）
 
-`DB_DRIVER=postgres`（默认）或 `mysql`，由 `internal/repo/factory` 装配。两种引擎共用同一份生产代码路径（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝），没有运行时双实现。MySQL 已正式支持：共享 conformance（Users/OAuth/Todos/Audit）、app 启动链与 HTTP e2e 在 CI 双引擎运行，语句超时映射与断言齐备——证据见 [docs/db-migration-todos.md](docs/db-migration-todos.md)，DSN/迁移/账号权限见 [docs/deploy.md](docs/deploy.md)「MySQL 部署」。
+`DB_DRIVER=postgres`（默认）或 `mysql`，由 `internal/repo/factory` 装配。两种引擎共用同一份生产代码路径（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝），没有运行时双实现。MySQL 已正式支持（以 8.4 为准；CI 只覆盖 8.4，MySQL 8.0/MariaDB 未经 CI 验证）：共享 conformance（Users/OAuth/Todos/Audit）、app 启动链与 HTTP e2e 在 CI 双引擎运行，语句超时映射与断言齐备——证据见 [docs/db-migration-todos.md](docs/db-migration-todos.md)，DSN/迁移/账号权限见 [docs/deploy.md](docs/deploy.md)「MySQL 部署」。
 
 能力矩阵：
 
@@ -154,7 +154,7 @@ MySQL 已知限制：
 
 ### 数据表与 Redis
 
-- **数据表**：`users`、`user_oauth`，以及示例表 `todos`（两引擎同构；迁移分别在 `backend/migrations/` 与 `backend/migrations/mysql/`，新业务表通过新 migration 添加）。
+- **数据表**：`users`、`user_oauth`，以及示例表 `todos`（两引擎结构对齐，类型/排序规则按引擎适配——如 UUID ↔ `CHAR(36)`、时间精度与 collation 差异；迁移分别在 `backend/migrations/` 与 `backend/migrations/mysql/`，新业务表通过新 migration 添加）。
 - **Redis**：验证码、Refresh Token 黑名单等，键前缀由 `REDIS_KEY_PREFIX` 控制，见 [docs/redis-keys.md](docs/redis-keys.md)。
 
 ## 健康检查与权限

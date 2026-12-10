@@ -179,6 +179,7 @@
     - 新增 [add-dialect.md](add-dialect.md) runbook：运行时（驱动/DSN 归一化/会话校验/方言策略/单池/超时映射）→ 迁移与声明 → 门禁与测试（dbparity/harness 三入口/CI 双 job/引擎细节）→ 文档收口；「正式支持」验收口径与 MySQL G4 对齐，附成本提示（每种方言的长期对称成本）。
     - 「请求超时即 DB 已回滚」审计（全量 grep `ctx.Err()/DeadlineExceeded/Canceled` 并逐点核实写路径）：service/http 层唯一使用 ctx 错误的是 timeout 中间件（未写响应且 DeadlineExceeded → 504）；显式补偿仅有 sendcode 的 Redis 键回滚（`context.WithoutCancel` + 2s 独立预算，注释记录「沿用请求 ctx 的回滚在超时路径从未生效」的旧缺陷）；admin `recordAudit` 失败不回滚角色/状态变更、user 改密后吊销失败不回滚密码（均显式注释，并把 `sessions_revoked` 暴露给调用方）——**结论：无服务依赖「超时即回滚」假设**；该边界作为 MySQL 限制项写入能力矩阵（README）并已在 env-vars 有实测记录。
     - README 精度修订：golang-migrate 安装补 `mysql` 构建标签；分层表与 `/ready` 表述改为「按 `DB_DRIVER`」。
+    - 评审修订：措辞精度——「同构」改为「结构对齐，类型/排序规则按引擎适配」（UUID ↔ `CHAR(36)` 等，且避免与 collation 限制矛盾）、MySQL 正式支持限定 8.4 并注明 8.0/MariaDB 未经 CI 验证；runbook 补执行细节——`factory.Driver*` 常量与 e2e `switch` 枚举需同步扩展（否则新驱动被判 unsupported）、`repo.Storage`/service/OpenAPI 不得为方言改动；README 的 migrate 安装钉 `@v4.17.0` 与 CI/docker-compose 一致。
 - [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
 
 ## 门禁与 CI 映射

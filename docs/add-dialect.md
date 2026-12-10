@@ -4,6 +4,9 @@
 **「正式支持」的验收口径**与 MySQL 的 G4 相同：共享 conformance 全绿 + app 启动链与 HTTP e2e
 在 CI 双跑 + 语句超时有结论。未走完前，文档只能写「实验/未验证」。
 
+**边界**：`repo.Storage` 契约与 service/OpenAPI 不变——新增方言只替换装配与方言文件，
+不得为方言改接口或业务层（ADR 0002）；业务侧永远看不到驱动名。
+
 参考实现：MySQL 的完整落地过程（T3-1…T3-7，含方言 spike、并发与 JSON 语义差异的实测结论、超时边界）
 记录在 [db-migration-todos.md](db-migration-todos.md)；架构约束见 [ADR 0002](adr/0002-bun-step3-4-boundaries.md)。
 
@@ -37,7 +40,9 @@
 - **conformance harness**：`internal/repo/conformance/<x>harness`（TestMain + 容器 + 共享套件
   三个入口 `RunUsers`/`RunTodos`/`RunAudit`）。每个入口只校验自己需要的夹具——缺夹具必须在
   入口失败，不能静默跳过用例。
-- **CI**：integration job（conformance + 迁移回放）与 e2e job（`E2E_DB_DRIVER=<x>`）各加一路；
+- **CI**：integration job（conformance + 迁移回放）与 e2e job（`E2E_DB_DRIVER=<x>`）各加一路。
+  注意 `E2E_DB_DRIVER` 的枚举散在两处，必须同步扩展：`factory.Driver*` 常量与
+  `e2e/main_test.go` 的 `switch`——缺一项新驱动会被直接判 unsupported 退出。
   工具版本单一来源沿用 `.github/workflows/migrations.yml` 的 `ATLAS_VERSION`，本地脚本会比对
   并警告版本不一致。
 - **引擎细节断言**：迁移 golden 回放、upsert 探针、时间戳精度、CHECK 约束错误码、标识符大小写
