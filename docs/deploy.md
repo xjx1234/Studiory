@@ -272,6 +272,12 @@ migrate -path backend/migrations -database "$DATABASE_URL" up
 | 时区 | `parseTime` / `loc=UTC` / `time_zone='+00:00'` 由 `NormalizeMySQLDSN` 强制补齐，保证 `DATETIME` 读写与 PG 的 UTC 语义一致；DSN 漏写也不会产生本地时区偏移 |
 | `multiStatements` | 应用运行期不需要（仓储逐条执行）；迁移 CLI 的 `mysql://` URL 形式由驱动自动打开（golang-migrate v4.17.0 `database/mysql` 的 `Open` 无条件设置）；程序化构造驱动（`WithInstance`，如集成测试）必须显式在 DSN 加 `multiStatements=true`——漏掉时多语句迁移文件只会执行第一条 |
 
+> **升级提示：`sql_mode` 含 `NO_BACKSLASH_ESCAPES` 会拒绝启动。** 应用启动时执行
+> `SELECT @@sql_mode` 校验：仓储层 bun 的字符串/JSON 字面量转义依赖反斜杠模式，该 flag
+> 打开时含反斜杠的入参会被静默写坏，因此不满足即启动失败并关闭连接。升级前用应用同款
+> DSN/账号执行 `SELECT @@sql_mode` 检查（my.cnf、全局设置或 DSN 参数任一来源生效都会被看到），
+> 含该 flag 时先去，**不需要回滚版本**——启动期就拦下来，正是为了避免坏数据静默落库。
+
 **迁移执行**
 
 MySQL 迁移在 `backend/migrations/mysql/`（`000001` 为压缩快照，之后按版本追加清洗/索引/标识列语义迁移），与 PG 的

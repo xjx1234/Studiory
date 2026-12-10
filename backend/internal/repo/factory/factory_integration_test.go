@@ -161,6 +161,9 @@ func TestFactoryMySQL(t *testing.T) {
 
 // dsnWithSQLMode 在 DSN 参数里注入会话 sql_mode（go-sql-driver 对未知参数
 // 逐连接执行 SET <param> = <value>，值是字面量、需自带引号）。
+// 注意：整体覆盖 sql_mode 而非追加。当前仅用于构造「坏 mode」断言；
+// 若将来要拼「默认 mode + 额外 flag」的组合，须先查询当前值再拼接，
+// 不能直接复用本函数。
 func dsnWithSQLMode(dsn, mode string) (string, error) {
 	cfg, err := drivermysql.ParseDSN(dsn)
 	if err != nil {
