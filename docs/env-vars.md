@@ -145,7 +145,6 @@
 | `OAUTH_DEV_MODE` | `true` | 否 | 开发模式：直接用 `provider + open_id` 登录，**生产必须为 `false`** |
 | `OAUTH_PROVIDERS` | `wechat,apple,google` | 否 | 启用的第三方登录平台，逗号分隔 |
 | `OAUTH_WECHAT_APP_ID` | — | **生产必填**（启用 wechat 时） | 微信移动应用 AppID |
-| `OAUTH_WECHAT_APP_SECRET` | — | 否 | 微信 AppSecret（预留） |
 | `OAUTH_APPLE_CLIENT_ID` | — | **生产必填**（启用 apple 时） | Sign in with Apple 的 Services ID / Bundle ID |
 | `OAUTH_GOOGLE_CLIENT_ID` | — | **生产必填**（启用 google 时） | Google OAuth Client ID（校验 `id_token` 的 `aud`） |
 

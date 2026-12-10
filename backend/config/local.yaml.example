@@ -25,7 +25,6 @@ oauth:
     - google
   wechat:
     app_id: ""
-    app_secret: ""
   apple:
     client_id: ""
   google:

@@ -97,7 +97,6 @@ oauth:
     - google
   wechat:
     app_id: ""                # 微信移动应用 AppID（生产校验 userinfo 时使用）
-    app_secret: ""            # 预留：code 换 token 流程（当前骨架走 access_token+open_id）
   apple:
     client_id: ""             # Sign in with Apple 的 Services ID / Bundle ID
   google:

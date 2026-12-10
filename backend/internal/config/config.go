@@ -116,12 +116,11 @@ type Config struct {
 	SMTPSendTimeout time.Duration
 
 	// ── OAuth ─────────────────────────────────────────────────────────────
-	OAuthDevMode         bool
-	OAuthProviders       []string
-	OAuthWechatAppID     string
-	OAuthWechatAppSecret string
-	OAuthAppleClientID   string
-	OAuthGoogleClientID  string
+	OAuthDevMode        bool
+	OAuthProviders      []string
+	OAuthWechatAppID    string
+	OAuthAppleClientID  string
+	OAuthGoogleClientID string
 
 	// ── 日志 ──────────────────────────────────────────────────────────────
 	LogLevel  string
@@ -207,12 +206,11 @@ func Load() (*Config, error) {
 		SMTPDialTimeout: v.GetDuration("smtp.dial_timeout"),
 		SMTPSendTimeout: v.GetDuration("smtp.send_timeout"),
 
-		OAuthDevMode:         v.GetBool("oauth.dev_mode"),
-		OAuthProviders:       getStringSlice(v, "oauth.providers"),
-		OAuthWechatAppID:     v.GetString("oauth.wechat.app_id"),
-		OAuthWechatAppSecret: v.GetString("oauth.wechat.app_secret"),
-		OAuthAppleClientID:   v.GetString("oauth.apple.client_id"),
-		OAuthGoogleClientID:  v.GetString("oauth.google.client_id"),
+		OAuthDevMode:        v.GetBool("oauth.dev_mode"),
+		OAuthProviders:      getStringSlice(v, "oauth.providers"),
+		OAuthWechatAppID:    v.GetString("oauth.wechat.app_id"),
+		OAuthAppleClientID:  v.GetString("oauth.apple.client_id"),
+		OAuthGoogleClientID: v.GetString("oauth.google.client_id"),
 
 		LogLevel:  v.GetString("log.level"),
 		LogFormat: v.GetString("log.format"),
@@ -651,7 +649,6 @@ var envBindings = map[string]string{
 	"oauth.dev_mode":                          "OAUTH_DEV_MODE",
 	"oauth.providers":                         "OAUTH_PROVIDERS",
 	"oauth.wechat.app_id":                     "OAUTH_WECHAT_APP_ID",
-	"oauth.wechat.app_secret":                 "OAUTH_WECHAT_APP_SECRET",
 	"oauth.apple.client_id":                   "OAUTH_APPLE_CLIENT_ID",
 	"oauth.google.client_id":                  "OAUTH_GOOGLE_CLIENT_ID",
 	"log.level":                               "LOG_LEVEL",

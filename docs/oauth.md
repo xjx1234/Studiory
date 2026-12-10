@@ -80,12 +80,15 @@ oauth:
     - google
   wechat:
     app_id: ""
-    app_secret: ""      # 预留：code 换 token 流程
   apple:
     client_id: ""       # Sign in with Apple Services ID
   google:
     client_id: ""       # 校验 id_token 的 aud
 ```
+
+> Wechat Provider 只实现 `access_token + open_id` 校验，**不支持 code→token 换票**；
+> 早期的 `wechat.app_secret` 预留键已移除——保留零消费的键只会让生产误以为填了即生效。
+> 需要 code 流程时自行实现 Provider 扩展并新增自己的配置键。
 
 环境变量：`OAUTH_DEV_MODE`、`OAUTH_WECHAT_APP_ID`、`OAUTH_APPLE_CLIENT_ID`、`OAUTH_GOOGLE_CLIENT_ID` 等。
 
