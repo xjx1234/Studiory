@@ -18,6 +18,7 @@ import (
 	"backend/internal/app"
 	"backend/internal/config"
 	"backend/internal/repo"
+	factory "backend/internal/repo/factory"
 	"backend/internal/testutil/integration"
 
 	"github.com/gin-gonic/gin"
@@ -32,6 +33,9 @@ var (
 	e2eStore repo.Storage
 	// e2eApp 保留 app 引用：审计断言经 a.SQLDB 直查，不从 testutil 旁路取句柄。
 	e2eApp *app.App
+	// e2eDBDriver 是本次运行的数据库驱动（E2E_DB_DRIVER，默认 postgres）。
+	// 直查断言据此选择方言细节：占位符（$N 与 ?）与列文本转换（::text 与 CAST AS CHAR）。
+	e2eDBDriver string
 )
 
 func TestMain(m *testing.M) {
@@ -39,17 +43,39 @@ func TestMain(m *testing.M) {
 
 	ctx := context.Background()
 
-	pgEnv, err := integration.StartPostgres(ctx)
-	if err != nil {
-		log.Fatalf("start postgres: %v", err)
+	driver := os.Getenv("E2E_DB_DRIVER")
+	var (
+		databaseURL string
+		closeDB     func(context.Context)
+	)
+	switch driver {
+	case "", factory.DriverPostgres:
+		driver = factory.DriverPostgres
+		pgEnv, err := integration.StartPostgres(ctx)
+		if err != nil {
+			log.Fatalf("start postgres: %v", err)
+		}
+		databaseURL, closeDB = pgEnv.DSN, pgEnv.Close
+	case factory.DriverMySQL:
+		mysqlEnv, err := integration.StartMySQL(ctx)
+		if err != nil {
+			log.Fatalf("start mysql: %v", err)
+		}
+		// StartMySQL 返回的 DSN 已经过 config.NormalizeMySQLDSN（parseTime/loc/time_zone）；
+		// testConfig 直构 Config 会旁路 config.Load 里的归一，依赖这一保证。
+		databaseURL, closeDB = mysqlEnv.DSN, mysqlEnv.Close
+	default:
+		log.Fatalf("unsupported E2E_DB_DRIVER %q（可选：%s、%s）", driver, factory.DriverPostgres, factory.DriverMySQL)
 	}
+	e2eDBDriver = driver
+
 	redisEnv, err := integration.StartRedis(ctx)
 	if err != nil {
-		pgEnv.Close(ctx)
+		closeDB(ctx)
 		log.Fatalf("start redis: %v", err)
 	}
 
-	cfg := testConfig(pgEnv.DSN, redisEnv.URL)
+	cfg := testConfig(driver, databaseURL, redisEnv.URL)
 	logger := zap.NewNop()
 
 	a, err := app.New(ctx, cfg, logger)
@@ -64,14 +90,15 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	a.Close()
-	pgEnv.Close(ctx)
+	closeDB(ctx)
 	redisEnv.Close(ctx)
 	os.Exit(code)
 }
 
-func testConfig(databaseURL, redisURL string) *config.Config {
+func testConfig(driver, databaseURL, redisURL string) *config.Config {
 	return &config.Config{
 		AppEnv:                  "test",
+		DBDriver:                driver,
 		ServerAddr:              ":8080",
 		ServerReadHeaderTimeout: 5 * time.Second,
 		ServerReadTimeout:       15 * time.Second,
