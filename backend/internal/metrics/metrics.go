@@ -34,6 +34,8 @@ type Metrics struct {
 	cleanupTotal *prometheus.CounterVec
 
 	rateLimitFallbackTotal *prometheus.CounterVec
+
+	auditWriteFailedTotal *prometheus.CounterVec
 }
 
 // New 创建 Metrics，注册 Go runtime / process 默认采集器与 HTTP 指标。
@@ -74,8 +76,13 @@ func New() *Metrics {
 			Name: "rate_limit_store_fallback_total",
 			Help: "限流存储从 Redis 降级为进程内内存的次数（按限流域）。非 0 表示多副本部署下限流阈值会按副本数放大。",
 		}, []string{"scope"}),
+
+		auditWriteFailedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "admin_audit_write_failed_total",
+			Help: "后台管理审计写入失败次数（按原因）。reason 取值：invalid_actor（操作者 ID 解析失败，审计被跳过）/ create_failed（审计入库失败）。非 0 表示存在「业务变更已生效但无审计记录」的操作，需按日志补录。",
+		}, []string{"reason"}),
 	}
-	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal)
+	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal, m.auditWriteFailedTotal)
 	return m
 }
 
@@ -93,6 +100,11 @@ func (m *Metrics) ObserveCodeSend(channel, outcome string) {
 // （实现 authservice.CodeSendObserver）。
 func (m *Metrics) ObserveCodeCleanup(channel, result string) {
 	m.cleanupTotal.WithLabelValues(channel, result).Inc()
+}
+
+// ObserveAuditWriteFailed 记录一次审计写入失败（实现 adminservice.AuditObserver）。
+func (m *Metrics) ObserveAuditWriteFailed(reason string) {
+	m.auditWriteFailedTotal.WithLabelValues(reason).Inc()
 }
 
 // Registerer 返回底层注册表，供注册自定义 Collector（SQL 连接池 / Redis）。

@@ -58,6 +58,18 @@ metrics:
 - 非 0 表示限流计数只在单个副本内生效：**多副本部署下实际阈值≈配置值 × 副本数**，
   429 会比预期少得多。降级同时打 `logger.Error`，因此关掉指标（`metrics.enabled=false`）也看得见。
 
+### 审计写入（admin 管理操作）
+
+| 指标 | 类型 | label | 说明 |
+|------|------|-------|------|
+| `admin_audit_write_failed_total` | counter | `reason` | 审计写入失败次数 |
+
+- `reason`：`invalid_actor`（操作者 ID 解析失败，审计被跳过）/ `create_failed`（审计入库失败）。
+- 审计失败**不回滚**已生效的角色/状态变更（见 [admin-user-management.md](examples/admin-user-management.md)）：
+  这条指标非 0 即存在「变更已生效但无审计记录」的窗口——先按服务端日志补录；同事务（fail-closed）
+  方案见 [ADR 0002 修订](adr/0002-bun-step3-4-boundaries.md)，属于后续治理项，不在过渡指标内。
+- 只在 `metrics.enabled=true` 时装配；关闭指标时传 nil observer，业务逻辑不受影响。
+
 ### SQL 连接池（database/sql，两种驱动均为 bun 单池）
 
 | 指标 | 类型 | 说明 |
@@ -124,6 +136,9 @@ sum by (channel) (rate(auth_code_cleanup_total{result="error"}[10m]))
 
 # 限流降级（启动期判定，用 increase 而非 rate）
 sum by (scope) (increase(rate_limit_store_fallback_total[1h])) > 0
+
+# 审计写入失败：任何非 0 都要按服务端日志补录审计（reason 区分「解析失败被跳过」与「入库失败」）
+sum by (reason) (increase(admin_audit_write_failed_total[10m])) > 0
 ```
 
 > 配额按**请求**计数，下发失败不退还（滚动 24h 窗口，见 [code-sender.md](code-sender.md)）。

@@ -26,6 +26,12 @@ const (
 	AuditActionSetStatus  = "user.status.update"
 )
 
+// 审计写入失败原因（指标 admin_audit_write_failed_total 的 reason 维度，必须是有限集合）。
+const (
+	auditFailInvalidActor = "invalid_actor"
+	auditFailCreate       = "create_failed"
+)
+
 // UserItem 后台用户视图（对外输出结构）。
 type UserItem struct {
 	ID        string `json:"id"`
@@ -56,15 +62,21 @@ type Service interface {
 	SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*UserItem, *errcode.Error)
 }
 
+// AuditObserver 记录审计写入失败，用于指标与告警（由 metrics 包实现）。
+type AuditObserver interface {
+	ObserveAuditWriteFailed(reason string)
+}
+
 type adminServiceImpl struct {
 	baseservice.LogSupport
 
-	users     repo.UserRepo
-	audit     repo.AdminAuditRepo
-	sessions  *session.Store
-	rdb       redis.UniversalClient
-	keyPrefix string
-	accessTTL time.Duration
+	users         repo.UserRepo
+	audit         repo.AdminAuditRepo
+	auditObserver AuditObserver
+	sessions      *session.Store
+	rdb           redis.UniversalClient
+	keyPrefix     string
+	accessTTL     time.Duration
 }
 
 type Option func(*adminServiceImpl)
@@ -96,6 +108,13 @@ func WithSessionStore(store *session.Store) Option {
 func WithAuditRepo(audit repo.AdminAuditRepo) Option {
 	return func(s *adminServiceImpl) {
 		s.audit = audit
+	}
+}
+
+// WithAuditObserver 注入审计写入失败观察者（指标）；未注入时不记录指标。
+func WithAuditObserver(o AuditObserver) Option {
+	return func(s *adminServiceImpl) {
+		s.auditObserver = o
 	}
 }
 
@@ -312,6 +331,7 @@ func (s *adminServiceImpl) recordAudit(ctx context.Context, actingUserID string,
 
 	actorID, err := uuid.Parse(baseservice.CanonicalUserID(actingUserID))
 	if err != nil {
+		s.observeAuditWriteFailed(auditFailInvalidActor)
 		s.LogInternal(ctx, "write audit log: invalid actor id", err,
 			baseservice.ActorUserIDField(actingUserID),
 		)
@@ -326,10 +346,18 @@ func (s *adminServiceImpl) recordAudit(ctx context.Context, actingUserID string,
 		After:      after,
 	}
 	if err := s.audit.Create(ctx, entry); err != nil {
+		s.observeAuditWriteFailed(auditFailCreate)
 		s.LogInternal(ctx, "write audit log", err,
 			baseservice.UserIDField(targetID.String()),
 			baseservice.ActorUserIDField(actingUserID),
 		)
+	}
+}
+
+// observeAuditWriteFailed 上报审计失败指标；metrics 关闭时 observer 为 nil。
+func (s *adminServiceImpl) observeAuditWriteFailed(reason string) {
+	if s.auditObserver != nil {
+		s.auditObserver.ObserveAuditWriteFailed(reason)
 	}
 }
 

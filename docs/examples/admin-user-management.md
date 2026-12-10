@@ -75,6 +75,7 @@ PATCH /api/v1/admin/users/{id}/status
 - **不能操作自己**：管理员不能修改自己的角色，也不能禁用自己（返回 `10012 err_cannot_modify_self`），避免把自己锁在系统外或失去管理入口。
 - **禁用即时生效**：`status=disabled` 时写入 `<prefix>:revoke:uid:<id>` 吊销键（TTL=access token 有效期），中间件 `isAccessTokenRevoked` 会立即拦截其现有 access token。
 - **禁用后无法续期**：`auth.Refresh` 会重新加载用户，若已禁用则拒绝换发新 token（`10011 err_account_disabled`）；登录入口 `issueResult` 同样拒绝禁用账号。
+- **审计与变更不在同一事务**：改角色/禁用提交后才写 `admin_audit_logs`，审计失败不回滚已生效的变更（记内部日志 + `admin_audit_write_failed_total{reason}` 指标，见 [metrics.md](../metrics.md)）；需要 fail-closed 时走同事务方案（见 [ADR 0002 修订](../adr/0002-bun-step3-4-boundaries.md)）。
 
 ## 本地验证流程
 

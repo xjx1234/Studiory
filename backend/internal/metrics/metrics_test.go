@@ -117,6 +117,23 @@ func TestMiddleware_NormalizesUnknownMethod(t *testing.T) {
 	}
 }
 
+func TestObserveAuditWriteFailed(t *testing.T) {
+	m := New()
+	m.ObserveAuditWriteFailed("create_failed")
+	m.ObserveAuditWriteFailed("invalid_actor")
+	r := newTestRouter(m)
+
+	body := scrape(t, r)
+	for _, want := range []string{
+		`admin_audit_write_failed_total{reason="create_failed"} 1`,
+		`admin_audit_write_failed_total{reason="invalid_actor"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing audit failure counter.\nwant substring: %s\nbody:\n%s", want, body)
+		}
+	}
+}
+
 func TestRedisCollector(t *testing.T) {
 	mr, err := miniredis.Run()
 	if err != nil {

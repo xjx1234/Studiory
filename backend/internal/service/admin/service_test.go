@@ -20,6 +20,15 @@ import (
 
 func strPtr(s string) *string { return &s }
 
+// fakeAuditObserver 记录审计失败指标的上报原因。
+type fakeAuditObserver struct {
+	reasons []string
+}
+
+func (f *fakeAuditObserver) ObserveAuditWriteFailed(reason string) {
+	f.reasons = append(f.reasons, reason)
+}
+
 func seedUser(r *testutil.FakeUserRepo, role, status string, phone string, created time.Time) *repo.User {
 	id := uuid.New()
 	u := &repo.User{
@@ -364,18 +373,38 @@ func TestSetStatus_WritesAuditLog(t *testing.T) {
 }
 
 // TestSetStatus_AuditFailureDoesNotFailOperation 审计写失败不回滚业务变更：
-// 业务语句已经生效，这里仍返回成功，失败细节进内部日志。
+// 业务语句已经生效，这里仍返回成功，失败细节进内部日志与失败指标。
 func TestSetStatus_AuditFailureDoesNotFailOperation(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000002", time.Now())
 	audit := &testutil.FakeAuditRepo{Err: errors.New("audit db is down")}
-	svc := New(r, WithAuditRepo(audit))
+	obs := &fakeAuditObserver{}
+	svc := New(r, WithAuditRepo(audit), WithAuditObserver(obs))
 
 	if _, e := svc.SetStatus(context.Background(), operator.ID.String(), target.ID.String(), repo.StatusDisabled); e != nil {
 		t.Fatalf("business change should still succeed: %+v", e)
 	}
 	if target.Status != repo.StatusDisabled {
 		t.Fatal("status change was rolled back by audit failure")
+	}
+	if len(obs.reasons) != 1 || obs.reasons[0] != auditFailCreate {
+		t.Fatalf("observed reasons = %v, want [%s]", obs.reasons, auditFailCreate)
+	}
+}
+
+// TestRecordAudit_InvalidActorReportsFailure 操作者 ID 无法解析时审计被跳过，
+// 该路径必须上报 invalid_actor，否则「变更已生效但无审计」没有任何信号。
+func TestRecordAudit_InvalidActorReportsFailure(t *testing.T) {
+	obs := &fakeAuditObserver{}
+	svc := New(testutil.NewFakeUserRepo(),
+		WithAuditRepo(&testutil.FakeAuditRepo{}),
+		WithAuditObserver(obs),
+	).(*adminServiceImpl)
+
+	svc.recordAudit(context.Background(), "not-a-uuid", uuid.New(), AuditActionUpdateRole, nil, nil)
+
+	if len(obs.reasons) != 1 || obs.reasons[0] != auditFailInvalidActor {
+		t.Fatalf("observed reasons = %v, want [%s]", obs.reasons, auditFailInvalidActor)
 	}
 }

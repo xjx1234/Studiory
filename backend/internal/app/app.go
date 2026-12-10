@@ -87,6 +87,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 		metricsMiddleware gin.HandlerFunc
 		metricsHandler    http.Handler
 		codeObserver      authservice.CodeSendObserver
+		auditObserver     adminservice.AuditObserver
 	)
 	var rateLimitObserver middleware.RateLimitFallbackObserver
 	if cfg.MetricsEnabled {
@@ -100,6 +101,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 		metricsMiddleware = m.Middleware()
 		metricsHandler = m.Handler()
 		codeObserver = m
+		auditObserver = m
 		rateLimitObserver = m
 	}
 
@@ -148,6 +150,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	adminSvc := adminservice.New(storage.Users(),
 		adminservice.WithLogger(logger),
 		adminservice.WithAuditRepo(storage.Audit()),
+		adminservice.WithAuditObserver(auditObserver),
 		adminservice.WithRevokeSupport(rdb, cfg.RedisKeyPrefix, tokenIssuer.AccessTokenTTL()),
 		adminservice.WithSessionStore(sessionStore),
 	)
