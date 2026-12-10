@@ -10,7 +10,7 @@ Client
   → internal/service（业务用例）
   → internal/repo（数据访问接口）
   → internal/repo/factory（按 DB_DRIVER 装配具体实现）
-  → internal/repo/bunstore（PostgreSQL，bun）/ internal/repo/mysql（MySQL，手写 SQL）
+  → internal/repo/bunstore（PostgreSQL/MySQL，bun + 方言策略）
   → Redis / 外部服务（在 service 或 store 层使用）
 ```
 
@@ -63,9 +63,9 @@ Client
 
 - `types.go`：领域实体（与 DB 解耦的 struct）。
 - `user_repo.go` 等：Repository **接口**。
-- `factory/`：唯一装配点，按 `DB_DRIVER` 选择 `bunstore` / `mysql`，返回 `repo.Storage`；业务侧不得直接引用具体实现子包。
-- `bunstore/`：PostgreSQL 实现，bun 查询构建器 + `Dialect` 方言策略接缝（MySQL 方言待 T3 落地）。
-- `mysql/`：MySQL 实现，手写 SQL。
+- `factory/`：唯一装配点，按 `DB_DRIVER` 选择方言并装配 `bunstore`，返回 `repo.Storage`；业务侧不得直接引用具体实现子包。
+- `bunstore/`：PostgreSQL/MySQL 生产实现，bun 查询构建器 + `Dialect` 方言策略接缝。
+- `mysql/`：手写 SQL 实现，已退出生产装配，仅作 conformance 引擎 oracle（T3-7 删除）。
 - 分层约束由 `constraints_test.go` 强制：bun 只允许出现在本层；禁止 `bun/migrate`（迁移仍由 golang-migrate 执行）；`factory` 只允许组合根（`internal/app`、`cmd`）引用；`service`/`http` 不得直接依赖 `internal/store`；`repo.Storage` 方法集冻结。
 
 ### `pkg/`
@@ -98,9 +98,8 @@ backend/migrations/<next>_orders.down.sql
 ### 2. Repo
 
 - `internal/repo/order_repo.go` — 接口
-- `internal/repo/bunstore/order_repo.go` — PG 实现（bun 查询构建器；新增 `orderRow` 模型，写入按「客户端 UUID + 显式列 + Exec 回查」，方言差异进 `dialect_*.go`）
-- `internal/repo/mysql/store.go` — MySQL 实现（手写 SQL）
-- 在 `bunstore/store.go` 与 `mysql/store.go` 暴露 `Orders() repo.OrderRepo`
+- `internal/repo/bunstore/order_repo.go` — 生产实现（bun 查询构建器；新增 `orderRow` 模型，写入按「客户端 UUID + 显式列 + Exec 回查」，方言差异进 `dialect_*.go`，两种引擎共用）
+- 在 `bunstore/store.go` 暴露 `Orders() repo.OrderRepo`（手写 MySQL 已退出生产装配，不再需要平行实现）
 
 ### 3. Service
 

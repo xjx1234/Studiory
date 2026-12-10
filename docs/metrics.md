@@ -58,7 +58,7 @@ metrics:
 - 非 0 表示限流计数只在单个副本内生效：**多副本部署下实际阈值≈配置值 × 副本数**，
   429 会比预期少得多。降级同时打 `logger.Error`，因此关掉指标（`metrics.enabled=false`）也看得见。
 
-### SQL 连接池（database/sql，PG bun 单池 / MySQL）
+### SQL 连接池（database/sql，两种驱动均为 bun 单池）
 
 | 指标 | 类型 | 说明 |
 |------|------|------|
@@ -69,8 +69,8 @@ metrics:
 | `database_sql_wait_count_total` | counter | 等待连接累计次数 |
 | `database_sql_wait_duration_seconds_total` | counter | 等待连接累计耗时 |
 
-`database_sql_*` 带常量 label `impl`：PG 下为 `bun`，MySQL 下为 `legacy`。
-跨引擎聚合同一套看板时用 `impl` 区分，不需要只靠 job/instance。
+`database_sql_*` 带常量 label `impl`，取值恒为 `bun`（T3-4 起 MySQL 生产实现与 PG 同为 bunstore；
+label 保留以兼容既有看板查询，不依赖 job/instance 区分引擎）。
 两种驱动都是单池，`database_sql_max_open_connections` 即 `DB_MAX_CONNS`。
 
 ### Redis 连接池（go-redis）

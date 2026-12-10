@@ -26,7 +26,7 @@
 | 装配 | `internal/app` | 连接 PG/Redis，注入 Service，挂路由 |
 | HTTP | `internal/http` | 路由、中间件、Handler（薄层） |
 | 业务 | `internal/service/*` | 用例逻辑，编排 repo |
-| 数据 | `internal/repo` | 接口 + `bunstore`（bun）/ `mysql`（手写 SQL）实现 |
+| 数据 | `internal/repo` | 接口 + `bunstore`（bun，PG/MySQL 方言策略）实现 |
 | 基础设施 | `internal/auth`、`internal/store`、`pkg/*` | JWT、连接池、统一响应等 |
 
 **开箱即用能力**：健康检查、就绪检查、注册/登录/验证码/刷新/登出、用户资料、角色权限中间件。
@@ -136,7 +136,7 @@ make migrate-up  # 执行迁移
 ## 数据库与 Redis
 
 - **PostgreSQL**：`users`、`user_oauth`，以及示例表 `todos`。新业务表通过新 migration 添加。
-- **数据访问**：PostgreSQL 走 bun（`internal/repo/bunstore`，bun 查询构建器 + 方言策略接缝）；MySQL 走 `internal/repo/mysql` 手写 SQL。由 `internal/repo/factory` 按 `DB_DRIVER` 装配。
+- **数据访问**：PostgreSQL 与 MySQL 都走 bun（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝）。由 `internal/repo/factory` 按 `DB_DRIVER` 装配。
 - **Redis**：验证码、Refresh Token 黑名单等，键前缀由 `REDIS_KEY_PREFIX` 控制，见 [docs/redis-keys.md](docs/redis-keys.md)。
 
 ## 健康检查与权限
