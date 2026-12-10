@@ -1,0 +1,47 @@
+# 声明式 schema（Atlas）
+
+本目录是「迁移链在 HEAD 的期望结构」的声明式表达（`postgres.sql` / `mysql.sql`）。
+**执行引擎仍是 golang-migrate**：生产与测试的 `migrate up/down` 行为不变，本目录只用于
+
+- **漂移检查**：CI `Migrations` workflow 的 `drift` job 先用 golang-migrate 把迁移链
+  真实回放到 PG/MySQL，再用 `atlas schema diff` 与声明文件比对，不一致即失败；
+- **迁移生成**：按声明生成下一个版本迁移的 up/down 骨架，减少手写 DDL 的样板工作。
+
+## 维护流程
+
+1. 编辑 `postgres.sql` / `mysql.sql` 中的声明（两方言各自维护，不做跨方言转换）；
+2. 目标库先迁到 HEAD（`make migrate-up`，MySQL 用 `make migrate-up DB_DRIVER=mysql`）；
+3. 生成迁移：`make schema-gen NAME=<slug> DB_DRIVER=<postgres|mysql>`
+   —— 在 `backend/migrations[/mysql]/` 写入下一个六位序号版本的 `*.up.sql` / `*.down.sql`
+   （up = 库→声明，down = 声明→库），请人工评审后提交；
+4. CI `drift` job 校验声明与迁移链一致；不一致（改了声明没生成迁移，或手写迁移含结构变更
+   却没同步声明）会直接失败并打印差异语句。
+
+本地检查随时可跑：`make schema-drift`（需要两库都迁到 HEAD；连接串可用
+`PG_URL` / `PG_DEV_URL` / `MYSQL_URL` / `MYSQL_DEV_URL` 覆盖）。
+
+## 手写迁移（custom migration）不参与生成
+
+以下迁移是数据清洗/预检类的一次性动作，**不由本目录生成，也不要按声明回填**：
+
+| 引擎 | 版本 | 内容 |
+|------|------|------|
+| PG | `000005_identity_canonical` | 历史邮箱清洗 + `users_email_lower_key` 表达式唯一索引（索引已体现在声明中） |
+| PG | `000007_identity_canonical_phone` | DO 块预检 + 手机号清洗（纯数据） |
+| MySQL | `000002_identity_canonical_phone` | 临时存储过程预检 + 手机号清洗（纯数据） |
+| MySQL | `000003_identity_canonical_email` | 临时存储过程预检 + 邮箱清洗（纯数据） |
+| MySQL | `000005_identity_collation` | 枚举预检 + 标识列改 `utf8mb4_bin` + CHECK 重建（结构部分已体现在声明中） |
+
+规则：**纯数据迁移**回放后结构不变，漂移检查自然通过；**含结构变更的手写迁移**必须把
+同样的结构同步进本目录声明，否则 `drift` job 会红。
+
+## 工具与版本
+
+- Atlas 版本以 [`.github/workflows/migrations.yml`](../../.github/workflows/migrations.yml)
+  的 `ATLAS_VERSION` 为单一来源（CI 同时校验分发源 sha256）；本地安装同版本即可。
+- 不引入 `atlas.sum`：Atlas 对 golang-migrate 目录的回放会按分号拆分语句，含临时存储过程的
+  MySQL 迁移会被拆坏（v1.4.0 实测），故漂移检查以真实执行引擎（golang-migrate）的回放结果
+  为准。迁移不可变性仍由 [`scripts/check_migrations_immutable.sh`](../../scripts/check_migrations_immutable.sh)
+  的基线 tag 闸门保证，语义强于 `atlas.sum`（后者无法发现「改历史文件后重新 hash」）。
+- 与 dbparity 的关系：dbparity 是引擎 vs 引擎的结构断言；本目录是「期望结构 vs 实际迁移链」，
+  两者互补，互不替代。

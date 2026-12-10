@@ -5,20 +5,27 @@ on:
   push:
     paths:
       - 'backend/migrations/**'
+      # 声明式 schema 与漂移检查脚本：改任一都必须重跑 drift job
+      - 'backend/schema/**'
       # 归一化规则与黄金样例表：改 Go 侧或样例表同样必须重跑 SQL 侧一致性断言
       - 'backend/pkg/strutil/**'
       - 'scripts/check_phone_collisions.sql'
       - 'scripts/check_email_collisions.sql'
       - 'scripts/check_migrations_immutable.sh'
+      - 'scripts/atlas-drift.sh'
+      - 'scripts/atlas-gen.sh'
       - 'scripts/migration_upgrade_test.sh'
       - '.github/workflows/migrations.yml'
   pull_request:
     paths:
       - 'backend/migrations/**'
+      - 'backend/schema/**'
       - 'backend/pkg/strutil/**'
       - 'scripts/check_phone_collisions.sql'
       - 'scripts/check_email_collisions.sql'
       - 'scripts/check_migrations_immutable.sh'
+      - 'scripts/atlas-drift.sh'
+      - 'scripts/atlas-gen.sh'
       - 'scripts/migration_upgrade_test.sh'
       - '.github/workflows/migrations.yml'
 
@@ -35,6 +42,90 @@ jobs:
 
       - name: Check migrations are append-only
         run: bash scripts/check_migrations_immutable.sh
+
+  # 声明式 schema 漂移检查：先用 golang-migrate 把迁移链真实回放到两个引擎，
+  # 再用 atlas schema diff 对比 backend/schema/<dialect>.sql。
+  # 为什么不用 atlas migrate diff：Atlas 对 golang-migrate 目录的回放按分号拆分语句，
+  # 含临时存储过程的 MySQL 迁移会被拆坏（v1.4.0 实测；见 scripts/atlas-drift.sh 头注释），
+  # 因此以真实执行引擎的回放结果为准；atlas.sum 随之不引入，迁移不可变仍由 immutable job 保证。
+  drift:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: password
+          MYSQL_DATABASE: app
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost -ppassword"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Atlas 版本单一来源；本文件的 Install Atlas 步骤同时校验分发源的 sha256。
+      ATLAS_VERSION: v1.4.0
+      PG_URL: postgres://postgres:postgres@localhost:5432/app?sslmode=disable
+      PG_DEV_URL: postgres://postgres:postgres@localhost:5432/dev?sslmode=disable
+      MYSQL_URL: mysql://root:password@tcp(localhost:3306)/app?multiStatements=true
+      MYSQL_DEV_URL: mysql://root:password@localhost:3306/dev
+      PGPASSWORD: postgres
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: backend/go.sum
+
+      - name: Verify Go toolchain pin
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/check-go-toolchain.sh"
+
+      - name: Install golang-migrate
+        # 与 docker-compose 的 migrate 服务保持同一版本；双驱动都要装（PG + MySQL 回放）
+        run: |
+          go install -tags 'postgres mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.17.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Atlas
+        run: |
+          curl -sSLo /tmp/atlas "https://atlasbinaries.com/atlas/atlas-linux-amd64-${ATLAS_VERSION}"
+          curl -sSLo /tmp/atlas.sha256 "https://atlasbinaries.com/atlas/atlas-linux-amd64-${ATLAS_VERSION}.sha256"
+          echo "$(cat /tmp/atlas.sha256)  /tmp/atlas" | sha256sum -c -
+          sudo install -m 0755 /tmp/atlas /usr/local/bin/atlas
+          atlas version
+
+      - name: Apply migrations (golang-migrate)
+        run: |
+          migrate -path backend/migrations -database "$PG_URL" up
+          migrate -path backend/migrations/mysql -database "$MYSQL_URL" up
+
+      - name: Create dev databases
+        # dev 库只供 Atlas 做声明文件的归一化/比对，用完即弃
+        run: |
+          if ! command -v psql >/dev/null; then sudo apt-get update && sudo apt-get install -y postgresql-client; fi
+          if ! command -v mysql >/dev/null; then sudo apt-get update && sudo apt-get install -y default-mysql-client; fi
+          psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE dev'
+          mysql -h 127.0.0.1 -P 3306 -uroot -ppassword -e 'CREATE DATABASE dev'
+
+      - name: Schema drift check
+        run: bash scripts/atlas-drift.sh
 
   # 存量库升级路径：基线库 + 脏数据 → up 到 HEAD，验证清洗生效且可重复执行。
   upgrade:

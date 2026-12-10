@@ -12,7 +12,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X backend/internal/buildinfo.Version=$(VERSION) -X backend/internal/buildinfo.Commit=$(COMMIT) -X backend/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
-.PHONY: help setup up down logs run build test cover test-integration test-e2e lint vuln openapi-check migrate-up migrate-down compose-up compose-down fmt tidy seed rename
+.PHONY: help setup up down logs run build test cover test-integration test-e2e lint vuln openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename
 
 help:
 	@echo "Available targets:"
@@ -24,6 +24,8 @@ help:
 	@echo "  make compose-down  Stop local services"
 	@echo "  make migrate-up    Run database migrations"
 	@echo "  make migrate-down  Roll back one migration"
+	@echo "  make schema-drift  Check migrations vs declarative schema (needs atlas)"
+	@echo "  make schema-gen NAME=<slug>  Generate next migration from declarative schema"
 	@echo "  make openapi-check Verify OpenAPI spec and router contract"
 	@echo "  make seed          Init admin user (set SEED_ADMIN_* env vars)"
 	@echo "  make run           Run backend"
@@ -74,6 +76,14 @@ migrate-up:
 
 migrate-down:
 	migrate -path $(MIGRATIONS_DIR) -database "$(MIGRATE_DATABASE_URL)" down 1
+
+# 声明式 schema 漂移检查与迁移生成：口径见 backend/schema/README.md。
+# 前置：目标库已迁到 HEAD（make migrate-up [DB_DRIVER=mysql]）；atlas 版本以 CI 为准。
+schema-drift:
+	bash scripts/atlas-drift.sh
+
+schema-gen:
+	DB_DRIVER=$(DB_DRIVER) NAME=$(NAME) bash scripts/atlas-gen.sh
 
 openapi-check:
 	cd $(BACKEND_DIR) && go test -run 'Test(OpenAPI|LoadDocument)' ./internal/openapi/... ./internal/http/...
