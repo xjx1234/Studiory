@@ -56,7 +56,7 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 
-	_ = testBunDB.Close() // 关闭 bunSQL；testDB 是独立句柄，容器与 env 内部池由 env.Close 释放
+	_ = testBunDB.Close() // 关闭 bunSQL；testDB 是独立句柄，容器由 env.Close 终止
 	_ = testDB.Close()
 	env.Close(ctx)
 	os.Exit(code)
