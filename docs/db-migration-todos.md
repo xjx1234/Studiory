@@ -100,7 +100,7 @@
     - 借用 Close：`bun.DB.Close()` 关闭共享 `*sql.DB` → `NewBorrowed` 的 Close no-op 守卫必要。
     - 接缝结论：**不需要方言模型接缝**（JSON 模型两方言一致）；T3-2 仅在 `factory.Open` 的 MySQL 分支新增 `sql_mode` 校验（DB 往返），不进模型。
     - 可回放证据：`scripts/spike-mysql.sql`（一次性库自建自删，期望值内联；`mysql --default-character-set=utf8mb4 -h127.0.0.1 -u root < scripts/spike-mysql.sql`）。关键断言：`sql_mode` 门禁 → `PASS`；真实变更 `ROW_COUNT()=1`、同值再更 `=0` 且 `COUNT(*)=1`；零值 UUID INSERT 成功并回读全零串；JSON 三组 bun 内联形态 `JSON_UNQUOTE` 回读相等、`JSON_TYPE('null')='NULL'` 且非 SQL NULL；ci `josé=jose`、`'a '='a'`，`_bin` `ABC≠abc` 但 `'a '='a'`（PAD SPACE 对 `_bin` 同样生效）。布局注意：mysql 客户端把独立注释行当独立语句发送、会重置 `ROW_COUNT()`——断言必须紧贴写入语句（脚本头已注明）。
-- [ ] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、错误映射加 1062、显式 INSERT 列、JSON 类型/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
+- [x] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、错误映射加 1062、显式 INSERT 列、JSON 类型/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
   - users/OAuth/Todos/Audit 全部走客户端 UUID + 显式列（ADR 0002 决策 3；PG 侧已由 T2-0 统一，不再依赖库默认）。
   - LastAdmin 死锁：以 legacy `retryOnDeadlock` 为 oracle——只重试 1213，不重试 1205；保持 `LevelReadCommitted`；PG 路径不重试。用 dialect 策略文件承载，不在 `withAdminTx` 内堆 `if driver == mysql`。
   - sql_mode 前置：在 `factory.Open` 的 MySQL 分支做一次 DB 往返校验 `@@sql_mode` 不含 `NO_BACKSLASH_ESCAPES`（`AppendJSON`/`AppendString` 的转义依赖默认反斜杠 mode；不满足即返回错误，不降级）。`mysqlDialect()` 是纯构造器、无 DB 访问，不承担该检查；只查这一项（`ANSI_QUOTES` 等不影响 appender）。
@@ -108,10 +108,10 @@
   - 1213 重试经 `runTx` 覆盖其全部使用方（`WithUserOAuthTx` + `withAdminTx`），不拆 `runAdminTx`：回调必须无 DB 外副作用。唯一生产调用方 login.go 的回调已核实为纯 DB（建 user + 绑 OAuth），重试安全；legacy MySQL 的 `WithUserOAuthTx` 不重试，bun 起统一重试属于接受的行为升级，须在 T3-2 实现说明里记录该差异。
   - 落地（2026-12-10）：
     - 新增 [dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go)（`MySQL()`）：1062 归一（`*mysql.MySQLError`）；`runTx` = `RunInTx` READ COMMITTED + 仅 1213 整事务重试（3 次、线性 10ms，镜像 legacy `retryOnDeadlock`；1205 与普通错误不重试，ctx 取消中止）；`updatedAtExpr=CURRENT_TIMESTAMP(6)`；`likeOp=LIKE`；`ciEqCond` 裸 `col = ?`（不包 `lower()`，保住唯一索引命中）。插入/回查、显式列、JSON cast 由 T2-0..T2-2 共享实现承载（T3-1 已验证 MySQL 行为），本阶段零共享代码改动。
-    - `factory.Open` MySQL 分支新增 `verifyMySQLSessionMode`：`SELECT @@sql_mode` DB 往返，含 `NO_BACKSLASH_ESCAPES` 即关句柄、拒绝启动；仅此一项。该守卫在 T3-4 切换前已作用于 legacy 启动路径（坏 mode 部署提前失败，属预期 fail-fast）。
+    - `factory.Open` MySQL 分支新增 `verifyMySQLSessionMode`：`SELECT @@sql_mode` DB 往返，含 `NO_BACKSLASH_ESCAPES` 即关句柄、拒绝启动；仅此一项。该守卫在 T3-4 切换前已作用于 legacy 启动路径（坏 mode 部署提前失败，属预期 fail-fast）；运维侧提示已同步至 [deploy.md](deploy.md) MySQL 章节「升级提示」。
     - 1213 重试经 `runTx` 同时覆盖 `WithUserOAuthTx`（legacy MySQL 该路径不重试，属接受的行为升级；login.go 回调纯 DB 已核实）——差异记录于 ADR 0002「后果」。
     - 验证（本地）：单测钉住方言片段与 1062/1213/1205 分类 + 重试辅助函数（重试至成功/耗尽、1205 与普通错误直达、ctx 取消中止）；临时 MySQL 8.4 实例（证据后删除）实测守卫两分支（默认 mode 放行；DSN 注入 `NO_BACKSLASH_ESCAPES` 拒绝）+ `bun.NewDB` + `NewBorrowed(MySQL())` 装配 + 空事务经 `runTx` 成功；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。
-    - CI：`TestFactoryMySQL` 新增守卫失败分支断言（DSN `sql_mode` 参数注入，默认放行由同用例的既有 Open 覆盖）——推送后随 CI 确认。
+    - CI 验证：run 48468120013（`71fedd7`）五个 job 全绿；`TestFactoryMySQL` 的守卫失败分支（DSN `sql_mode` 参数注入）已在 integration job 实跑，默认放行由同用例的既有 Open 覆盖。
 - [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, d Dialect)`；断言借用方 Close 不关闭共享句柄（由 harness/持有方关闭一次，避免双重关闭）。harness 位置按 ADR 0002 决策 4 落 `internal/repo/conformance/mysqlharness`，沿用 T1-3 的套件入口拆分/可选夹具。
 - [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
