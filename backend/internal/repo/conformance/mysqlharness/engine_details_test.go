@@ -8,12 +8,14 @@ package mysqlharness_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"backend/internal/repo"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 )
 
@@ -44,10 +46,20 @@ func createUserWithRole(t *testing.T, role string) *repo.User {
 	return u
 }
 
+// requireCheckViolation 断言 err 是 MySQL 3819（CHECK 约束拒绝）。
+// 只断言 err != nil 会让「连接已关闭」这类无关错误蒙混过关。
+func requireCheckViolation(t *testing.T, err error, op string) {
+	t.Helper()
+	var myErr *mysql.MySQLError
+	if !errors.As(err, &myErr) || myErr.Number != 3819 {
+		t.Errorf("%s err = %v, want MySQL 3819 (CHECK violation)", op, err)
+	}
+}
+
 // TestTimestampsUseUTC 锁死时区漂移 bug：写入后回读的 CreatedAt 必须与 UTC
 // 当前时间对齐（±2 分钟），不允许偏移服务器本地时区（历史 bug 为 +8h）。
 func TestTimestampsUseUTC(t *testing.T) {
-	u := createTestUser(t, "13800000002")
+	u := createTestUser(t, uniquePhone())
 
 	drift := time.Since(u.CreatedAt.UTC())
 	if drift < -2*time.Minute || drift > 2*time.Minute {
@@ -59,25 +71,33 @@ func TestTimestampsUseUTC(t *testing.T) {
 	}
 }
 
-// TestCheckConstraints 锁死 CHECK 缺失 bug：非法 role/status 必须被拒绝，
+// TestCheckConstraints 锁死 CHECK 缺失 bug：非法 role/status 必须被拒绝（3819），
 // 与 PG 侧 000001/000003 的约束语义一致。
 func TestCheckConstraints(t *testing.T) {
 	ctx := context.Background()
 
-	u := createTestUser(t, "13800000003")
+	u := createTestUser(t, uniquePhone())
 
-	if _, err := testBunStore.Users().UpdateStatus(ctx, u.ID, "banned"); err == nil {
+	if _, err := testBunStore.Users().UpdateStatus(ctx, u.ID, "banned"); err != nil {
+		requireCheckViolation(t, err, "UpdateStatus(banned)")
+	} else {
 		t.Error("UpdateStatus(banned) = nil, want CHECK violation")
 	}
-	if _, err := testBunStore.Users().UpdateRole(ctx, u.ID, "superuser"); err == nil {
+	if _, err := testBunStore.Users().UpdateRole(ctx, u.ID, "superuser"); err != nil {
+		requireCheckViolation(t, err, "UpdateRole(superuser)")
+	} else {
 		t.Error("UpdateRole(superuser) = nil, want CHECK violation")
 	}
 	// 大小写变体不是合法枚举：000005 把 role/status 改成 utf8mb4_bin 后，
 	// 旧 ci CHECK 会接受的 'ADMIN'/'ACTIVE' 必须被拒绝。
-	if _, err := testBunStore.Users().UpdateRole(ctx, u.ID, "ADMIN"); err == nil {
+	if _, err := testBunStore.Users().UpdateRole(ctx, u.ID, "ADMIN"); err != nil {
+		requireCheckViolation(t, err, "UpdateRole(ADMIN)")
+	} else {
 		t.Error("UpdateRole(ADMIN) = nil, want CHECK violation")
 	}
-	if _, err := testBunStore.Users().UpdateStatus(ctx, u.ID, "ACTIVE"); err == nil {
+	if _, err := testBunStore.Users().UpdateStatus(ctx, u.ID, "ACTIVE"); err != nil {
+		requireCheckViolation(t, err, "UpdateStatus(ACTIVE)")
+	} else {
 		t.Error("UpdateStatus(ACTIVE) = nil, want CHECK violation")
 	}
 

@@ -3,6 +3,9 @@
 // 迁移升级回放（T3-7 自 internal/repo/mysql 迁入）：版本钉回旧版、写入脏数据、
 // 跑真实 up 到 HEAD，断言清洗结果与黄金样例一致、撞号中止留在 dirty、force 重跑幂等；
 // 另验证 000005 在部分 DROP CHECK 后中断的幂等重跑。
+//
+// 注意：用例中途 t.Fatalf 会把共享库留在 dirty/半迁移状态；每个用例开头的
+// forceVersion 能自愈，但一次失败后的后续失败不可独立解读——先修首个失败。
 package mysqlharness_test
 
 import (
