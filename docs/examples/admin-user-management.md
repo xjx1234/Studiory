@@ -27,7 +27,7 @@
 
 ### 列表过滤参数
 
-- `keyword`：对 `phone` / `email` / `nickname` 做模糊匹配（`ILIKE`），为空不过滤
+- `keyword`：对 `phone` / `email` / `nickname` 做前后通配模糊匹配（PG `ILIKE`，MySQL 在 ci 排序规则下等价 `LIKE`），为空不过滤
 - `status`：`active` / `disabled`，为空不过滤（传非法值返回 `400`）
 - `page` / `page_size`：同统一分页约定（`page` 从 1 开始，`page_size` 1~100）
 
@@ -55,6 +55,27 @@
   }
 }
 ```
+
+### 规模边界与增长路径
+
+本示例的列表是**后台便捷查询**，不是通用搜索：`keyword` 是前后通配（`%kw%`），
+PG 的 `ILIKE` 与 MySQL ci 排序规则下的 `LIKE` 都无法用 B-tree 索引——每次请求对 `users`
+做一次顺序扫描，`COUNT(*)` 再扫一次；`page` 越大 OFFSET 越贵（`pkg/pagination` 只要求
+`page ≥ 1`、offset 收在 int32 内，没有业务上限）。可接受规模取决于硬件与延迟预算，
+**接入前用 `EXPLAIN (ANALYZE)`（PG）/ `EXPLAIN ANALYZE`（MySQL）在目标数据量上实测**，
+不要拿本示例的默认实现直接对冲大表。
+
+表规模将超出时，按顺序取舍（前两步不需要换存储）：
+
+1. **收窄匹配**：keyword 改前缀匹配（`kw%`）。PG 的 `ILIKE` 不走普通 B-tree，需要表达式索引
+   （如 `lower(nickname) text_pattern_ops`，查询同步改为 `lower(col) LIKE ?`）；MySQL 在 ci
+   排序规则下 `LIKE 'kw%'` 可直接用普通索引。
+2. **换游标分页**：列表改 `(created_at, id)` keyset 翻页，两引擎建 `(created_at DESC, id)`
+   复合索引；同时去掉 `COUNT(*)`（游标分页一般不返回 total，或改为近似值）。这是接口契约
+   变更（响应不再有 `page` / `total`），需同步 OpenAPI 与调用方。
+3. **方言特有能力**：大规模任意位置搜索改用 PG `pg_trgm` GIN / MySQL `FULLTEXT`
+   （CJK 需 ngram parser）。属方言能力，按 [add-dialect.md](../add-dialect.md) 的边界
+   评估后单独引入，不进默认路径。
 
 ### 修改角色
 

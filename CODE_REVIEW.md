@@ -409,7 +409,7 @@
 |------|----------|------|------|
 | P2-1 service 返回 `*errcode.Error` | [todo/service.go#L37-L41](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/todo/service.go#L37-L41)、[user/service.go#L43-L47](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/user/service.go#L43-L47)、[admin/service.go#L53-L56](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/admin/service.go#L53-L56)、[auth/sendcode.go#L102](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/auth/sendcode.go#L102) | domain 层耦合 HTTP 语义与 i18n；错误只能靠全局 `errcode` 值比较，换协议（gRPC/CLI）要重写 | 引入 domain error（Kind + cause），handler 统一映射；按模块迁移，别一次改完 |
 | P2-3 无分布式追踪 | [go.mod#L116](file:///Users/pxiong/Code/personal/Studiory/backend/go.mod#L116) 仅 `go.opentelemetry.io/auto/sdk` indirect；代码中无 `TracerProvider`/`otelhttp`/pgx tracer | 跨 DB/Redis/SMTP 的耗时只能靠日志时间戳拼；`request_id` 已串单服务，但没有 trace 传播 | OTel SDK + gin/pgx/redis hook，采样率可配，日志注入 `trace_id` |
-| P2-12 `LIKE '%kw%'` + `OFFSET` | PG [users.sql#L77-L90](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/sqlc/query/users.sql#L77-L90)；MySQL [store.go#L149](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/mysql/store.go#L149)、[#L166](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/mysql/store.go#L166) | 前后通配无法走 B-tree，数据量上来列表页变全表扫；列表与 COUNT 各扫一次；深分页线性变慢，且 `page` 只校验 > 0（[pagination.go#L81-L85](file:///Users/pxiong/Code/personal/Studiory/backend/pkg/pagination/pagination.go#L81-L85)） | 改 keyset/cursor 分页；或 PG 上 `pg_trgm` + 前缀化搜索；给 `page` 上限并在 OpenAPI 写明 |
+| P2-12 **已定界（T4-3，接受现状）** | bunstore 实现不变：`applyUserFilters` 仍是 `%kw%`（PG `ILIKE` / MySQL ci `LIKE`），列表 + `COUNT(*)` 各一次顺序扫描，`LIMIT/OFFSET` 分页。T4-3 决策：示例定位为中小规模后台查询，不做代码改造；`docs/examples/admin-user-management.md` 新增「规模边界与增长路径」——成本模型（两次顺序扫描、深翻页线性）、实测方法（EXPLAIN ANALYZE）与三步增长路径（前缀匹配 + 表达式索引 → `(created_at, id)` keyset → pg_trgm/FULLTEXT） | 前后通配无法走 B-tree，数据量上来列表页变全表扫；深分页线性变慢，且 `page` 只校验 > 0 | 已按「明确列表规模上限 + 增长路径」收口；规模化改造属业务决策，不在脚手架默认路径 |
 | P2-13 **已修复（T4-3，删除预留键）** | 选择「从配置与文档移除」而非实现 code→token：配置字段、`oauth.wechat.app_secret` 绑定与 `OAUTH_WECHAT_APP_SECRET` 映射、`base.yaml`/`production.yaml`/`local.yaml.example`/`.env.example`/k8s `secret.example.yaml`、`docs/oauth.md`/`docs/env-vars.md` 全部移除；`docs/oauth.md` 明示 Wechat Provider 仅支持 `access_token + open_id`，接入 code 换 token 需自行实现并新增配置键。`config/envdocs_test.go` 的绑定-文档双向比对随删随绿 | 配置项暗示「已支持 code 换 token」，生产填了也不生效 | 已按「移除该键」收口，无遗留（微信登录实际走 `access_token + open_id` 不变） |
 
 其余未动的工程化项（首轮 G 节，简述）：OpenAPI 契约测试只比对路径/方法、不校验 schema；CI 覆盖率门槛已从 50% 提到 55%（见 N-12）；`make new-module` 脚手架未做。
@@ -431,7 +431,7 @@
 2. **P1-2 口径黄金表 + 合并预检脚本**（改动小、防回归收益高）。
 3. **N-7 已完成**（故障语义与可观测性，改动局部）。
 4. **N-8**：过渡指标已完成（T4-3，`admin_audit_write_failed_total` + 告警 PromQL）；审计事务化与「失败是否暴露给调用方」待 T2-8 立项后决定。
-5. **P2-1 错误模型**（分模块）、**P2-3 OTel**、**P2-12 分页**按排期推进。
+5. **P2-1 错误模型**（分模块）、**P2-3 OTel** 按排期推进；**P2-12 分页已定界**（T4-3：规模边界与增长路径进 admin 示例文档，代码保持示例定位，规模化改造属业务决策）。
 6. N-11 显式绑定项已与文档比对一致：覆盖 `envBindings` 与代码内直接读取的字面量；AutomaticEnv 派生别名不在契约内（文档已注明）。N-9 / N-10 / N-12 此前已完成。
 
 > 本节只做评估，未改动任何代码。
