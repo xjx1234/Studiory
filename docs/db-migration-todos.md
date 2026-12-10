@@ -181,7 +181,15 @@
     - README 精度修订：golang-migrate 安装补 `mysql` 构建标签；分层表与 `/ready` 表述改为「按 `DB_DRIVER`」。
     - 评审修订：措辞精度——「同构」改为「结构对齐，类型/排序规则按引擎适配」（UUID ↔ `CHAR(36)` 等，且避免与 collation 限制矛盾）、MySQL 正式支持限定 8.4 并注明 8.0/MariaDB 未经 CI 验证；runbook 补执行细节——`factory.Driver*` 常量与 e2e `switch` 枚举需同步扩展（否则新驱动被判 unsupported）、`repo.Storage`/service/OpenAPI 不得为方言改动；README 的 migrate 安装钉 `@v4.17.0` 与 CI/docker-compose 一致。
     - CI 验证：`ci.yml` run 48487399753（`5b62855`）六 job 全绿（docs-only 推送只触发 ci.yml，`Migrations` 按路径过滤未触发，符合设计）。
-- [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
+- [x] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
+  - 落地（2026-12-10）：
+    - P2-13 选「删键」而非实现 code→token（`7d97767`）：微信登录实际只走 `access_token + open_id`（`sns/userinfo`），零消费的预留键让生产误以为填了即生效。配置结构、`envBindings`（`OAUTH_WECHAT_APP_SECRET`）、`base.yaml`/`production.yaml`/`local.yaml.example`/`.env.example`/k8s `secret.example.yaml`、oauth/env-vars 文档全部移除；`docs/oauth.md` 明示不支持 code→token、接入需自行实现并新增配置键。`config/envdocs_test.go` 的绑定-文档双向比对随删随绿。
+    - N-8 过渡指标（`d631d1b`）：`admin_audit_write_failed_total{reason="invalid_actor"|"create_failed"}`，admin service 经 `AuditObserver` 注入（metrics 关闭传 nil、业务无感），`recordAudit` 两条失败路径（操作者 ID 解析失败被跳过 / 审计入库失败）均上报；`docs/metrics.md` 增审计小节 + `for: 10m` 告警示例与「按日志补录」处置段（单次失败不触发告警但仍须补录）。同事务（fail-closed）本体仍归 T2-8。
+    - P2-12 定界（`42b7463` + 评审 `c7ac1ec`）：搜索/分页结构不改；`pkg/pagination` 增 `MaxPage=10000`（沿用 page_size 的 clamp+回显约定，最深 OFFSET ≈ `(10000-1)×100` 行，只防跑飞、不解决线性变慢），OpenAPI 两个列表端点 `page` 补 `maximum: 10000`；admin 示例文档新增「规模边界与增长路径」——双顺序扫描成本模型、EXPLAIN ANALYZE 实测方法、三步增长路径（前缀匹配+表达式索引 → `(created_at, id)` keyset → pg_trgm/FULLTEXT）；todo 示例同步上限语义。
+    - CODE_REVIEW 同步判定：P2-13 已修复（删除路径）、N-8 部分修复（过渡观测已落，同事务待 T2-8）、P2-12 已定界（接受现状）；7.6 处理顺序同步更新。
+    - 验证（本地，无 Docker）：gofmt/build/`go test ./...`/lint 双 tag/`go vet -tags=integration`/`make openapi-check` 全绿；新增 `TestParseQueryCapsPage`、`TestObserveAuditWriteFailed` 与审计失败 observer 两用例（含 invalid_actor 路径）。
+    - 评审修订（`9742d80`）：deploy.md 补 `OAUTH_WECHAT_APP_SECRET` 升级提示（旧键可安全删除：加载按显式键名读取，不读不报错）；metrics.md 告警 `for: 10m` 示例与处置段分离单次/持续失败语义；`recordAudit` 的 `s.audit == nil` 注释标明「显式未启用审计」而非丢数据。
+    - CI 验证：`ci.yml` run 48489453526（`9742d80`，五提交批次）六 job 全绿；本批无迁移路径改动，`Migrations` 按路径过滤未触发（符合设计）。
 
 ## 门禁与 CI 映射
 
