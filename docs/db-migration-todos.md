@@ -122,13 +122,14 @@
     - 验证（本地，无 Docker）：临时 MySQL 8.4 实例（证据后删除）以 scratch 包复刻 harness（同一 TestMain 逻辑与夹具，仅 DSN 来源换成环境变量）双跑 28 用例 × 2 全 PASS，含 LastAdmin 并发 1213 重试路径与 performance_schema 等锁轮询；bun subtest 的 Close 后 Ping 断言通过；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。容器版 harness 本体由 CI `mysql-integration` 实跑。
     - CI 验证：run 48471861044（`4c79263`）五个 job 全绿；integration job 的 `Integration tests (mysql repo layer)` 步骤实跑 `mysqlharness`（容器内 legacy + bun 双 subtest，含借用方 Close 后 Ping 断言）。
     - P3 评审修正（`4c79263`）：admin 连接改由 TestMain 打开/关闭（Ping 失败即终止），`pollLockWaiters` 常驻复用；TestMain 末尾显式 `testBun.Close()` 注释 no-op 语义；pgharness 删除已删 `Pool` 的过期注释。
-- [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。
+- [x] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。
   - 落地（2026-12-10）：
     - `factory.Open` MySQL 分支提取 `openMySQL`（与 `openPostgres` 对称）：`store.NewMySQL` → `verifyMySQLSessionMode` → `bun.NewDB(mysqldialect.New())` → `bunstore.New(..., MySQL())`；句柄由 `bunstore.New` 拥有，`DB.Close` → `Store.Close` 关闭共享池，守卫失败路径先关句柄再返回错误。`factory` 不再 import `repo/mysql`——手写实现退出生产装配，但文件与驱动特化测试保留为引擎 oracle（D5：删除须在 T3-3/T3-5 绿后，归 T3-7）。
     - `internal/app/app.go` 的 `database_sql_*` collector `impl` label 取值统一为 `bun`（删除 MySQL=`legacy` 分支；label 本身按 T2-5 决策保留）；[metrics.md](metrics.md) 同步。
     - `TestFactoryMySQL` 增加 `*bunstore.Store` 类型断言（T3-4 验收：MySQL 生产装配与 PG 同实现）；sql_mode 守卫失败分支与 `Close` 后 Ping 报错断言保留。README/architecture 的「MySQL 手写 SQL 生产实现」表述同步为 bunstore。
     - ADR 0002 修订条目记录本步（生产 `New` 拥有句柄、`impl` 统一、oracle 保留至 T3-7）。
     - 验证（本地，无 Docker）：临时 MySQL 8.4 实例（证据后删除）经 `factory.Open` 实测：`Storage` 类型为 `*bunstore.Store`、`MaxOpenConnections=3`、`Users().Create` → `GetByID` 读回（默认 `status=active`、email 一致）、`Close` 后 `SQLDB.PingContext` 报错（证明 `New` 拥有句柄）、DSN 注入 `NO_BACKSLASH_ESCAPES` 拒绝启动；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。
+    - CI 验证：run 48473236670（`ef0b6e9`）五个 job 全绿；integration job 的 `Integration tests (repo factory / MySQL)` 步骤实跑 `TestFactoryMySQL`（`*bunstore.Store` 断言 + sql_mode 守卫失败分支），`Integration tests (mysql repo layer)` 继续覆盖 mysqlharness 双跑。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
   - 若延期，README/能力矩阵不得出现「正式支持」表述；只能写「测试目标」。
 - [ ] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（按文档仅只读 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
