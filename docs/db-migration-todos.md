@@ -171,6 +171,7 @@
     - CI：`migrations.yml` 新增 `drift` job（PG 16 + MySQL 8.4 service；`migrate up` 真实回放后比对；Atlas `ATLAS_VERSION` 单一来源 + 分发源 sha256 校验）；workflow 路径触发补 `backend/schema/**` 与两个脚本。
     - 文档：deploy.md「声明式 schema 与漂移检查」；schema README 记录「与 dbparity 互补，互不替代」。
     - 验证（本地，无 Docker）：一次性 PG16 + MySQL 8.4.13（golang-migrate v4.17.0 回放至 HEAD）上双引擎零漂移；负向探针——声明多一个索引即红并打印去向语句、纯数据 `UPDATE` 不触发；生成探针双引擎——声明加列 → `make schema-gen` 产出 `ADD COLUMN`/`DROP COLUMN` 双向文件（序号接续 000009/000006）→ 应用到干净库 `migrate up` 生效、`down 1` 回滚；探针迁移应用到 HEAD 库后 drift 仍绿（声明与迁移链一致态）；`bash -n` 与 `make schema-drift` 入口验证通过。
+    - 评审修订（本地，待推送）：**P1**——CI 原先把 golang-migrate 的 `tcp(...)` 形式 URL 直接喂给 Atlas，`atlas schema diff` 的 URL 解析会 `invalid port ":3306)" after host`（v1.4.0 二进制实测复现），拆分 `MYSQL_MIGRATE_URL`（migrate 专用）与 `MYSQL_URL`（Atlas host:port 形式），脚本头/README/deploy 三处注明两种形式不可混用；**P3**——`atlas-gen.sh` 目标文件已存在即拒绝（防序号算错/并发覆盖已发布迁移）、两个本地脚本对比 `atlas version` 与 `ATLAS_VERSION` 不一致时警告（漂移判定依赖固定文案）、漂移输出中 `Warning:` 行加 `[警告]` 前缀与变更语句区分（仍 fail-closed）。
 - [ ] **T4-2（P2）文档与承诺收口**：README「选择数据库」章节、能力矩阵（实测支持/协议兼容/明确不支持）、《新增一种方言》runbook；MySQL 支持表述与 CI 矩阵一致；T3-5 未绿前只写测试目标。同时全量审计 service 是否存在依赖「请求超时即 DB 已回滚」的逻辑（MySQL 的 ctx 取消只断客户端连接、被取消的 DML 仍可能提交，PG 无此行为；边界见 [env-vars.md](env-vars.md)）——有则写入能力矩阵限制项。
 - [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
 
