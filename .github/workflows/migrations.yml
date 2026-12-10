@@ -81,7 +81,12 @@ jobs:
       ATLAS_VERSION: v1.4.0
       PG_URL: postgres://postgres:postgres@localhost:5432/app?sslmode=disable
       PG_DEV_URL: postgres://postgres:postgres@localhost:5432/dev?sslmode=disable
-      MYSQL_URL: mysql://root:password@tcp(localhost:3306)/app?multiStatements=true
+      # MySQL 两个消费者的 URL 形式不同，不可混用：
+      # - golang-migrate 要 go-sql-driver 的 tcp(...) 形式（MYSQL_MIGRATE_URL）；
+      # - Atlas 要 host:port 形式（MYSQL_URL）；tcp(...) 会让 Atlas 的 url 解析直接
+      #   报 invalid port ":3306)" after host（v1.4.0 实测）。
+      MYSQL_MIGRATE_URL: mysql://root:password@tcp(localhost:3306)/app?multiStatements=true
+      MYSQL_URL: mysql://root:password@localhost:3306/app
       MYSQL_DEV_URL: mysql://root:password@localhost:3306/dev
       PGPASSWORD: postgres
     steps:
@@ -114,7 +119,7 @@ jobs:
       - name: Apply migrations (golang-migrate)
         run: |
           migrate -path backend/migrations -database "$PG_URL" up
-          migrate -path backend/migrations/mysql -database "$MYSQL_URL" up
+          migrate -path backend/migrations/mysql -database "$MYSQL_MIGRATE_URL" up
 
       - name: Create dev databases
         # dev 库只供 Atlas 做声明文件的归一化/比对，用完即弃

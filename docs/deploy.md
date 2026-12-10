@@ -382,7 +382,9 @@ CI 的 `Migrations` workflow 会以**最早可达**的 `migrations-baseline-*` t
 - **漂移检查（CI `Migrations` workflow 的 `drift` job）**：先用 golang-migrate 把迁移链真实回放到
   PG/MySQL 服务容器，再用 `atlas schema diff` 与声明比对；改了声明没生成迁移、或手写迁移含结构
   变更却没同步声明，都会失败并打印差异语句。本地等价检查：`make schema-drift`（两库需先迁到 HEAD，
-  连接串可用 `PG_URL` / `PG_DEV_URL` / `MYSQL_URL` / `MYSQL_DEV_URL` 覆盖）。
+  连接串可用 `PG_URL` / `PG_DEV_URL` / `MYSQL_URL` / `MYSQL_DEV_URL` 覆盖；注意 `MYSQL_URL` 是
+  Atlas 的 host:port 形式，不是 Go driver 的 `tcp(...)` 形式——CI 里两者分别由 `MYSQL_MIGRATE_URL`
+  与 `MYSQL_URL` 承载）。
 - **迁移生成**：改完声明后运行 `make schema-gen NAME=<slug> DB_DRIVER=<postgres|mysql>`，按下一个
   六位序号生成 `*.up.sql` / `*.down.sql`（up = 库→声明，down = 声明→库），人工评审后提交。
 

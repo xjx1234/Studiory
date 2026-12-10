@@ -19,6 +19,10 @@
 
 本地检查随时可跑：`make schema-drift`（需要两库都迁到 HEAD；连接串可用
 `PG_URL` / `PG_DEV_URL` / `MYSQL_URL` / `MYSQL_DEV_URL` 覆盖）。
+注意 `MYSQL_URL` 是 **Atlas 的 host:port 形式**（`mysql://user:pass@host:port/db`），
+不是 Go driver / golang-migrate 的 `DATABASE_URL` 形式；`tcp(host:port)` 会让 Atlas 的
+url 解析直接报 invalid port（v1.4.0 实测），CI 里两种形式分别由 `MYSQL_MIGRATE_URL`
+与 `MYSQL_URL` 承载。
 
 ## 手写迁移（custom migration）不参与生成
 
@@ -39,6 +43,9 @@
 
 - Atlas 版本以 [`.github/workflows/migrations.yml`](../../.github/workflows/migrations.yml)
   的 `ATLAS_VERSION` 为单一来源（CI 同时校验分发源 sha256）；本地安装同版本即可。
+  两个本地脚本会对比本地 `atlas version` 并在不一致时警告——漂移判定依赖固定输出文案，
+  版本漂移可能造成误报/漏报。
+- `make schema-gen` 拒绝覆盖已存在的目标文件（序号算错/并发时保护已发布迁移）。
 - 不引入 `atlas.sum`：Atlas 对 golang-migrate 目录的回放会按分号拆分语句，含临时存储过程的
   MySQL 迁移会被拆坏（v1.4.0 实测），故漂移检查以真实执行引擎（golang-migrate）的回放结果
   为准。迁移不可变性仍由 [`scripts/check_migrations_immutable.sh`](../../scripts/check_migrations_immutable.sh)
