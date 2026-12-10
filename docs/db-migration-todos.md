@@ -112,7 +112,7 @@
     - 1213 重试经 `runTx` 同时覆盖 `WithUserOAuthTx`（legacy MySQL 该路径不重试，属接受的行为升级；login.go 回调纯 DB 已核实）——差异记录于 ADR 0002「后果」。
     - 验证（本地）：单测钉住方言片段与 1062/1213/1205 分类 + 重试辅助函数（重试至成功/耗尽、1205 与普通错误直达、ctx 取消中止）；临时 MySQL 8.4 实例（证据后删除）实测守卫两分支（默认 mode 放行；DSN 注入 `NO_BACKSLASH_ESCAPES` 拒绝）+ `bun.NewDB` + `NewBorrowed(MySQL())` 装配 + 空事务经 `runTx` 成功；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。
     - CI 验证：run 48468120013（`71fedd7`）五个 job 全绿；`TestFactoryMySQL` 的守卫失败分支（DSN `sql_mode` 参数注入）已在 integration job 实跑，默认放行由同用例的既有 Open 覆盖。
-- [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, d Dialect)`；断言借用方 Close 不关闭共享句柄（由 harness/持有方关闭一次，避免双重关闭）。harness 位置按 ADR 0002 决策 4 落 `internal/repo/conformance/mysqlharness`，沿用 T1-3 的套件入口拆分/可选夹具。
+- [x] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, d Dialect)`；断言借用方 Close 不关闭共享句柄（由 harness/持有方关闭一次，避免双重关闭）。harness 位置按 ADR 0002 决策 4 落 `internal/repo/conformance/mysqlharness`，沿用 T1-3 的套件入口拆分/可选夹具。
   - 落地（2026-12-10）：
     - 新增 [mysqlharness/main_test.go](../backend/internal/repo/conformance/mysqlharness/main_test.go)：`TestMain` 经 `store.NewMySQL` 建共享 `*sql.DB`；legacy `NewStore(db)` 持有并唯一一次 `Close`，bun 侧 `NewBorrowed(bun.NewDB(db, mysqldialect.New()), MySQL())` 借用同一句柄且从不 Close 包装器。并发夹具沿用 legacy 版：`blockConformanceUsers`（独立事务 FOR UPDATE 双行）、`pollLockWaiters`（performance_schema + AdminDSN root：应用账号无 PROCESS 权限）、`mysqlColumnText`（`CAST(col AS CHAR)`）。
     - [conformance_test.go](../backend/internal/repo/conformance/mysqlharness/conformance_test.go)：`legacy`/`bun` 双 subtest 跑全量套件；bun subtest 末尾 `testBun.Close()` 后要求 `testDB.PingContext` 成功——借用方 Close 不关共享句柄（T3-3 验收断言）。
@@ -120,6 +120,8 @@
     - CI `mysql-integration` 步骤与 Makefile `test-integration` 增加 `./internal/repo/conformance/mysqlharness/...`。
     - T2-6 挂账的 pgharness DSN-only 评估结论：`testutil/integration.Postgres.Pool`（pgxpool）已无调用方，字段与创建/关闭逻辑一并删除，harness 一律自开 `*sql.DB`；`go mod tidy` 零 diff（pgx/v5 仍为 stdlib 驱动所需）。
     - 验证（本地，无 Docker）：临时 MySQL 8.4 实例（证据后删除）以 scratch 包复刻 harness（同一 TestMain 逻辑与夹具，仅 DSN 来源换成环境变量）双跑 28 用例 × 2 全 PASS，含 LastAdmin 并发 1213 重试路径与 performance_schema 等锁轮询；bun subtest 的 Close 后 Ping 断言通过；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。容器版 harness 本体由 CI `mysql-integration` 实跑。
+    - CI 验证：run 48471861044（`4c79263`）五个 job 全绿；integration job 的 `Integration tests (mysql repo layer)` 步骤实跑 `mysqlharness`（容器内 legacy + bun 双 subtest，含借用方 Close 后 Ping 断言）。
+    - P3 评审修正（`4c79263`）：admin 连接改由 TestMain 打开/关闭（Ping 失败即终止），`pollLockWaiters` 常驻复用；TestMain 末尾显式 `testBun.Close()` 注释 no-op 语义；pgharness 删除已删 `Pool` 的过期注释。
 - [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
   - 若延期，README/能力矩阵不得出现「正式支持」表述；只能写「测试目标」。
