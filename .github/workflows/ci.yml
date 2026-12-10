@@ -130,8 +130,9 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" factory-pg-integration go test -tags=integration -count=1 -run '^TestFactoryPostgres$' ./internal/repo/factory/...
 
       - name: Integration tests (mysql repo layer)
-        # 与 PG 侧同源的关键行为：OAuth JOIN、UTC 时间戳、CHECK 约束
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mysql-integration go test -tags=integration -count=1 ./internal/repo/mysql/...
+        # 与 PG 侧同源的关键行为：OAuth JOIN、UTC 时间戳、CHECK 约束；
+        # 共享 conformance 套件在 mysqlharness 上跑 legacy + bun 双实现
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mysql-integration go test -tags=integration -count=1 ./internal/repo/mysql/... ./internal/repo/conformance/mysqlharness/...
 
       - name: Integration tests (repo factory / MySQL)
         # factory 的 MySQL 分支：Options → MaxOpenConns、句柄生命周期。

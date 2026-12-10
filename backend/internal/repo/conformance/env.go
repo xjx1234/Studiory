@@ -3,9 +3,9 @@
 // Package conformance 提供与具体实现无关的 repo.Storage 集成测试套件。
 //
 // 套件按业务域拆成 RunUsers/RunTodos/RunAudit 三个入口，各自只校验用到的夹具。
-// 同一组断言分别跑在 PG（legacy + bun）与 MySQL（legacy；bun subtest 待 T3-3）上。
+// 同一组断言分别跑在 PG（bun）与 MySQL（legacy + bun）上。
 // 套件只验证 repo.Storage 承诺的行为；排序规则、
-// 时间戳表示、CHECK 约束、pgx/pgxpool 与 performance_schema 探测等引擎细节
+// 时间戳表示、CHECK 约束、pgx 与 performance_schema 探测等引擎细节
 // 仍留在各驱动包和 internal/dbparity。
 package conformance
 
