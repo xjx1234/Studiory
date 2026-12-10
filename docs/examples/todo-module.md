@@ -8,7 +8,7 @@
 |------|------|
 | 迁移 | `backend/migrations/000002_example_todos.up.sql` |
 | Repo 接口 | `backend/internal/repo/todo_repo.go` |
-| Repo 实现 | `backend/internal/repo/bunstore/todo_repo.go`（bun 查询构建器；MySQL 端为 `internal/repo/mysql` 手写 SQL） |
+| Repo 实现 | `backend/internal/repo/bunstore/todo_repo.go`（bun 查询构建器，PG/MySQL 同一实现，方言差异经 `dialect_*.go`） |
 | 业务 | `backend/internal/service/todo/service.go` |
 | HTTP | `backend/internal/http/user_todo.go` |
 | 装配 | `internal/app/app.go`、`internal/http/deps.go`、`router.go` |

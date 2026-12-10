@@ -17,17 +17,17 @@
 | 维度 | 现状 | 证据 |
 |------|------|------|
 | PG 生产实现 | bun 单池承载全量 Storage（users/OAuth/todos/audit/tx）；`repo/pg` 与 sqlc 已删除 | [factory.go](../backend/internal/repo/factory/factory.go)、[bunstore/store.go](../backend/internal/repo/bunstore/store.go) |
-| MySQL 生产实现 | bun 单池（T3-4 起，与 PG 同实现）；手写 `database/sql` 实现退出生产装配，仅存测试 oracle（T3-7 删）；G4 已达成（T3-5 app/e2e + T3-6 语句超时结论），「正式支持」表述收口归 T4-2 | [factory.go](../backend/internal/repo/factory/factory.go)、[dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go) |
+| MySQL 生产实现 | bun 单池（T3-4 起，与 PG 同实现）；手写 `database/sql` 实现已删除（T3-7）；G4 已达成（T3-5 app/e2e + T3-6 语句超时结论），「正式支持」表述收口归 T4-2 | [factory.go](../backend/internal/repo/factory/factory.go)、[dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go) |
 | sqlc 消费者 | 无；sqlc（query/gen/yaml、Makefile 目标、CI 安装/校验步骤、lint 排除）随 T2-6 删除 | `grep -rn "repo/sqlc" backend`（应为空） |
-| 共享 conformance | Users/OAuth/tx/Todos/Audit 全量套件；PG 只跑 `bun`，MySQL 跑 `legacy` + `bun`（同库同句柄双跑） | [conformance/env.go](../backend/internal/repo/conformance/env.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
-| conformance harness 位置 | `TestMain`、容器、`testDB`、锁等待夹具在 `conformance/pgharness` 与 `conformance/mysqlharness`（ADR 0002 决策 4）；mysql 实现包只留迁移/upsert 等驱动特化测试（T3-7 迁入 mysqlharness） | [pgharness/main_test.go](../backend/internal/repo/conformance/pgharness/main_test.go)、[mysqlharness/main_test.go](../backend/internal/repo/conformance/mysqlharness/main_test.go) |
-| Todos 覆盖 | PG 与 MySQL 都跑共享 conformance（PG 仅 `bun`，MySQL `legacy` + `bun`） | [conformance/todos.go](../backend/internal/repo/conformance/todos.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
-| Audit 覆盖 | PG 与 MySQL 都跑共享 Audit conformance（PG 仅 `bun`，MySQL `legacy` + `bun`）；service 层保留 `FakeAuditRepo` 单测；e2e 已覆盖一次真实审计写入（T1-0） | [conformance/audit.go](../backend/internal/repo/conformance/audit.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go)、[e2e/api_test.go](../backend/e2e/api_test.go) |
+| 共享 conformance | Users/OAuth/tx/Todos/Audit 全量套件；PG 与 MySQL 都只跑 `bun`（MySQL 的 `legacy` 子测试随 T3-7 删除） | [conformance/env.go](../backend/internal/repo/conformance/env.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
+| conformance harness 位置 | `TestMain`、容器、`testDB`、锁等待夹具在 `conformance/pgharness` 与 `conformance/mysqlharness`（ADR 0002 决策 4）；迁移回放/upsert/引擎细节断言已迁入 mysqlharness（T3-7） | [pgharness/main_test.go](../backend/internal/repo/conformance/pgharness/main_test.go)、[mysqlharness/main_test.go](../backend/internal/repo/conformance/mysqlharness/main_test.go) |
+| Todos 覆盖 | PG 与 MySQL 都跑共享 conformance（均仅 `bun`） | [conformance/todos.go](../backend/internal/repo/conformance/todos.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
+| Audit 覆盖 | PG 与 MySQL 都跑共享 Audit conformance（均仅 `bun`）；service 层保留 `FakeAuditRepo` 单测；e2e 已覆盖一次真实审计写入（T1-0） | [conformance/audit.go](../backend/internal/repo/conformance/audit.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go)、[e2e/api_test.go](../backend/e2e/api_test.go) |
 | dbparity 边界 | 只覆盖结构对齐、外键级联/置空、迁移回放；**不是 Todos/Audit 的 CRUD oracle** | [behavior_integration_test.go](../backend/internal/dbparity/behavior_integration_test.go) |
 | e2e 装配 | 通过 `app.App` 的 `repo.Storage` 装配管理员，不再 import `repo/pg` | [e2e/main_test.go](../backend/e2e/main_test.go) |
 | 连接池 | PG 单池（bun 拥有并关闭 SQLDB）；MySQL 单池 | [factory.go](../backend/internal/repo/factory/factory.go) |
 | MySQL app/e2e | app 启动链与 HTTP e2e 双驱动：`E2E_DB_DRIVER` 默认 postgres，MySQL 走独立 CI job `E2E (MySQL)`（T3-5） | [app_integration_test.go](../backend/internal/app/app_integration_test.go)、[e2e/main_test.go](../backend/e2e/main_test.go)、[ci.yml](../.github/workflows/ci.yml) |
-| 语句超时 | PG 已下发 `statement_timeout`；MySQL 未实现 | [postgres.go](../backend/internal/store/postgres.go)、[env-vars.md](env-vars.md) |
+| 语句超时 | PG 下发 `statement_timeout`；MySQL 经 DSN 参数下发 `max_execution_time` + `innodb_lock_wait_timeout`（T3-6） | [postgres.go](../backend/internal/store/postgres.go)、[mysql.go](../backend/internal/store/mysql.go)、[env-vars.md](env-vars.md) |
 | MySQL bun 方言 | 已验证：无 `RETURNING`/`ILIKE`；客户端 UUID、`CURRENT_TIMESTAMP(6)`、1062→`ErrAlreadyExists`、1213 重试、JSON 绑定均在 bun 路径经 T3-1 spike 与 T3-3 conformance 双跑实测（含转义与 collation 口径） | [db-raw-sql-ledger.md](db-raw-sql-ledger.md) 方言相关节、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
 | 文档/工具链 | README、architecture、tech guide、examples、Makefile、CI、lint、rename 脚本已去 sqlc/双池口径；raw SQL 台账已收敛为 bunstore + test-only upsert；历史研究文档保留 | [README.md](../README.md)、[ci.yml](../.github/workflows/ci.yml)、[.golangci.yml](../backend/.golangci.yml) |
 
@@ -150,6 +150,14 @@
     - 验证（本地，无 Docker）：临时 MySQL 8.4.13 经 `factory.Open` 实测会话变量 250/1、cross join 3024@250ms、锁定读 3024@252ms、被锁 DML 1205@1.004s；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿（scratch 探针包在证据后删除）。
     - CI 验证：run 48479010452（`d0064fd`）6 个 job 全绿；integration job 的 `Integration tests (repo factory / MySQL)` 步骤实跑三条边界断言（3024 扫描读 / 3024 锁定读 / 1205 被锁 DML），并覆盖修订后的 `holdRowLock`（`db.BeginTx` + cleanup 显式 `Rollback`，不依赖池关闭兜底——pinned go-sql-driver `ResetSession` 不回滚残留事务）。
 - [ ] **T3-7（P2）清理 mysql 手写实现与驱动特化测试**：删除生产实现与对应集成测试；dbparity 保持原处；迁移升级回放与 upsert 探针保留，迁入 `conformance/mysqlharness`（ADR 0002 决策 4）。
+  - 落地（2026-12-10，待 CI）：
+    - 删除 `backend/internal/repo/mysql`（生产实现 + 集成测试）。原 23 个驱动特化用例中 20 个已被共享 conformance 语义覆盖，随包删除（D5 关闭：T3-3/T3-5 已绿）。
+    - 迁入 `conformance/mysqlharness`：迁移升级回放（`migrations_test.go`，3 个用例 + 黄金表路径同步，`testMigrationDSN` 由 harness 从 `StartMySQL` 的 `MigrationDSN` 注入）、bun upsert 探针（`upsert_test.go`）。
+    - 超出字面「只留迁移/upsert」的保留项：conformance 包注释明确委托给驱动包的 3 个引擎细节断言（`TestTimestampsUseUTC`/`TestCheckConstraints`/`TestIdentityCaseSensitivity`）迁为 `engine_details_test.go`，跑在 bun 单实现上——直接删除会让这些行为静默失去测试。
+    - harness 收敛为 bun 单实现：TestMain 不再构造 legacy Store，harness 拥有共享句柄与 bun 句柄（`NewBorrowed` + 单次 `testBunDB.Close`）；conformance 从 legacy+bun 双跑收敛为仅 `bun`；借用方 Close 语义仍由 bunstore 单测（`ownsDB`）锁定。
+    - 工具链：CI `mysql-integration` 步骤与 Makefile `test-integration` 只跑 mysqlharness；`constraints_test` 移除指向已删包的合成用例（子包禁令由通用规则覆盖）。
+    - 文档：[db-raw-sql-ledger.md](db-raw-sql-ledger.md)（legacy 段落删除、upsert 探针新路径）、examples 与[技术学习指南](tech-learning-guide.md)的「MySQL 手写」表述、ADR 0002 修订。
+    - 验证（本地，无 Docker）：临时 MySQL 8.4.13 上以 scratch 包原样复制 harness 四个测试文件（仅替换 TestMain 为 env DSN + `NormalizeMySQLDSN`，证据后删除）实测：conformance `bun` 全量（Users/OAuth/tx/Todos/Audit）PASS、3 个引擎细节断言 PASS、迁移回放 3 用例 PASS、upsert 探针 PASS；gofmt/build/vet(`-tags=integration`)/unit/lint 双模式全绿。（scratch 首跑因 DSN 缺 `time_zone` 出现 8h 漂移——真实 harness 由 `NormalizeMySQLDSN` 保证，非代码缺陷。）
 
 ## Phase 4：迁移标准化（Phase D，独立立项）
 

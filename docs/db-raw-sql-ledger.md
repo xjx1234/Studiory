@@ -1,13 +1,13 @@
 # raw SQL 台账（bunstore users/OAuth/Audit/Todos + test-only upsert）
 
-- 状态：随 Step 3/4 维护；T2-0 起方言片段由 `dialect_*.go` 提供，T2-1/T2-2 起 bun 承载 Audit/Todos；T2-6 删除 sqlc 与 `repo/pg` 后，本台账收敛为 bunstore 生产片段 + test-only upsert 探针，MySQL 方言接入点见方言表
+- 状态：随 Step 3/4 维护；T2-0 起方言片段由 `dialect_*.go` 提供，T2-1/T2-2 起 bun 承载 Audit/Todos；T2-6 删除 sqlc 与 `repo/pg`，T3-7 删除手写 `repo/mysql`——本台账现为 bunstore 生产片段 + test-only upsert 探针，MySQL 方言接入点见方言表
 - 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[ADR 0002](adr/0002-bun-step3-4-boundaries.md)、[多数据库支持方案](db-strategy-proposal.md)
 
 ## 口径
 
 - **整段 SQL 逃逸**：`NewRaw` 或绕过查询构造器直接 `Exec` 完整 SQL。生产 `bunstore` 不使用，
-  复核命令见下。手写 MySQL legacy 在 T3 迁移前仍是生产路径，它本身不走 bun，不属于「逃逸」口径；
-  其行为由 conformance 与 T3-1 spike 固定，本表不再逐条登记（T3-7 删除该实现）。
+  复核命令见下。手写 MySQL legacy 已随 T3-7 删除（其历史行为由 conformance 与 T3-1 spike 固定，
+  本表从未逐条登记）。
 - **SQL 片段**：传给 bun 查询构造器的 SQL 字符串（`Where`/`Set`/`Join`/`On`/`Order`/`For`/`Returning`/`Column`）。
   本文件逐条登记，不把方言片段静默计入 0。T2-0 起生产 bunstore 不再使用 `Returning`；
   `updatedAtExpr`/`likeOp`/`ciEqCond` 返回的片段与 `type:` tag 的 DML 编码由方言实现/审计，单列一节登记。
@@ -22,7 +22,7 @@
 grep -RnE '(\.|^[[:space:]]+)(Where|Set|Join|On|Order|For|Returning|Column)\(' \
   backend/internal/repo/bunstore \
   backend/internal/repo/conformance/pgharness/upsert_test.go \
-  backend/internal/repo/mysql/bun_upsert_integration_test.go
+  backend/internal/repo/conformance/mysqlharness/upsert_test.go
 
 # 整段 SQL 逃逸应为空
 grep -RnE 'NewRaw' backend/internal/repo/bunstore
@@ -123,18 +123,15 @@ T3-2 已实现 `factory.Open` MySQL 分支的 `verifyMySQLSessionMode`（DB 往�
 | 位置 | 片段 | 方言 | 说明 |
 |------|------|------|------|
 | [`conformance/pgharness/upsert_test.go`](../backend/internal/repo/conformance/pgharness/upsert_test.go) | `CONFLICT (phone) DO UPDATE SET nickname = EXCLUDED.nickname` / `Returning("id, nickname")` | PG | 验证 bun `ON CONFLICT` 可用；不进入 `repo.UserRepo` 契约 |
-| [`mysql/bun_upsert_integration_test.go`](../backend/internal/repo/mysql/bun_upsert_integration_test.go) | `DUPLICATE KEY UPDATE nickname = VALUES(nickname)` | MySQL | 验证 bun `ON DUPLICATE KEY` 可用；`VALUES()` 在 MySQL 8.0.20+ 已标记弃用但仍可用，接入生产 upsert 时再按目标版本决定是否换别名语法 |
+| [`conformance/mysqlharness/upsert_test.go`](../backend/internal/repo/conformance/mysqlharness/upsert_test.go) | `DUPLICATE KEY UPDATE nickname = VALUES(nickname)` | MySQL | 验证 bun `ON DUPLICATE KEY` 可用；`VALUES()` 在 MySQL 8.0.20+ 已标记弃用但仍可用，接入生产 upsert 时再按目标版本决定是否换别名语法 |
 
 ## 错误归一
 
 - no rows → `repo.ErrNotFound`（共享逻辑，[`bunstore/store.go`](../backend/internal/repo/bunstore/store.go) `wrapErr`）；
   唯一键冲突 → `repo.ErrAlreadyExists`，判定收口在 `dialect.uniqueViolation`（PG 实现在
   [`dialect_pg.go`](../backend/internal/repo/bunstore/dialect_pg.go) 判 `23505`），共享文件不再出现引擎条件。
-- MySQL legacy（T3 迁移前仍是生产实现）：[`mysql/store.go`](../backend/internal/repo/mysql/store.go) `wrapErr` 把
-  `sql.ErrNoRows` → `ErrNotFound`、`1062` → `ErrAlreadyExists`；Todos Delete 以 `RowsAffected == 0` 判不存在；
-  Audit Create 不包装。该实现随 T3-7 删除，届时本节只保留 bunstore 口径。
 - bun Audit Create 同样不包装错误（append-only 写，无 not-found 语义），不经过 `wrapErr`。
 - bun Todos：`GetByIDAndUserID` 与 Create/Update 的回查经 `wrapErr`（no rows → `ErrNotFound`）；
   Delete 用 `RowsAffected == 0`；Count/List 错误不包装（无 not-found 语义，与 legacy 一致）。
-- MySQL `1062` 的归一：bun 侧只需在 `dialect_mysql.go` 的 `uniqueViolation` 判 `1062`，共享 `wrapErr` 不改；legacy MySQL 行为不变。
+- MySQL `1062` 的归一：`dialect_mysql.go` 的 `uniqueViolation` 判 `1062`，共享 `wrapErr` 不改。
 - `repo.ErrLastAdmin` 由 `lockActiveAdminIDs` 之后的守卫逻辑产生，不是数据库错误码。

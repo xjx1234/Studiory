@@ -8,6 +8,7 @@
 - 修订：2026-12-10 按 T3-4 实施：工厂 MySQL 分支改为 `store.NewMySQL` → `bun.NewDB` → `bunstore.New`（生产由 `New` 拥有句柄，`NewBorrowed` 仅测试）；`impl` label 取值随生产实现统一为 `bun`；手写 mysql 实现退出生产装配，文件与驱动特化测试保留为引擎 oracle（D5：删除须在 T3-3/T3-5 绿后，归 T3-7）。
 - 修订：2026-12-10 按 T3-5 实施：e2e 经 `E2E_DB_DRIVER` 参数化（默认 postgres；MySQL 复用 `StartMySQL` 已归一的 DSN），审计直查断言按驱动选择占位符与列文本转换；app 启动链与 HTTP e2e 在 MySQL+Redis 上新增独立 CI job（G4 的 app/e2e 半边；「正式支持」仍待 T3-6 语句超时结论）。
 - 修订：2026-12-10 按 T3-6 实施：`DB_STATEMENT_TIMEOUT` 在 MySQL 下经 DSN 参数映射为会话 `max_execution_time`（毫秒，只读 SELECT；实测锁定读的锁等待同样受约束，3024）与 `innodb_lock_wait_timeout`（向上取整到秒、最少 1s，DML 锁等待兜底 1205）；`0` 维持不设置。请求级 ctx 取消不中止服务端执行（阻塞语句持续到锁等待结束，最坏为该预算；期间锁若释放，已取消请求的 DML 仍会提交），边界写入 [env-vars](../env-vars.md)；D4 结论见「待验证」T3-6 段。
+- 修订：2026-12-10 按 T3-7 实施：删除手写 mysql 实现（`internal/repo/mysql`）及驱动特化测试——D5 关闭（T3-3/T3-5 已绿）；conformance harness 只跑 bun 单实现（`legacy` 子测试移除）；迁移升级回放、bun upsert 探针迁入 `conformance/mysqlharness`，conformance 与 dbparity 明确不覆盖的 3 个引擎细节断言（UTC 时间戳、CHECK 约束、身份大小写）一并迁入，避免删除时覆盖静默丢失。「正式支持」表述收口仍归 T4-2。
 - 相关：[ADR 0001](0001-bun-step2-slice.md)、[多数据库迁移待办](../db-migration-todos.md)、[多数据库支持方案](../db-strategy-proposal.md)、[raw SQL 台账](../db-raw-sql-ledger.md)
 
 ## 背景

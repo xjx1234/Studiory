@@ -204,7 +204,7 @@ func UserIDField(userID string) zap.Field {
 
 ### 1.7 Store 模式与事务
 
-`internal/repo/bunstore` 是 Repo 层的统一实现（PostgreSQL 走 bun；MySQL 侧仍是 `internal/repo/mysql` 手写 SQL）。`Store` 持有句柄与方言策略，方言差异全部收在 `dialect_*.go`，共享文件没有引擎条件分支：
+`internal/repo/bunstore` 是 Repo 层的统一实现（PostgreSQL 与 MySQL 都走 bun，T3-7 起不再有手写实现）。`Store` 持有句柄与方言策略，方言差异全部收在 `dialect_*.go`，共享文件没有引擎条件分支：
 
 ```go
 type Store struct {
