@@ -602,13 +602,13 @@ return count
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  E2E 测试 (e2e/)                                      │  真实 PG + Redis 容器
+│  E2E 测试 (e2e/)                                      │  真实 PG/MySQL + Redis 容器
 │  测试完整 HTTP 请求链路：注册→登录→CRUD→登出             │  整个 app.New() 启动
 ├─────────────────────────────────────────────────────┤
 │  Handler 集成测试 (internal/http/*_test.go)            │  fake service + httptest
 │  测试路由、中间件、请求绑定、响应格式                    │  不启动真实服务
 ├─────────────────────────────────────────────────────┤
-│  仓库集成测试 (internal/repo/conformance/pgharness/)   │  testcontainers 真实 PG
+│  仓库集成测试 (internal/repo/conformance/)             │  testcontainers 真实 PG/MySQL
 │  测试 SQL 正确性、事务、约束冲突                        │  直接操作 DB
 ├─────────────────────────────────────────────────────┤
 │  单元测试 (service/*_test.go 等)                       │  fake repo + miniredis
@@ -712,27 +712,31 @@ func TestUserRepo_CreateAndGet(t *testing.T) {
 
 ### 4.4 E2E 测试：全链路
 
-`e2e/main_test.go` 启动完整的 `app.New()`：
+`e2e/main_test.go` 启动完整的 `app.New()`（数据库由 `E2E_DB_DRIVER` 选择，默认 postgres）：
 
 ```go
 func TestMain(m *testing.M) {
-    // 启动真实 PG + Redis 容器
-    pgEnv, _ := integration.StartPostgres(ctx)
+    // 按 E2E_DB_DRIVER 启动真实数据库容器（postgres / mysql）+ Redis 容器
+    driver := os.Getenv("E2E_DB_DRIVER")
+    // postgres: integration.StartPostgres(ctx).DSN
+    // mysql:    integration.StartMySQL(ctx).DSN（已归一化 parseTime/loc/time_zone）
     redisEnv, _ := integration.StartRedis(ctx)
 
     // 用 app.New() 构建完整应用（与生产一致）
-    cfg := testConfig(pgEnv.DSN, redisEnv.URL)
+    cfg := testConfig(driver, databaseURL, redisEnv.URL)
     a, _ := app.New(ctx, cfg, zap.NewNop())
     e2eRouter = a.Router
 
     code := m.Run()
 
     a.Close()
-    pgEnv.Close(ctx)
+    closeDB(ctx)
     redisEnv.Close(ctx)
     os.Exit(code)
 }
 ```
+
+本地运行：`make test-e2e`（默认 PostgreSQL）或 `E2E_DB_DRIVER=mysql make test-e2e`（MySQL），两者都需要本机 Docker。CI 上 PG 走 integration job 的 e2e step，MySQL 走独立 `E2E (MySQL)` job。
 
 E2E 测试用 `httptest` 发送真实 HTTP 请求：
 

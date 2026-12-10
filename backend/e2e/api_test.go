@@ -208,8 +208,24 @@ func TestAdminUsersFlow(t *testing.T) {
 		`{"role": "user"}`, `{"role": "admin"}`)
 }
 
+// auditQuery 返回审计直查 SQL，按驱动选择方言细节：占位符（PG `$N` / MySQL `?`）
+// 与列文本转换（PG `::text` / MySQL `CAST AS CHAR`），后续加断言场景只改这一处。
+func auditQuery(driver string) string {
+	if driver == factory.DriverMySQL {
+		return `SELECT CAST(operator_id AS CHAR), CAST(before_value AS CHAR), CAST(after_value AS CHAR)
+		   FROM admin_audit_logs
+		  WHERE action = ? AND target_id = ?
+		  ORDER BY created_at DESC
+		  LIMIT 1`
+	}
+	return `SELECT operator_id::text, before_value::text, after_value::text
+		   FROM admin_audit_logs
+		  WHERE action = $1 AND target_id = $2
+		  ORDER BY created_at DESC
+		  LIMIT 1`
+}
+
 // assertAdminAudit 经 app 持有的 SQLDB 直查审计表，验证一次审计写入。
-// 列文本转换与占位符是引擎方言：PG 用 ::text + $N，MySQL 用 CAST AS CHAR + ?；
 // 夹具只含单键 map，避免多键顺序与格式差异；before/after 用 NullString 区分
 // SQL NULL 与 JSON null（后者文本为 "null"）。
 func assertAdminAudit(t *testing.T, operatorID, targetID, action, wantBefore, wantAfter string) {
@@ -220,19 +236,7 @@ func assertAdminAudit(t *testing.T, operatorID, targetID, action, wantBefore, wa
 		before      sql.NullString
 		after       sql.NullString
 	)
-	query := `SELECT operator_id::text, before_value::text, after_value::text
-		   FROM admin_audit_logs
-		  WHERE action = $1 AND target_id = $2
-		  ORDER BY created_at DESC
-		  LIMIT 1`
-	if e2eDBDriver == factory.DriverMySQL {
-		query = `SELECT CAST(operator_id AS CHAR), CAST(before_value AS CHAR), CAST(after_value AS CHAR)
-			   FROM admin_audit_logs
-			  WHERE action = ? AND target_id = ?
-			  ORDER BY created_at DESC
-			  LIMIT 1`
-	}
-	err := e2eApp.SQLDB.QueryRowContext(context.Background(), query, action, targetID).
+	err := e2eApp.SQLDB.QueryRowContext(context.Background(), auditQuery(e2eDBDriver), action, targetID).
 		Scan(&gotOperator, &before, &after)
 	if err != nil {
 		t.Fatalf("query admin_audit_logs: %v", err)
