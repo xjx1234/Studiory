@@ -5,11 +5,13 @@ package factory
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"backend/internal/testutil/integration"
 
+	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 )
@@ -143,4 +145,27 @@ func TestFactoryMySQL(t *testing.T) {
 	if err := opened.SQLDB.PingContext(ctx); err == nil {
 		t.Fatal("db ping after Close: expected error")
 	}
+
+	// T3-2 sql_mode 守卫：默认 mode 的放行已由上方的成功 Open 覆盖；
+	// 这里通过 DSN 把会话 sql_mode 注入 NO_BACKSLASH_ESCAPES，启动必须失败。
+	brokenDSN, err := dsnWithSQLMode(env.DSN, "NO_BACKSLASH_ESCAPES")
+	if err != nil {
+		t.Fatalf("build sql_mode dsn: %v", err)
+	}
+	if _, err := Open(ctx, Options{Driver: DriverMySQL, DatabaseURL: brokenDSN}, zap.NewNop()); err == nil {
+		t.Fatal("open with NO_BACKSLASH_ESCAPES: expected start-up failure")
+	} else if !strings.Contains(err.Error(), "NO_BACKSLASH_ESCAPES") {
+		t.Fatalf("unexpected error for broken sql_mode: %v", err)
+	}
+}
+
+// dsnWithSQLMode 在 DSN 参数里注入会话 sql_mode（go-sql-driver 对未知参数
+// 逐连接执行 SET <param> = <value>，值是字面量、需自带引号）。
+func dsnWithSQLMode(dsn, mode string) (string, error) {
+	cfg, err := drivermysql.ParseDSN(dsn)
+	if err != nil {
+		return "", err
+	}
+	cfg.Params["sql_mode"] = "'" + mode + "'"
+	return cfg.FormatDSN(), nil
 }

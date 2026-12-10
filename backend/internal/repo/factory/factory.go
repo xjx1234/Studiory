@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"backend/internal/repo"
@@ -51,6 +52,10 @@ func Open(ctx context.Context, opts Options, log *zap.Logger) (*DB, error) {
 	case DriverMySQL:
 		db, err := store.NewMySQL(ctx, opts.DatabaseURL, mysqlOptions(opts), log)
 		if err != nil {
+			return nil, err
+		}
+		if err := verifyMySQLSessionMode(ctx, db); err != nil {
+			_ = db.Close()
 			return nil, err
 		}
 		return &DB{Storage: mysqlrepo.NewStore(db), SQLDB: db}, nil
@@ -102,6 +107,22 @@ func mysqlOptions(opts Options) store.MySQLOptions {
 		ConnMaxIdleTime: opts.ConnMaxIdleTime,
 		ConnMaxLifetime: opts.ConnMaxLifetime,
 	}
+}
+
+// verifyMySQLSessionMode 校验会话 sql_mode 不含 NO_BACKSLASH_ESCAPES（T3-1 硬前置）：
+// bun 的 mysqldialect 对字符串/JSON 字面量只做 ' 与 \ 双写转义，该 mode 打开时
+// 反斜杠不再转义，含反斜杠的入参会被静默写坏。连接由 DSN 参数/全局默认统一建立，
+// 抽查一个连接即可 fail-fast，不做运行期降级。只查这一项——ANSI_QUOTES 等
+// 不影响 appender 转义口径。
+func verifyMySQLSessionMode(ctx context.Context, db *sql.DB) error {
+	var mode string
+	if err := db.QueryRowContext(ctx, "SELECT @@sql_mode").Scan(&mode); err != nil {
+		return fmt.Errorf("读取 MySQL sql_mode 失败: %w", err)
+	}
+	if strings.Contains(strings.ToUpper(mode), "NO_BACKSLASH_ESCAPES") {
+		return fmt.Errorf("MySQL sql_mode 含 NO_BACKSLASH_ESCAPES（当前 %q）：bun 字符串/JSON 转义依赖反斜杠模式，拒绝以该配置启动", mode)
+	}
+	return nil
 }
 
 // Close 关闭底层连接；两种驱动的 Storage.Close 都会释放各自句柄。
