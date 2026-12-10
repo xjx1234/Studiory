@@ -11,10 +11,10 @@ import (
 
 	"backend/internal/repo"
 	"backend/internal/repo/bunstore"
-	mysqlrepo "backend/internal/repo/mysql"
 	"backend/internal/store"
 
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/mysqldialect"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"go.uber.org/zap"
 )
@@ -50,15 +50,7 @@ func Open(ctx context.Context, opts Options, log *zap.Logger) (*DB, error) {
 	case "", DriverPostgres:
 		return openPostgres(ctx, opts, log)
 	case DriverMySQL:
-		db, err := store.NewMySQL(ctx, opts.DatabaseURL, mysqlOptions(opts), log)
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyMySQLSessionMode(ctx, db); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-		return &DB{Storage: mysqlrepo.NewStore(db), SQLDB: db}, nil
+		return openMySQL(ctx, opts, log)
 	default:
 		return nil, fmt.Errorf("不支持的数据库驱动 %q（可选：%s、%s）", opts.Driver, DriverPostgres, DriverMySQL)
 	}
@@ -76,6 +68,24 @@ func openPostgres(ctx context.Context, opts Options, log *zap.Logger) (*DB, erro
 
 	return &DB{
 		Storage: bunstore.New(bun.NewDB(sqlDB, pgdialect.New()), bunstore.Postgres()),
+		SQLDB:   sqlDB,
+	}, nil
+}
+
+// openMySQL 装配单池 bun Storage：store.NewMySQL → sql_mode 门禁 → bun.NewDB → bunstore.New，
+// 句柄由 bunstore.New 拥有并关闭（ADR 0002 决策 5）。
+func openMySQL(ctx context.Context, opts Options, log *zap.Logger) (*DB, error) {
+	sqlDB, err := store.NewMySQL(ctx, opts.DatabaseURL, mysqlOptions(opts), log)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyMySQLSessionMode(ctx, sqlDB); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+
+	return &DB{
+		Storage: bunstore.New(bun.NewDB(sqlDB, mysqldialect.New()), bunstore.MySQL()),
 		SQLDB:   sqlDB,
 	}, nil
 }

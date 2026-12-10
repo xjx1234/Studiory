@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/repo/bunstore"
 	"backend/internal/testutil/integration"
 
 	drivermysql "github.com/go-sql-driver/mysql"
@@ -133,6 +134,10 @@ func TestFactoryMySQL(t *testing.T) {
 
 	if opened.Storage == nil || opened.SQLDB == nil {
 		t.Fatalf("mysql handles = storage:%v sqldb:%v", opened.Storage != nil, opened.SQLDB != nil)
+	}
+	// T3-4 验收：MySQL 生产装配与 PG 同为 bunstore 单池。
+	if _, ok := opened.Storage.(*bunstore.Store); !ok {
+		t.Fatalf("mysql storage = %T, want *bunstore.Store", opened.Storage)
 	}
 	if got := opened.SQLDB.Stats().MaxOpenConnections; got != 3 {
 		t.Fatalf("MaxOpenConnections = %d, want 3", got)

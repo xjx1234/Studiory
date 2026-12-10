@@ -92,12 +92,8 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	if cfg.MetricsEnabled {
 		m := metrics.New()
 		if sqlDB != nil {
-			// PG 下 SQLDB 是 bun 单池；MySQL 下单池是手写 legacy 实现。
-			sqlImpl := "bun"
-			if cfg.DBDriver == storagefactory.DriverMySQL {
-				sqlImpl = "legacy"
-			}
-			prometheus.WrapRegistererWith(prometheus.Labels{"impl": sqlImpl}, m.Registerer()).
+			// 两种驱动的生产实现都是 bunstore 单池，impl 恒为 bun；label 保留以兼容既有看板（T2-5 决策）。
+			prometheus.WrapRegistererWith(prometheus.Labels{"impl": "bun"}, m.Registerer()).
 				MustRegister(metrics.NewSQLDBCollector(sqlDB))
 		}
 		m.Registerer().MustRegister(metrics.NewRedisCollector(rdb))
