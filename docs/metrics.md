@@ -70,6 +70,21 @@ metrics:
   方案见 [ADR 0002 修订](adr/0002-bun-step3-4-boundaries.md)，属于后续治理项，不在过渡指标内。
 - 只在 `metrics.enabled=true` 时装配；关闭指标时传 nil observer，业务逻辑不受影响。
 
+告警示例（`for: 10m` 让告警只覆盖**持续**失败；单次失败不打扰，但仍要按下方「处置」补录）：
+
+```yaml
+- alert: AdminAuditWriteFailed
+  expr: sum by (reason) (increase(admin_audit_write_failed_total[5m])) > 0
+  for: 10m
+  annotations:
+    summary: "后台审计写入持续失败（{{ $labels.reason }}）"
+    description: "变更已生效但审计未落库：按服务端日志补录（见 docs/metrics.md「审计写入」处置）"
+```
+
+**处置**：任何非 0（含单次）都存在「变更已生效但无审计记录」的窗口——按 `LogInternal` 日志
+（`write audit log` / `write audit log: invalid actor id`，带 request_id、操作者与目标）检索补录；
+`invalid_actor` 还要回溯调用链，说明上游传入了非法的操作者 ID。
+
 ### SQL 连接池（database/sql，两种驱动均为 bun 单池）
 
 | 指标 | 类型 | 说明 |

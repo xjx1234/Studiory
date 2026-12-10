@@ -101,6 +101,10 @@ make run
 | `SERVER_SEND_CODE_REQUEST_TIMEOUT` | 可选；一旦设置须满足 `app.request_timeout` ≤ 该值 ≤ `app.write_timeout`（见下方「HTTP Server 超时」） |
 | `SMTP_DIAL_TIMEOUT` / `SMTP_SEND_TIMEOUT` | 配置了 `SMTP_HOST` 时均须 > 0，且两者之和 < 发码请求预算（见下方） |
 
+> **升级提示：`OAUTH_WECHAT_APP_SECRET` 已移除。** 旧部署的 yaml / Secret 里如果还留着该键，可直接删除：
+> 配置加载按显式键名读取，不再读取该项，不会报错、也不影响启动。微信登录只使用 `OAUTH_WECHAT_APP_ID`
+> （`access_token + open_id` 校验），不再有 code 换 token 的预留位。
+
 ### HTTP Server 超时
 
 `http.Server` 的四项超时由 `app.*_timeout` 配置（环境变量 `SERVER_*_TIMEOUT`），默认值见 `config/base.yaml`：

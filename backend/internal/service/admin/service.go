@@ -326,6 +326,7 @@ func (s *adminServiceImpl) revokeAccessTokens(ctx context.Context, userID string
 // 可改为与业务变更同事务（fail-closed），届时需要 repo 层提供事务句柄。
 func (s *adminServiceImpl) recordAudit(ctx context.Context, actingUserID string, targetID uuid.UUID, action string, before, after map[string]string) {
 	if s.audit == nil {
+		// 未注入审计仓库 = 显式未启用审计（单测/最小化装配），并非写入丢失；生产装配必注入（app.go WithAuditRepo）。
 		return
 	}
 
