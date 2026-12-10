@@ -373,6 +373,24 @@ CI 的 `Migrations` workflow 会以**最早可达**的 `migrations-baseline-*` t
 回滚/重放迁移无法被任何检查发现，等于绕过本闸门。确需回滚时先确认目标提交是已发布的 tag 或当前
 `main` 的祖先。
 
+### 声明式 schema 与漂移检查
+
+[`backend/schema/`](../backend/schema/README.md) 用声明的 SQL 文件（`postgres.sql` / `mysql.sql`）
+表达「迁移链在 HEAD 的期望结构」。**执行引擎不变**——生产/测试仍由 golang-migrate 执行迁移；
+声明文件只用于两件事：
+
+- **漂移检查（CI `Migrations` workflow 的 `drift` job）**：先用 golang-migrate 把迁移链真实回放到
+  PG/MySQL 服务容器，再用 `atlas schema diff` 与声明比对；改了声明没生成迁移、或手写迁移含结构
+  变更却没同步声明，都会失败并打印差异语句。本地等价检查：`make schema-drift`（两库需先迁到 HEAD，
+  连接串可用 `PG_URL` / `PG_DEV_URL` / `MYSQL_URL` / `MYSQL_DEV_URL` 覆盖）。
+- **迁移生成**：改完声明后运行 `make schema-gen NAME=<slug> DB_DRIVER=<postgres|mysql>`，按下一个
+  六位序号生成 `*.up.sql` / `*.down.sql`（up = 库→声明，down = 声明→库），人工评审后提交。
+
+维护口径与**手写迁移（数据清洗/预检类，不参与生成）清单**见
+[backend/schema/README.md](../backend/schema/README.md)。要点：纯数据迁移回放后结构不变，漂移检查
+自然通过；含结构变更的手写迁移必须把结构同步进声明。Atlas 版本以
+[`.github/workflows/migrations.yml`](../.github/workflows/migrations.yml) 的 `ATLAS_VERSION` 为单一来源。
+
 ## 四、Kubernetes 部署示例
 
 示例清单位于 [`deploy/k8s/`](../deploy/k8s/)，包含 Deployment（探针 + 资源限制 + 优雅下线 + 反亲和）、Service、ConfigMap（非敏感配置）、Ingress（域名 + TLS）、PodDisruptionBudget、ServiceMonitor（可选）、迁移 Job 与 Secret 模板。
