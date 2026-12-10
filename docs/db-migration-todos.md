@@ -1,6 +1,6 @@
 # 多数据库迁移待办（Step 2 后审计）
 
-- 状态：迁移进行中（2026-12-09，修订 4；初始审计快照 2026-12-08）
+- 状态：迁移进行中（2026-12-10，修订 5；初始审计快照 2026-12-08）
 - 现状矩阵基线：`main @ c5ef5dc`（T2-0..T2-6 完成），CI run 48240666238 五个 job 全绿
 - 范围：完成 bun 四步计划的 Step 3/4 与 Phase D 前置；不改 `repo.Storage`、service/handler 行为；不含 KV/Mongo
 - 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[ADR 0002](adr/0002-bun-step3-4-boundaries.md)、[多数据库支持方案](db-strategy-proposal.md)、[选型短评](db-layer-selection-brief.md)、[raw SQL 台账](db-raw-sql-ledger.md)
@@ -84,14 +84,26 @@
 
 ## Phase 3：MySQL 单实现 + 正式支持门槛
 
-- [ ] **T3-1（P0）方言 spike（时间盒 1 天，硬门禁）**：按台账方言表验证 bun `mysqldialect`：客户端 UUID、无 `RETURNING` 的插入/回查、UUID 扫描、`CURRENT_TIMESTAMP(6)`、JSON 类型/读写、`ILIKE`→`LIKE`、1062 归一、LastAdmin 死锁/隔离、借用连接的 Close 语义。
+- [x] **T3-1（P0）方言 spike（时间盒 1 天，硬门禁）**：按台账方言表验证 bun `mysqldialect`：客户端 UUID、无 `RETURNING` 的插入/回查、UUID 扫描、`CURRENT_TIMESTAMP(6)`、JSON 类型/读写、`ILIKE`→`LIKE`、1062 归一、LastAdmin 死锁/隔离、借用连接的 Close 语义。
   - 同时验证 **id 与零值**：MySQL 的 users/user_oauth/todos/admin_audit_logs 主键都无库默认；若 bun 把零值 UUID 写进 INSERT，会得到全零主键。必须确认客户端 UUID 显式写入与回查。
   - 同时验证 **UPDATE 0 行受影响 ≠ 不存在**：legacy 的 users/todos 更新都是「Exec 后回查」，只有 CAS 用 `RowsAffected`；值未变化的 no-op 更新必须返回行，而不是 `ErrNotFound`。
   - 同时验证 **JSON `type:` tag 的 MySQL 侧**：PG 侧 T2-1 已实测该 tag 参与 DML 编码（模型用 `json.RawMessage` 透传，见台账）；T3-1 确认 `mysqldialect` 对 `type:json/jsonb` 的内联格式化与 tag 值适用性。验收不只看 `AppendJSON` 是否存在，还要验**转义正确性**——含单引号、反斜杠、控制字符的 JSON 值各写一条，读回文本与 PG 落库一致（`exists ≠ escape correctness`）；若需方言模型接缝，记录方案后再进 T3-2。
   - 验收：每项 pass/fail 有测试或命令证据；任一门禁失败即停止，记录后回到 ADR 决策。
+  - **落地（2026-12-10，本机临时 MySQL 8.4 实例；临时 integration 测试证据采集后已删除）：九项全部 pass。**
+    - 客户端 UUID / 无 `RETURNING`：生成 SQL 为 `INSERT INTO users (...) VALUES ('<uuid>', ...)`；`CHAR(36)` 中即 UUID 文本，`uuid.UUID` 扫描回读一致，库默认 `status`、`created_at`（UTC 读回）正常。
+    - 零值 UUID：DB **不拒绝**全零主键（静默落库）→ 不变量只能靠构造侧；已核实 bunstore 四个 Create 均在行构造时 `uuid.New()`。
+    - UPDATE no-op：MySQL `RowsAffected` 是 changed-rows，`SET title = title` 返回 0 而行仍在 → 「Exec 后回查」是硬要求；`CURRENT_TIMESTAMP(6)` 微秒增量实测。
+    - JSON 转义：单引号/反斜杠/`\n`/`\t`/NUL/双引号/unicode/组合共 7 组写读语义一致（`JSON_UNQUOTE(JSON_EXTRACT(...))` 与 bun Scan 两路各自验证）。**硬前置：`sql_mode` 不得含 `NO_BACKSLASH_ESCAPES`**（`AppendJSON`/`AppendString` 的转义都依赖默认反斜杠 mode；坏 mode 会静默写坏含反斜杠的字符串入参）→ T3-2 在 `factory.Open` 的 MySQL 分支做 DB 往返校验（`mysqlDialect()` 纯构造器无 DB 访问，不承担），fail-fast。`nil` `json.RawMessage` 落 JSON null（`JSON_TYPE='NULL'`），不落 SQL NULL。
+    - 大小写：`email`/`phone`/`nickname` 为 ci 排序规则（`=`/`LIKE` 均大小写不敏感），`password_hash`/`role`/`status`/`provider`/`open_id` 为 `_bin`（精确匹配）；与 PG 语义对齐。
+    - 1062：bun Exec 原样保留 `*mysql.MySQLError`（users.phone 与 (provider,open_id) 唯一键均验证）→ 归一可直接 `errors.As`。
+    - 死锁/隔离：`RunInTx(LevelReadCommitted)` 实际生效（探针 `innodb_trx.trx_isolation_level='READ COMMITTED'`；`@@transaction_isolation` 是会话变量，驱动 `SET TRANSACTION ... LEVEL` 只作用下一事务，**不能拿它做探针**）；`FOR UPDATE` 阻塞实测；锁序反转稳定产生一次 1213，重试闭包成功后成功（重试=每次尝试新建 tx）。
+    - 借用 Close：`bun.DB.Close()` 关闭共享 `*sql.DB` → `NewBorrowed` 的 Close no-op 守卫必要。
+    - 接缝结论：**不需要方言模型接缝**（JSON 模型两方言一致）；T3-2 仅在 `factory.Open` 的 MySQL 分支新增 `sql_mode` 校验（DB 往返），不进模型。
+    - 可回放证据：`scripts/spike-mysql.sql`（一次性库自建自删，期望值内联；`mysql --default-character-set=utf8mb4 -h127.0.0.1 -u root < scripts/spike-mysql.sql`）。关键断言：`sql_mode` 门禁 → `PASS`；真实变更 `ROW_COUNT()=1`、同值再更 `=0` 且 `COUNT(*)=1`；零值 UUID INSERT 成功并回读全零串；JSON 三组 bun 内联形态 `JSON_UNQUOTE` 回读相等、`JSON_TYPE('null')='NULL'` 且非 SQL NULL；ci `josé=jose`、`'a '='a'`，`_bin` `ABC≠abc` 但 `'a '='a'`（PAD SPACE 对 `_bin` 同样生效）。布局注意：mysql 客户端把独立注释行当独立语句发送、会重置 `ROW_COUNT()`——断言必须紧贴写入语句（脚本头已注明）。
 - [ ] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、错误映射加 1062、显式 INSERT 列、JSON 类型/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
   - users/OAuth/Todos/Audit 全部走客户端 UUID + 显式列（ADR 0002 决策 3；PG 侧已由 T2-0 统一，不再依赖库默认）。
   - LastAdmin 死锁：以 legacy `retryOnDeadlock` 为 oracle——只重试 1213，不重试 1205；保持 `LevelReadCommitted`；PG 路径不重试。用 dialect 策略文件承载，不在 `withAdminTx` 内堆 `if driver == mysql`。
+  - MySQL 方言构造处校验 `@@sql_mode` 不含 `NO_BACKSLASH_ESCAPES`（T3-1 结论：`AppendJSON`/`AppendString` 的转义依赖默认 mode；不满足即返回错误，不降级）。
   - 1213 重试经 `runTx` 覆盖其全部使用方（`WithUserOAuthTx` + `withAdminTx`），不拆 `runAdminTx`：回调必须无 DB 外副作用。唯一生产调用方 login.go 的回调已核实为纯 DB（建 user + 绑 OAuth），重试安全；legacy MySQL 的 `WithUserOAuthTx` 不重试，bun 起统一重试属于接受的行为升级，须在 T3-2 实现说明里记录该差异。
 - [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, d Dialect)`；断言借用方 Close 不关闭共享句柄（由 harness/持有方关闭一次，避免双重关闭）。harness 位置按 ADR 0002 决策 4 落 `internal/repo/conformance/mysqlharness`，沿用 T1-3 的套件入口拆分/可选夹具。
 - [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。

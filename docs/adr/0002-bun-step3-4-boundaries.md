@@ -99,8 +99,8 @@ Step 2 后的审计（[迁移待办](../db-migration-todos.md)）确认三件事
 
 ## 待验证
 
-- MySQL spike：客户端 UUID 写入/回查、零值 id、UPDATE no-op、`CURRENT_TIMESTAMP(6)`、JSON 类型/读回、`LIKE` 大小写、1062、只重试 1213 的死锁策略、`FOR UPDATE` 与 `max_execution_time`/`innodb_lock_wait_timeout`/ctx 取消后的锁释放、借用连接 Close 语义。
-- JSON `type:` tag：`bun:"type:jsonb"` 是编译期 struct tag，无法按方言切换；已验证该 tag 参与 DML 编码（T2-1，pinned bun 源码 + conformance 实测，见[台账](../db-raw-sql-ledger.md)）。MySQL 侧对 `type:jsonb` 的内联格式化与转义正确性由 T3-1 验证；若需方言模型接缝，在 T3-2 前定。
+- MySQL spike：**已完成（T3-1，2026-12-10）**——客户端 UUID 写入/回查、零值 id（DB 静默接受，不变量在 `uuid.New()` 构造侧）、UPDATE no-op（changed-rows 语义，必须 Exec 后回查）、`CURRENT_TIMESTAMP(6)`、JSON 类型/读回与转义、`LIKE` 大小写（ci/`_bin` 分流）、1062（`*mysql.MySQLError` 保留）、`LevelReadCommitted` 生效（`innodb_trx` 探针；`@@transaction_isolation` 不可作探针）、`FOR UPDATE` 阻塞与锁序反转 1213（重试闭包成功）、借用连接 Close（`bun.DB.Close` 关闭共享池）。**仍未覆盖**：`max_execution_time`、`innodb_lock_wait_timeout` 与 ctx 取消后的锁释放（归 T3-6/T3-3 验收）。证据见 [todos](../db-migration-todos.md) T3-1 落地段。
+- JSON `type:` tag：`bun:"type:jsonb"` 是编译期 struct tag，无法按方言切换；已验证该 tag 参与 DML 编码（T2-1，pinned bun 源码 + conformance 实测，见[台账](../db-raw-sql-ledger.md)）。**T3-1 结论：不需要方言模型接缝**（`type:jsonb` + `json.RawMessage` 两方言一致）；转义正确性依赖 `sql_mode` 无 `NO_BACKSLASH_ESCAPES`，T3-2 在 `factory.Open` 的 MySQL 分支做 DB 往返校验（纯构造器无 DB 访问），不满足即 fail-fast；`nil` `json.RawMessage` 落 JSON null 而非 SQL NULL。
 - PG 单池：`statement_timeout`、`MinConns <= MaxConns`、`database_sql_*` 指标。
 - Audit JSON：nil map → JSON null（文本 `"null"`）与 SQL NULL 的区分；单键/逐 key 文本断言。
 - harness 外迁：双 tag 构建/lint、CI 步骤路径、每引擎一个 TestMain。

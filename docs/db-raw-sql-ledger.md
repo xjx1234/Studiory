@@ -68,6 +68,14 @@ grep -RnE 'CURRENT_TIMESTAMP|ILIKE|lower\(' backend/internal/repo/bunstore/diale
 | `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn`、`todo_repo.go` `Update` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr` | MySQL 覆盖方法返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
 | 写入路径（`Create`/`CreateOAuth`/`updateUserOn`） | 无 `RETURNING` | — | T2-0 已按 ADR 0002 决策 3 统一为客户端 UUID + 显式列 + Exec 回查，MySQL 分支无需再改造写路径 |
 
+上表 MySQL 接入动作已由 T3-1（临时 MySQL 8.4 实例 + 临时 integration 测试）逐项实测：
+client UUID/`CHAR(36)` 回读、无 `RETURNING` 的生成 SQL、`CURRENT_TIMESTAMP(6)` 微秒、
+no-op UPDATE `RowsAffected=0` 而行仍在、ci 列 `=`/`LIKE` 大小写不敏感、`_bin` 列精确匹配、
+1062 经 bun 保留 `*mysql.MySQLError`、`RunInTx(LevelReadCommitted)` + `FOR UPDATE` 阻塞 +
+锁序反转 1213（重试成功）、`bun.DB.Close` 关闭共享句柄。事务探针注意：isolation 查
+`information_schema.innodb_trx.trx_isolation_level`；驱动用 `SET TRANSACTION ... LEVEL`
+（只作用下一事务），`@@transaction_isolation` 会话变量不会反映实际事务级别。
+
 写入后果（已知语义，非回归）：INSERT 成功但按 id 回查失败时，调用返回错误而记录已落库——
 与 legacy MySQL「先 INSERT 后回查」一致；调用方重试会命中原生唯一约束 → `ErrAlreadyExists`。
 UPDATE 同理：更新已生效但回查失败会返回错误，重试幂等。
@@ -85,10 +93,12 @@ JSON 绑定是**模型级方言点**：`auditRow` 的 `before_value`/`after_valu
 不是只影响 DDL。因此 `string` 会被再编码成 JSON 字符串（`"{\"role\":\"user\"}"`）、
 `[]byte` 会被编码成 base64 字符串（`"eyJyb2xlIjoidXNlciJ9"`）；`json.RawMessage`
 的 `MarshalJSON` 原样透传才是正确绑定。nil map 由 `encodeAuditValues` 编码为文本
-`null`（JSON null，不是 SQL NULL）。MySQL 方言对 JSON 的内联格式化支持（`AppendJSON`）
-与 `type:jsonb` 在 MySQL 模型上的行为留 T3-1 spike；验收要覆盖**转义正确性**——含单引号、
-反斜杠、控制字符的 JSON 值各写一条，读回文本对齐 PG，`AppendJSON` 存在不等于转义正确
-（MySQL 字面量反斜杠转义与 PG 的 `standard_conforming_strings` 机制不同）。
+`null`（JSON null，不是 SQL NULL）。T3-1 已实测 MySQL 侧：`mysqldialect.AppendJSON` 只做单引号双写与反斜杠双写，正确性
+依赖默认 `sql_mode`（无 `NO_BACKSLASH_ESCAPES`）；默认 mode 下单引号、反斜杠、`\n`/`\t`、
+NUL、双引号、unicode 逐组写读语义一致（SQL 函数与 bun Scan 两路分别验证）。该 `sql_mode`
+是硬前置——`AppendString` 同样依赖反斜杠转义，坏 mode 会静默写坏含反斜杠的字符串入参；
+T3-2 在 `factory.Open` 的 MySQL 分支做 DB 往返校验，不满足即 fail-fast。`type:jsonb` 在 MySQL 模型
+上无需接缝；`nil` `json.RawMessage` 会落 JSON 文本 `null`（`JSON_TYPE='NULL'`），不会落 SQL NULL。
 
 ## 生产片段：bunstore Todos（T2-2 起）
 
