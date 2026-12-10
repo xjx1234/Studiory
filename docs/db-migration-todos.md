@@ -79,7 +79,7 @@
 - [x] **T2-7（P1）raw SQL 台账收尾**：范围收敛到 bunstore + test-only upsert；删除 legacy 行；复核命令更新。
   - 落地：删除 PG legacy 小节（`sqlc/query/*`、`pg/todo_repo.go`）、Legacy Audit 行、Legacy 方言差异汇总与失效复核命令；新增 `NewRaw` 零逃逸复核；MySQL legacy 仅留一行现状说明（T3-7 删除实现时移除）。三条复核命令均按新路径实测可跑。
 - [x] **T2-8（P2）单池后重估 N-8**：审计与用户更新此时在同一个 `bun.DB` 上，重新评估「变更 + 审计同事务」的成本；若需改 `repo.Storage` 契约则回到 ADR，不夹带进迁移。
-  - 结论（记于 ADR 0002 修订）：bunstore 侧机制便宜——事务内 `Store` 可按 tx 构造任意 repo，`UpdateRole`/`UpdateStatus` 已能复用外层事务；但落地需（a）新增事务运行器接口（`repo.Storage` 契约级变更，先 ADR）、（b）手写 MySQL 第二份实现（T3-4 即删；MySQL 侧还需把死锁重试上移到外层运行器，闭包须保持纯 DB）、（c）审计失败转 fail-closed 的行为决策。决定推迟到 T3-4 后以单一 bun 实现立项；过渡期如需收紧，先加 `admin_audit_write_failed_total` 指标 + 告警。同事务会顺带修复 service 在事务外读 before 快照的竞态。
+  - 结论（记于 ADR 0002 修订）：bunstore 侧机制便宜——事务内 `Store` 可按 tx 构造任意 repo，`UpdateRole`/`UpdateStatus` 已能复用外层事务；但落地需（a）新增事务运行器接口（`repo.Storage` 契约级变更，先 ADR）、（b）手写 MySQL 第二份实现（T3-4 即删；MySQL 侧还需把死锁重试上移到外层运行器，闭包须保持纯 DB）、（c）审计失败转 fail-closed 的行为决策。决定推迟到 T3-4 后以单一 bun 实现立项；过渡期如需收紧，先加 `admin_audit_write_failed_total` 指标 + 告警。同事务会顺带修复 service 在事务外读 before 快照的竞态。（2026-12-10 已立 [ADR 0003](adr/0003-n8-audit-same-tx.md)，实施见 N8-1。）
 - **Phase 2 收口（2026-12-09）**：CI run 48240666238 五个 job 全绿，本地覆盖率 65%（CI 门槛 55% 未降）；G2/G3 通过。G2 的 `legacy` 子测试在 T2-3 满足后随 T2-6 删除实现而移除——T2-6 起 PG conformance 只跑 `bun`，回看 G2 时勿以为 `legacy` 仍在跑；G3 的 sqlc 零消费者删除已完成。
 
 ## Phase 3：MySQL 单实现 + 正式支持门槛
@@ -189,7 +189,11 @@
     - CODE_REVIEW 同步判定：P2-13 已修复（删除路径）、N-8 部分修复（过渡观测已落，同事务待 T2-8）、P2-12 已定界（接受现状）；7.6 处理顺序同步更新。
     - 验证（本地，无 Docker）：gofmt/build/`go test ./...`/lint 双 tag/`go vet -tags=integration`/`make openapi-check` 全绿；新增 `TestParseQueryCapsPage`、`TestObserveAuditWriteFailed` 与审计失败 observer 两用例（含 invalid_actor 路径）。
     - 评审修订（`9742d80`）：deploy.md 补 `OAUTH_WECHAT_APP_SECRET` 升级提示（旧键可安全删除：加载按显式键名读取，不读不报错）；metrics.md 告警 `for: 10m` 示例与处置段分离单次/持续失败语义；`recordAudit` 的 `s.audit == nil` 注释标明「显式未启用审计」而非丢数据。
-    - CI 验证：`ci.yml` run 48489453526（`9742d80`，五提交批次）六 job 全绿；本批无迁移路径改动，`Migrations` 按路径过滤未触发（符合设计）。
+    - CI 验证：`ci.yml` run 48489453526（`9742d80`，五提交批次）六 job 全绿；本批无迁移路径改动，`Migrations` 按路径过滤未触发（符合设计）。docs-only tick `9f8072f` 复跑 run 48489980593 六 job 全绿。
+
+## 附：N-8 审计同事务（独立立项，非迁移门禁）
+
+- [ ] **N8-1（P2）审计与用户变更同事务（fail-closed）**：按 [ADR 0003](adr/0003-n8-audit-same-tx.md) 实施——新增 `repo.UserAuditTxRunner`（`repo.Storage` 契约变更，ADR 已定，属独立立项而非迁移范围）、`UpdateRole`/`UpdateStatus` 返回事务内 `UserChange{Before, After}`（锁序：批次锁 → 目标行 FOR UPDATE）、service 删事务外预读并收编 `recordAudit` 进闭包、`invalid_actor` 开事务前拒绝、审计失败回滚并返回 500、指标/日志/Redis 吊销移出闭包、双引擎 conformance 负向用例（外键违例强制审计失败）与交叉管理并发冒烟。验收口径：ADR 决策 6；完成后 CODE_REVIEW N-8 转「已修复」，metrics/admin 示例文档按 ADR 决策 7 同步。
 
 ## 门禁与 CI 映射
 
