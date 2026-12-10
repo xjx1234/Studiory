@@ -12,6 +12,9 @@ const (
 	DefaultPage     = 1
 	DefaultPageSize = 20
 	MaxPageSize     = 100
+	// MaxPage 是 page 的显式上限：示例实现的深翻页是线性 OFFSET 扫描，
+	// 超过「万页 × 百条」的请求没有实际价值，只防跑飞、不解决线性变慢。
+	MaxPage = 10000
 )
 
 // Query 分页查询参数。
@@ -71,7 +74,7 @@ func NewList[T any](items []T, q Query, total int64) List[T] {
 	}
 }
 
-// ParseQuery 从 Query 参数解析分页，自动修正非法值。
+// ParseQuery 从 Query 参数解析分页，自动修正非法值（page / page_size 钳制到上限）。
 func ParseQuery(c *gin.Context) Query {
 	q := Query{
 		Page:     DefaultPage,
@@ -90,6 +93,9 @@ func ParseQuery(c *gin.Context) Query {
 	}
 	if q.PageSize > MaxPageSize {
 		q.PageSize = MaxPageSize
+	}
+	if q.Page > MaxPage {
+		q.Page = MaxPage
 	}
 	return q
 }

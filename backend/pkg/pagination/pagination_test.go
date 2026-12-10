@@ -36,6 +36,21 @@ func TestParseQueryCapsPageSize(t *testing.T) {
 	}
 }
 
+func TestParseQueryCapsPage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/items?page=999999&page_size=100", nil)
+
+	q := ParseQuery(c)
+	if q.Page != MaxPage {
+		t.Fatalf("page = %d, want clamp to %d", q.Page, MaxPage)
+	}
+	if got, want := q.OffsetInt32(), int32((MaxPage-1)*MaxPageSize); got != want {
+		t.Fatalf("offset = %d, want %d", got, want)
+	}
+}
+
 func TestLimitInt32_MatchesPageSize(t *testing.T) {
 	q := Query{Page: 1, PageSize: 20}
 	if got := q.LimitInt32(); got != 20 {

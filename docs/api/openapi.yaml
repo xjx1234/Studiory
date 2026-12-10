@@ -634,6 +634,7 @@ paths:
           schema:
             type: integer
             minimum: 1
+            maximum: 10000
             default: 1
         - in: query
           name: page_size
@@ -759,6 +760,7 @@ paths:
           schema:
             type: integer
             minimum: 1
+            maximum: 10000
             default: 1
         - in: query
           name: page_size

@@ -29,7 +29,7 @@
 
 - `keyword`：对 `phone` / `email` / `nickname` 做前后通配模糊匹配（PG `ILIKE`，MySQL 在 ci 排序规则下等价 `LIKE`），为空不过滤
 - `status`：`active` / `disabled`，为空不过滤（传非法值返回 `400`）
-- `page` / `page_size`：同统一分页约定（`page` 从 1 开始，`page_size` 1~100）
+- `page` / `page_size`：同统一分页约定（`page` 从 1 开始、上限 10000，`page_size` 1~100；超出上限按上限处理）
 
 返回结构（统一响应 `data` 字段内）：
 
@@ -60,8 +60,9 @@
 
 本示例的列表是**后台便捷查询**，不是通用搜索：`keyword` 是前后通配（`%kw%`），
 PG 的 `ILIKE` 与 MySQL ci 排序规则下的 `LIKE` 都无法用 B-tree 索引——每次请求对 `users`
-做一次顺序扫描，`COUNT(*)` 再扫一次；`page` 越大 OFFSET 越贵（`pkg/pagination` 只要求
-`page ≥ 1`、offset 收在 int32 内，没有业务上限）。可接受规模取决于硬件与延迟预算，
+做一次顺序扫描，`COUNT(*)` 再扫一次；`page` 越大 OFFSET 越贵（`pkg/pagination` 把 `page`
+钳到 10000、`page_size` 钳到 100，最深 OFFSET ≈ `(10000-1)×100` 行——上限只防跑飞，
+不改变深翻页线性变慢的事实）。可接受规模取决于硬件与延迟预算，
 **接入前用 `EXPLAIN (ANALYZE)`（PG）/ `EXPLAIN ANALYZE`（MySQL）在目标数据量上实测**，
 不要拿本示例的默认实现直接对冲大表。
 

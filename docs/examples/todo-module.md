@@ -28,7 +28,7 @@
 | DELETE | `/api/v1/user/todos/:id` | 删除 |
 
 分页约定：
-- `page`：从 1 开始（默认 1）
+- `page`：从 1 开始（默认 1；上限 10000，超出按 10000 处理）
 - `page_size`：1~100（默认 20）
 - 返回结构在统一响应 `data` 字段内，包含：`items`、`page`、`page_size`、`total`
 
