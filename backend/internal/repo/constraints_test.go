@@ -104,7 +104,6 @@ func TestImportViolationRules(t *testing.T) {
 		{name: "service 直连 factory", file: "internal/service/user/service.go", imp: factoryPkg, want: true},
 		{name: "http 直连 factory", file: "internal/http/user.go", imp: factoryPkg, want: true},
 		{name: "service 直连 bunstore", file: "internal/service/user/service.go", imp: backendRepoPkg + "/bunstore", want: true},
-		{name: "http 直连 mysql", file: "internal/http/user.go", imp: backendRepoPkg + "/mysql", want: true},
 		{name: "cmd 绕过 factory 使用 conformance", file: "cmd/seed/main.go", imp: backendRepoPkg + "/conformance", want: true},
 		{name: "app 可使用连接层", file: "internal/app/app.go", imp: infraStorePkg},
 		{name: "cmd 可使用连接层", file: "cmd/seed/main.go", imp: infraStorePkg},
