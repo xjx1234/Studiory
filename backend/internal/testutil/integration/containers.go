@@ -14,7 +14,6 @@ import (
 	"backend/migrations"
 
 	drivermysql "github.com/go-sql-driver/mysql"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -24,7 +23,6 @@ import (
 // Postgres 封装临时 PostgreSQL 容器。
 type Postgres struct {
 	DSN       string
-	Pool      *pgxpool.Pool
 	container *postgres.PostgresContainer
 }
 
@@ -60,13 +58,7 @@ func StartPostgres(ctx context.Context) (*Postgres, error) {
 		return nil, fmt.Errorf("apply migrations: %w", err)
 	}
 
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		_ = container.Terminate(ctx)
-		return nil, fmt.Errorf("postgres pool: %w", err)
-	}
-
-	return &Postgres{DSN: dsn, Pool: pool, container: container}, nil
+	return &Postgres{DSN: dsn, container: container}, nil
 }
 
 // MustStartPostgres 同 StartPostgres，失败时终止测试。
@@ -80,15 +72,10 @@ func MustStartPostgres(ctx context.Context, t *testing.T) *Postgres {
 }
 
 func (p *Postgres) Close(ctx context.Context) {
-	if p == nil {
+	if p == nil || p.container == nil {
 		return
 	}
-	if p.Pool != nil {
-		p.Pool.Close()
-	}
-	if p.container != nil {
-		_ = p.container.Terminate(ctx)
-	}
+	_ = p.container.Terminate(ctx)
 }
 
 // MySQL 封装临时 MySQL 容器（迁移链已应用）。
