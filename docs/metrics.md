@@ -69,8 +69,9 @@ metrics:
 | `database_sql_wait_count_total` | counter | 等待连接累计次数 |
 | `database_sql_wait_duration_seconds_total` | counter | 等待连接累计耗时 |
 
-`database_sql_*` 带常量 label `impl`，取值恒为 `bun`（T3-4 起 MySQL 生产实现与 PG 同为 bunstore；
-label 保留以兼容既有看板查询，不依赖 job/instance 区分引擎）。
+`database_sql_*` 带常量 label `impl`，取值恒为 `bun`（T3-4 起 MySQL 生产实现与 PG 同为 bunstore）。
+既有按 `impl="legacy"` 过滤 MySQL 的看板/告警会静默查不到数据，需改为 `impl="bun"`（或直接按 job/instance 区分）；
+跨引擎聚合不再能靠 `impl` 区分。
 两种驱动都是单池，`database_sql_max_open_connections` 即 `DB_MAX_CONNS`。
 
 ### Redis 连接池（go-redis）

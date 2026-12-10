@@ -136,7 +136,7 @@ make migrate-up  # 执行迁移
 ## 数据库与 Redis
 
 - **PostgreSQL**：`users`、`user_oauth`，以及示例表 `todos`。新业务表通过新 migration 添加。
-- **数据访问**：PostgreSQL 与 MySQL 都走 bun（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝）。由 `internal/repo/factory` 按 `DB_DRIVER` 装配。
+- **数据访问**：PostgreSQL 与 MySQL 都走 bun（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝）。由 `internal/repo/factory` 按 `DB_DRIVER` 装配。MySQL 的端到端支持等级以 T3-5（MySQL app/e2e 进 CI）的 CI 结果为准，见 [docs/db-migration-todos.md](docs/db-migration-todos.md)。
 - **Redis**：验证码、Refresh Token 黑名单等，键前缀由 `REDIS_KEY_PREFIX` 控制，见 [docs/redis-keys.md](docs/redis-keys.md)。
 
 ## 健康检查与权限

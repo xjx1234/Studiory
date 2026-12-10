@@ -17,7 +17,7 @@
 | 维度 | 现状 | 证据 |
 |------|------|------|
 | PG 生产实现 | bun 单池承载全量 Storage（users/OAuth/todos/audit/tx）；`repo/pg` 与 sqlc 已删除 | [factory.go](../backend/internal/repo/factory/factory.go)、[bunstore/store.go](../backend/internal/repo/bunstore/store.go) |
-| MySQL 生产实现 | bun 单池（T3-4 起，与 PG 同实现）；手写 `database/sql` 实现退出生产装配，仅存测试 oracle（T3-7 删） | [factory.go](../backend/internal/repo/factory/factory.go)、[dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go) |
+| MySQL 生产实现 | bun 单池（T3-4 起，与 PG 同实现）；手写 `database/sql` 实现退出生产装配，仅存测试 oracle（T3-7 删）；正式支持待 G4（T3-5 app/e2e + T3-6 语句超时结论） | [factory.go](../backend/internal/repo/factory/factory.go)、[dialect_mysql.go](../backend/internal/repo/bunstore/dialect_mysql.go) |
 | sqlc 消费者 | 无；sqlc（query/gen/yaml、Makefile 目标、CI 安装/校验步骤、lint 排除）随 T2-6 删除 | `grep -rn "repo/sqlc" backend`（应为空） |
 | 共享 conformance | Users/OAuth/tx/Todos/Audit 全量套件；PG 只跑 `bun`，MySQL 跑 `legacy` + `bun`（同库同句柄双跑） | [conformance/env.go](../backend/internal/repo/conformance/env.go)、[mysqlharness 套件入口](../backend/internal/repo/conformance/mysqlharness/conformance_test.go) |
 | conformance harness 位置 | `TestMain`、容器、`testDB`、锁等待夹具在 `conformance/pgharness` 与 `conformance/mysqlharness`（ADR 0002 决策 4）；mysql 实现包只留迁移/upsert 等驱动特化测试（T3-7 迁入 mysqlharness） | [pgharness/main_test.go](../backend/internal/repo/conformance/pgharness/main_test.go)、[mysqlharness/main_test.go](../backend/internal/repo/conformance/mysqlharness/main_test.go) |
