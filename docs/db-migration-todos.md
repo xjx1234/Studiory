@@ -174,6 +174,11 @@
     - 评审修订（本地，待推送）：**P1**——CI 原先把 golang-migrate 的 `tcp(...)` 形式 URL 直接喂给 Atlas，`atlas schema diff` 的 URL 解析会 `invalid port ":3306)" after host`（v1.4.0 二进制实测复现），拆分 `MYSQL_MIGRATE_URL`（migrate 专用）与 `MYSQL_URL`（Atlas host:port 形式），脚本头/README/deploy 三处注明两种形式不可混用；**P3**——`atlas-gen.sh` 目标文件已存在即拒绝（防序号算错/并发覆盖已发布迁移）、两个本地脚本对比 `atlas version` 与 `ATLAS_VERSION` 不一致时警告（漂移判定依赖固定文案）、漂移输出中 `Warning:` 行加 `[警告]` 前缀与变更语句区分（仍 fail-closed）。
     - CI 验证：「Migrations」run 48485788112（`4a96fa6`）`drift` / `immutable` / `upgrade` 全绿——`drift` job 首次真实运行（双引擎 `migrate up` 回放后 `atlas schema diff` 零漂移，URL 拆分修复经 CI 证实）；`ci.yml` run 48485788100 六 job 全绿。
 - [ ] **T4-2（P2）文档与承诺收口**：README「选择数据库」章节、能力矩阵（实测支持/协议兼容/明确不支持）、《新增一种方言》runbook；MySQL 支持表述与 CI 矩阵一致；T3-5 未绿前只写测试目标。同时全量审计 service 是否存在依赖「请求超时即 DB 已回滚」的逻辑（MySQL 的 ctx 取消只断客户端连接、被取消的 DML 仍可能提交，PG 无此行为；边界见 [env-vars.md](env-vars.md)）——有则写入能力矩阵限制项。
+  - 落地（2026-12-10，待 CI）：
+    - README 新增「选择数据库」小节：`DB_DRIVER` 双引擎共用同一代码路径；**MySQL「正式支持」措辞收口**（G4 证据：conformance 双跑 run 48481023233、`E2E (MySQL)` run 48475866697、语句超时 run 48479010452；证据指针留在本文档，README 只链本文档不写死 run id）；能力矩阵三档（实测支持 PG16/MySQL8.4、协议兼容 Redis 协议、明确不支持 MongoDB/嵌入式 KV/其余 SQL 方言）；MySQL 限制项两条（超时语义、collation 口径）。
+    - 新增 [add-dialect.md](add-dialect.md) runbook：运行时（驱动/DSN 归一化/会话校验/方言策略/单池/超时映射）→ 迁移与声明 → 门禁与测试（dbparity/harness 三入口/CI 双 job/引擎细节）→ 文档收口；「正式支持」验收口径与 MySQL G4 对齐，附成本提示（每种方言的长期对称成本）。
+    - 「请求超时即 DB 已回滚」审计（全量 grep `ctx.Err()/DeadlineExceeded/Canceled` 并逐点核实写路径）：service/http 层唯一使用 ctx 错误的是 timeout 中间件（未写响应且 DeadlineExceeded → 504）；显式补偿仅有 sendcode 的 Redis 键回滚（`context.WithoutCancel` + 2s 独立预算，注释记录「沿用请求 ctx 的回滚在超时路径从未生效」的旧缺陷）；admin `recordAudit` 失败不回滚角色/状态变更、user 改密后吊销失败不回滚密码（均显式注释，并把 `sessions_revoked` 暴露给调用方）——**结论：无服务依赖「超时即回滚」假设**；该边界作为 MySQL 限制项写入能力矩阵（README）并已在 env-vars 有实测记录。
+    - README 精度修订：golang-migrate 安装补 `mysql` 构建标签；分层表与 `/ready` 表述改为「按 `DB_DRIVER`」。
 - [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
 
 ## 门禁与 CI 映射

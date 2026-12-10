@@ -23,7 +23,7 @@
 | 层 | 目录 | 职责 |
 |----|------|------|
 | 入口 | `main.go` | 日志、配置、信号、启停 |
-| 装配 | `internal/app` | 连接 PG/Redis，注入 Service，挂路由 |
+| 装配 | `internal/app` | 连接数据库（按 `DB_DRIVER`）与 Redis，注入 Service，挂路由 |
 | HTTP | `internal/http` | 路由、中间件、Handler（薄层） |
 | 业务 | `internal/service/*` | 用例逻辑，编排 repo |
 | 数据 | `internal/repo` | 接口 + `bunstore`（bun，PG/MySQL 方言策略）实现 |
@@ -43,7 +43,7 @@
 |------|------|------|------|
 | Go | 1.26+ | 编译/测试 | [go.dev/dl](https://go.dev/dl/) |
 | Docker | 20.10+ | 起 PG/Redis、全栈体验 | [docker.com](https://www.docker.com/) |
-| golang-migrate | 4.17+ | 数据库迁移 | `go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest` |
+| golang-migrate | 4.17+ | 数据库迁移 | `go install -tags 'postgres mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@latest` |
 | golangci-lint | 2.15+ | 代码检查 | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest` |
 
 > 仅 `make up`（Docker 全栈）时不需要本地安装 Go/migrate；本地开发（`make run`）需要全部安装。
@@ -135,14 +135,32 @@ make migrate-up  # 执行迁移
 
 ## 数据库与 Redis
 
-- **PostgreSQL**：`users`、`user_oauth`，以及示例表 `todos`。新业务表通过新 migration 添加。
-- **数据访问**：PostgreSQL 与 MySQL 都走 bun（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝）。由 `internal/repo/factory` 按 `DB_DRIVER` 装配。MySQL 的端到端支持等级以 T3-5（MySQL app/e2e 进 CI）的 CI 结果为准，见 [docs/db-migration-todos.md](docs/db-migration-todos.md)。
+### 选择数据库（`DB_DRIVER`）
+
+`DB_DRIVER=postgres`（默认）或 `mysql`，由 `internal/repo/factory` 装配。两种引擎共用同一份生产代码路径（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝），没有运行时双实现。MySQL 已正式支持：共享 conformance（Users/OAuth/Todos/Audit）、app 启动链与 HTTP e2e 在 CI 双引擎运行，语句超时映射与断言齐备——证据见 [docs/db-migration-todos.md](docs/db-migration-todos.md)，DSN/迁移/账号权限见 [docs/deploy.md](docs/deploy.md)「MySQL 部署」。
+
+能力矩阵：
+
+| 等级 | 范围 | 说明 |
+|------|------|------|
+| 实测支持 | PostgreSQL 16、MySQL 8.4 | CI 双引擎跑共享 conformance、app/e2e、迁移回放与声明式 schema 漂移检查 |
+| 协议兼容 | Redis 协议（Valkey/KeyDB 等，经 `REDIS_URL`） | 业务只依赖 Redis 协议语义（Lua 校验、SetNX、MGet），见 [docs/redis-keys.md](docs/redis-keys.md) |
+| 明确不支持 | MongoDB、嵌入式 KV、其余 SQL 方言（MSSQL/SQLite/Oracle） | `Dialect` 接口层面可扩展，但未经实现与验证；新增方言按 [docs/add-dialect.md](docs/add-dialect.md) 走完门禁才能写「支持」 |
+
+MySQL 已知限制：
+
+- **超时的语义是「结果未知」，不是「已回滚」**：请求级 ctx 取消只会让驱动断开客户端连接，被取消的 DML 仍可能提交（PG 由服务端 `statement_timeout` 中止语句）。服务层**不得**编写「请求超时即 DB 已回滚」的假设逻辑，需要撤销时必须显式补偿。实测边界见 [docs/env-vars.md](docs/env-vars.md) `DB_STATEMENT_TIMEOUT`。
+- **唯一性/collation 口径**：`utf8mb4_unicode_ci` 为 accent-insensitive、`utf8mb4_bin` 列为 PAD SPACE，与 PG `lower()` 语义不同，详见 [docs/db-raw-sql-ledger.md](docs/db-raw-sql-ledger.md) 方言相关节。
+
+### 数据表与 Redis
+
+- **数据表**：`users`、`user_oauth`，以及示例表 `todos`（两引擎同构；迁移分别在 `backend/migrations/` 与 `backend/migrations/mysql/`，新业务表通过新 migration 添加）。
 - **Redis**：验证码、Refresh Token 黑名单等，键前缀由 `REDIS_KEY_PREFIX` 控制，见 [docs/redis-keys.md](docs/redis-keys.md)。
 
 ## 健康检查与权限
 
 - `GET /health`：进程存活检查，不访问外部依赖。
-- `GET /ready`：检查 PostgreSQL 与 Redis，可用于容器 readiness。
+- `GET /ready`：检查数据库（按 `DB_DRIVER`）与 Redis，可用于容器 readiness。
 - `GET /api/v1/admin/ping`：admin 权限示例，需 JWT 且 `role=admin`。
 
 ## 常用业务 API
@@ -165,6 +183,7 @@ make migrate-up  # 执行迁移
 - OpenAPI：`docs/api/openapi.yaml`（CI 会校验文档合法性并与路由契约对比，见 `make openapi-check`）
 - 错误码：`docs/api/errcode.md`
 - 环境变量参考：[docs/env-vars.md](docs/env-vars.md)
+- 新增 SQL 方言：[docs/add-dialect.md](docs/add-dialect.md)
 
 ## 新项目 checklist
 
