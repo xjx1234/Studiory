@@ -129,10 +129,11 @@ jobs:
         # factory 的 PG 分支：句柄选择、连接池参数映射、Close 后不可用。
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" factory-pg-integration go test -tags=integration -count=1 -run '^TestFactoryPostgres$' ./internal/repo/factory/...
 
-      - name: Integration tests (mysql repo layer)
-        # 与 PG 侧同源的关键行为：OAuth JOIN、UTC 时间戳、CHECK 约束；
-        # 共享 conformance 套件在 mysqlharness 上跑 legacy + bun 双实现
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mysql-integration go test -tags=integration -count=1 ./internal/repo/mysql/... ./internal/repo/conformance/mysqlharness/...
+      - name: Integration tests (mysql conformance)
+        # 共享 conformance 套件在 bun 单实现上跑（T3-7 删手写实现后不再双跑）；
+        # 另有 conformance/dbparity 不覆盖的引擎细节断言（UTC 时间戳、CHECK 约束、
+        # 身份大小写）与迁移升级回放、bun upsert 探针
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-and-annotate.sh" mysql-integration go test -tags=integration -count=1 ./internal/repo/conformance/mysqlharness/...
 
       - name: Integration tests (repo factory / MySQL)
         # factory 的 MySQL 分支：Options → MaxOpenConns、句柄生命周期。

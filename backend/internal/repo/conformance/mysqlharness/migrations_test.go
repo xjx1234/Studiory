@@ -1,6 +1,9 @@
 //go:build integration
 
-package mysql
+// 迁移升级回放（T3-7 自 internal/repo/mysql 迁入）：版本钉回旧版、写入脏数据、
+// 跑真实 up 到 HEAD，断言清洗结果与黄金样例一致、撞号中止留在 dirty、force 重跑幂等；
+// 另验证 000005 在部分 DROP CHECK 后中断的幂等重跑。
+package mysqlharness_test
 
 import (
 	"database/sql"
@@ -16,7 +19,7 @@ import (
 
 // goldenFile 与 Go(strutil.NormalizePhone)、PG 000007 共用同一份样例表：
 // 任何一侧口径漂移都会在对应测试里变红。
-const goldenFile = "../../../pkg/strutil/testdata/phone_normalization_golden.tsv"
+const goldenFile = "../../../../pkg/strutil/testdata/phone_normalization_golden.tsv"
 
 // openProbeConn 打开一条与迁移同款（multiStatements）的连接，供测试直连读写。
 func openProbeConn(t *testing.T) *sql.DB {
@@ -218,7 +221,7 @@ func TestPhoneCanonicalizationUpgradePath(t *testing.T) {
 
 // goldenEmailFile 与 Go(strutil.NormalizeEmail) 共用同一份样例表：
 // 口径同 PG 000005 的 lower(btrim(email))。
-const goldenEmailFile = "../../../pkg/strutil/testdata/email_normalization_golden.tsv"
+const goldenEmailFile = "../../../../pkg/strutil/testdata/email_normalization_golden.tsv"
 
 // TestEmailCanonicalizationUpgradePath 验证 000003 的真实升级路径：
 // 版本钉回 2 后写入脏邮箱再跑 up，断言清洗结果与黄金样例一致；

@@ -1,6 +1,6 @@
 //go:build integration
 
-package mysql
+package mysqlharness_test
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/mysqldialect"
 )
 
 type upsertProbeUser struct {
@@ -34,14 +33,13 @@ func TestBunUpsertOnDuplicateKey(t *testing.T) {
 		}
 	})
 
-	db := bun.NewDB(testDB, mysqldialect.New())
 	first := &upsertProbeUser{
 		ID:       uuid.NewString(),
 		Phone:    &phone,
 		Nickname: "first",
 		Role:     repo.RoleUser,
 	}
-	if _, err := db.NewInsert().
+	if _, err := testBunDB.NewInsert().
 		Model(first).
 		Column("id", "phone", "nickname", "role").
 		On("DUPLICATE KEY UPDATE nickname = VALUES(nickname)").
@@ -55,7 +53,7 @@ func TestBunUpsertOnDuplicateKey(t *testing.T) {
 		Nickname: "second",
 		Role:     repo.RoleUser,
 	}
-	if _, err := db.NewInsert().
+	if _, err := testBunDB.NewInsert().
 		Model(second).
 		Column("id", "phone", "nickname", "role").
 		On("DUPLICATE KEY UPDATE nickname = VALUES(nickname)").
@@ -63,7 +61,7 @@ func TestBunUpsertOnDuplicateKey(t *testing.T) {
 		t.Fatalf("upsert second: %v", err)
 	}
 
-	got, err := testStorage.Users().GetByPhone(ctx, phone)
+	got, err := testBunStore.Users().GetByPhone(ctx, phone)
 	if err != nil {
 		t.Fatalf("GetByPhone after upsert: %v", err)
 	}

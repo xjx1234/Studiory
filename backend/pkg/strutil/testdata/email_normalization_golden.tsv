@@ -15,7 +15,7 @@
 #
 # 消费方：
 #   - backend/pkg/strutil/strutil_test.go TestNormalizeEmailGoldenTable
-#   - backend/internal/repo/mysql/migrations_integration_test.go 000003 升级回放
+#   - backend/internal/repo/conformance/mysqlharness/migrations_test.go 000003 升级回放
 # 新增样例必须同时经以上两处验证。
 Alice@Example.com	alice@example.com
 ALICE@EXAMPLE.COM	alice@example.com

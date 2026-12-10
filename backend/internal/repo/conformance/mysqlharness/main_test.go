@@ -1,21 +1,21 @@
 //go:build integration
 
 // Package mysqlharness 是 MySQL conformance 的最终 harness 位置（ADR 0002 决策 4）：
-// 容器、迁移、共享句柄与并发夹具都在这里，legacy/bun 双跑复用同一个 *sql.DB。
+// 容器、迁移、共享句柄、直连句柄与并发夹具都在这里；T3-7 删除手写实现后，
+// 迁移升级回放与 bun upsert 探针也随 bunstore 单实现迁入本包。
 package mysqlharness_test
 
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"fmt"
 	"log"
 	"os"
 	"testing"
 	"time"
 
-	"backend/internal/repo"
 	"backend/internal/repo/bunstore"
-	mysqlrepo "backend/internal/repo/mysql"
 	"backend/internal/store"
 	"backend/internal/testutil/integration"
 
@@ -25,11 +25,13 @@ import (
 )
 
 var (
-	// testDB 是 legacy 与 bun 共享的唯一句柄：由 legacy Storage（repo.Storage）
-	// 拥有并在 TestMain 关闭一次；bun 侧经 NewBorrowed 借用，其 Close 是 no-op。
-	testDB     *sql.DB
-	testLegacy repo.Storage
-	testBun    *bunstore.Store
+	// testDB 是 harness 拥有的共享句柄：conformance 直连 SQL、迁移回放、
+	// upsert/身份清理都复用它；bun 经 testBunDB 借用同一个 *sql.DB。
+	testDB       *sql.DB
+	testBunDB    *bun.DB
+	testBunStore *bunstore.Store
+	// testMigrationDSN 打开 multiStatements，供迁移升级回放直连（与生产迁移同款）。
+	testMigrationDSN string
 	// testAdmin 是 root 连接（TestMain 打开、关闭），仅用于读取 performance_schema
 	// 的全局锁等待：应用账号（test）没有 PROCESS 权限，看不到其他会话的锁等待。
 	testAdmin *sql.DB
@@ -42,6 +44,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		log.Fatalf("start mysql: %v", err)
 	}
+	testMigrationDSN = env.MigrationDSN
 
 	testAdmin, err = sql.Open("mysql", env.AdminDSN)
 	if err != nil {
@@ -61,17 +64,22 @@ func TestMain(m *testing.M) {
 		log.Fatalf("connect mysql: %v", err)
 	}
 	testDB = db
-	testLegacy = mysqlrepo.NewStore(db)
-	// bun 句柄借用同一 *sql.DB；不得单独 Close（bun.DB.Close 会关掉共享池）。
-	testBun = bunstore.NewBorrowed(bun.NewDB(db, mysqldialect.New()), bunstore.MySQL())
+	testBunDB = bun.NewDB(db, mysqldialect.New())
+	// bun 句柄由 harness 自己打开、自己关闭；borrowed Store 不拥有句柄。
+	testBunStore = bunstore.NewBorrowed(testBunDB, bunstore.MySQL())
 
 	code := m.Run()
 
-	testBun.Close()    // 借用方 Close 是 no-op（ownsDB=false），共享句柄不随之关闭
-	testLegacy.Close() // 共享句柄的唯一一次关闭
+	_ = testBunDB.Close() // 关闭共享池（testDB 同一句柄）；testAdmin 是独立连接
 	_ = testAdmin.Close()
 	env.Close(ctx)
 	os.Exit(code)
+}
+
+// uniquePhone 生成 137 号段的 11 位数字手机号，避开用例里的固定 138/139 号段。
+func uniquePhone() string {
+	id := uuid.New()
+	return fmt.Sprintf("137%08d", binary.BigEndian.Uint32(id[:4])%100000000)
 }
 
 // blockConformanceUsers 在独立事务中锁住给定用户行，返回释放函数。
