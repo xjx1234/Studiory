@@ -204,19 +204,18 @@ func assertStatementBudgetMySQL(t *testing.T, ctx context.Context, db *sql.DB) {
 		}
 	}
 
-	// holdRowLock 占用一个连接并持有 probe_stmt_lock id=1 的行锁；
-	// subtest 结束时关闭连接，未提交事务随之回滚、行锁释放。
+	// holdRowLock 开启事务并持有 probe_stmt_lock id=1 的行锁。
+	// cleanup 必须显式回滚：go-sql-driver v1.9.3 的 ResetSession 只做
+	// liveness 检查、不执行 ROLLBACK，仅靠 conn.Close() 回池会让事务与
+	// 行锁残留在池化连接上（下一用例可能跑在残留事务里）。
 	holdRowLock := func(t *testing.T) {
 		t.Helper()
-		conn, err := db.Conn(ctx)
+		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
-			t.Fatalf("guard conn: %v", err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		if _, err := conn.ExecContext(ctx, "START TRANSACTION"); err != nil {
 			t.Fatalf("guard begin: %v", err)
 		}
-		if _, err := conn.ExecContext(ctx, "SELECT v FROM probe_stmt_lock WHERE id = 1 FOR UPDATE"); err != nil {
+		t.Cleanup(func() { _ = tx.Rollback() })
+		if _, err := tx.ExecContext(ctx, "SELECT v FROM probe_stmt_lock WHERE id = 1 FOR UPDATE"); err != nil {
 			t.Fatalf("guard lock: %v", err)
 		}
 	}
