@@ -88,6 +88,8 @@ Step 2 后的审计（[迁移待办](../db-migration-todos.md)）确认三件事
 - dbparity 仍是引擎级 oracle（结构/外键/迁移回放），conformance 是行为 oracle；两者互不替代。
 - MySQL 若止损，生产仍是手写 MySQL，文档与 CI 矩阵按「测试目标」收口，不宣称单实现。
 - PG 写入多一次回查；池指标从 pgxpool 切到 database/sql 的可观测差异按现有 collector 口径保留。
+- MySQL 排序规则沿用 legacy ci 口径：`=`/`LIKE` accent-insensitive + PAD SPACE，比 PG `lower()` 更宽（重音变体撞唯一索引、尾随空格被忽略；`_bin` 列同样 PAD SPACE）。T3-2 保留该口径，差异登记于[台账](../db-raw-sql-ledger.md)；conformance 不覆盖，证据 `scripts/spike-mysql.sql`。
+- bun MySQL `AppendString` 静默丢弃 `'\x00'`（PG 报错、legacy MySQL 参数化路径保留）；自由文本含 NUL 时行为不同，仅登记不校验。
 
 ## 备选与否决理由
 

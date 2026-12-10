@@ -65,6 +65,8 @@ grep -RnE 'CURRENT_TIMESTAMP|ILIKE|lower\(' backend/internal/repo/bunstore/diale
 |------|------|------|----------------|
 | `user_repo.go` `GetByEmail` | `lower(email) = lower(?)` | `dialect_pg.go` `ciEqCond` | MySQL 覆盖方法返回 `email = ?` 即可：`email` 列是 ci 排序规则（见 [000005_identity_collation.up.sql](../backend/migrations/mysql/000005_identity_collation.up.sql)），不区分大小写且命中唯一索引；不要对列包函数 |
 | `user_repo.go` `applyUserFilters` | `(phone ILIKE ? OR email ILIKE ? OR nickname ILIKE ?)` | `dialect_pg.go` `likeOp` | MySQL 覆盖方法返回 `LIKE`；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
+| （非 SQL 片段）排序规则语义差 | ci 列 `josé@x.com = jose@x.com`、`'a ' = 'a'`；`_bin` 列 `'a ' = 'a'` | MySQL 排序规则 | ci 口径比 PG `lower()` 更宽：**accent-insensitive + PAD SPACE**——`=` 把重音变体视为同一邮箱（唯一索引更严，legacy 既有）、`LIKE` 折叠重音、尾随空格被忽略；`_bin` 列大小写敏感但同样 PAD SPACE（`open_id = ?` 忽略尾随空格）。T3-2 决策保留 ci；conformance 不覆盖，证据 `scripts/spike-mysql.sql` 第 4 节 |
+| （非 SQL 片段）字符串 NUL | `'\x00'` 静默丢弃 | `mysqldialect@v1.3.0` `AppendString` | PG 服务端对 NUL 报错、legacy MySQL 走驱动参数化（二进制协议）原样保留；bun 化后 MySQL 侧自由文本（nickname/avatar 等）含 NUL 会丢字符。仅登记不校验（NUL 非正常输入） |
 | `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn`、`todo_repo.go` `Update` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr` | MySQL 覆盖方法返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
 | 写入路径（`Create`/`CreateOAuth`/`updateUserOn`） | 无 `RETURNING` | — | T2-0 已按 ADR 0002 决策 3 统一为客户端 UUID + 显式列 + Exec 回查，MySQL 分支无需再改造写路径 |
 

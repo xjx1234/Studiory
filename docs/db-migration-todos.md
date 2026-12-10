@@ -94,7 +94,7 @@
     - 零值 UUID：DB **不拒绝**全零主键（静默落库）→ 不变量只能靠构造侧；已核实 bunstore 四个 Create 均在行构造时 `uuid.New()`。
     - UPDATE no-op：MySQL `RowsAffected` 是 changed-rows，`SET title = title` 返回 0 而行仍在 → 「Exec 后回查」是硬要求；`CURRENT_TIMESTAMP(6)` 微秒增量实测。
     - JSON 转义：单引号/反斜杠/`\n`/`\t`/NUL/双引号/unicode/组合共 7 组写读语义一致（`JSON_UNQUOTE(JSON_EXTRACT(...))` 与 bun Scan 两路各自验证）。**硬前置：`sql_mode` 不得含 `NO_BACKSLASH_ESCAPES`**（`AppendJSON`/`AppendString` 的转义都依赖默认反斜杠 mode；坏 mode 会静默写坏含反斜杠的字符串入参）→ T3-2 在 `factory.Open` 的 MySQL 分支做 DB 往返校验（`mysqlDialect()` 纯构造器无 DB 访问，不承担），fail-fast。`nil` `json.RawMessage` 落 JSON null（`JSON_TYPE='NULL'`），不落 SQL NULL。
-    - 大小写：`email`/`phone`/`nickname` 为 ci 排序规则（`=`/`LIKE` 均大小写不敏感），`password_hash`/`role`/`status`/`provider`/`open_id` 为 `_bin`（精确匹配）；与 PG 语义对齐。
+    - 大小写：`email`/`phone`/`nickname` 为 ci 排序规则（`=`/`LIKE` 大小写不敏感），`password_hash`/`role`/`status`/`provider`/`open_id` 为 `_bin`（大小写敏感）。注意 ci 排序规则同时 **accent-insensitive + PAD SPACE**，比 PG `lower()` 更宽（重音变体视为同一邮箱、尾随空格被忽略；`_bin` 也 PAD SPACE）——该差异为 legacy 既有，T3-2 决策保留 ci 并登记（台账「排序规则语义差」行）。
     - 1062：bun Exec 原样保留 `*mysql.MySQLError`（users.phone 与 (provider,open_id) 唯一键均验证）→ 归一可直接 `errors.As`。
     - 死锁/隔离：`RunInTx(LevelReadCommitted)` 实际生效（探针 `innodb_trx.trx_isolation_level='READ COMMITTED'`；`@@transaction_isolation` 是会话变量，驱动 `SET TRANSACTION ... LEVEL` 只作用下一事务，**不能拿它做探针**）；`FOR UPDATE` 阻塞实测；锁序反转稳定产生一次 1213，重试闭包成功后成功（重试=每次尝试新建 tx）。
     - 借用 Close：`bun.DB.Close()` 关闭共享 `*sql.DB` → `NewBorrowed` 的 Close no-op 守卫必要。
@@ -103,13 +103,15 @@
 - [ ] **T3-2（P1）实现 MySQL 方言分支**：插入/回查、`email = ?`、过滤器 `LIKE`、`CURRENT_TIMESTAMP(6)`、错误映射加 1062、显式 INSERT 列、JSON 类型/读回 cast；更新路径保持「Exec 后回查」，不拿 `RowsAffected` 判 not found。
   - users/OAuth/Todos/Audit 全部走客户端 UUID + 显式列（ADR 0002 决策 3；PG 侧已由 T2-0 统一，不再依赖库默认）。
   - LastAdmin 死锁：以 legacy `retryOnDeadlock` 为 oracle——只重试 1213，不重试 1205；保持 `LevelReadCommitted`；PG 路径不重试。用 dialect 策略文件承载，不在 `withAdminTx` 内堆 `if driver == mysql`。
-  - MySQL 方言构造处校验 `@@sql_mode` 不含 `NO_BACKSLASH_ESCAPES`（T3-1 结论：`AppendJSON`/`AppendString` 的转义依赖默认 mode；不满足即返回错误，不降级）。
+  - sql_mode 前置：在 `factory.Open` 的 MySQL 分支做一次 DB 往返校验 `@@sql_mode` 不含 `NO_BACKSLASH_ESCAPES`（`AppendJSON`/`AppendString` 的转义依赖默认反斜杠 mode；不满足即返回错误，不降级）。`mysqlDialect()` 是纯构造器、无 DB 访问，不承担该检查；只查这一项（`ANSI_QUOTES` 等不影响 appender）。
+  - 排序规则口径：**保留 ci**（`email = ?`/`LIKE` 与 legacy 及存量唯一索引一致；`lower(?) + COLLATE utf8mb4_bin` 会改唯一性口径与存量数据，否决）。accent-insensitive + PAD SPACE 与 PG `lower()` 的差异登记于台账，conformance 抓不到，证据 `scripts/spike-mysql.sql` 第 4 节。
   - 1213 重试经 `runTx` 覆盖其全部使用方（`WithUserOAuthTx` + `withAdminTx`），不拆 `runAdminTx`：回调必须无 DB 外副作用。唯一生产调用方 login.go 的回调已核实为纯 DB（建 user + 绑 OAuth），重试安全；legacy MySQL 的 `WithUserOAuthTx` 不重试，bun 起统一重试属于接受的行为升级，须在 T3-2 实现说明里记录该差异。
 - [ ] **T3-3（P1）MySQL conformance 增加 `bun` subtest**：共享 `*sql.DB` 由 legacy（`repo.Storage`，负责关闭）持有，`bun.NewDB` 包同一句柄后调用 `NewBorrowed(db *bun.DB, d Dialect)`；断言借用方 Close 不关闭共享句柄（由 harness/持有方关闭一次，避免双重关闭）。harness 位置按 ADR 0002 决策 4 落 `internal/repo/conformance/mysqlharness`，沿用 T1-3 的套件入口拆分/可选夹具。
 - [ ] **T3-4（P1）工厂 MySQL 切 bunstore**：删除手写 mysql 生产实现后，由 bun `New` 拥有 `store.NewMySQL` 返回的句柄（生产直接 `New` 拥有句柄；`NewBorrowed` 仅测试）；mysql 包的迁移/parity 测试保留到确认不再需要。
 - [ ] **T3-5（P0，正式支持门槛）MySQL app/e2e**：app 启动/ready/shutdown + 现有 HTTP e2e（auth/todos/admin/OAuth）在 MySQL+Redis 上跑通；新增 CI job 或参数化 driver。
   - 若延期，README/能力矩阵不得出现「正式支持」表述；只能写「测试目标」。
 - [ ] **T3-6（P1）MySQL 语句超时（P1-5 遗留）**：评估 `max_execution_time`（按文档仅只读 SELECT）或明确「不支持」；若实现，加集成断言（如 `SELECT SLEEP` 返回 3024）；文档写清限制。
+  - 若复用 T3-1 的 `innodb_trx` 探针：需 PROCESS 权限（T3-1 spike 用 root；`StartMySQL` 的 app 用户未授，须走 AdminDSN 或补授）。
   - spike 必须覆盖边界：（a）`SELECT ... FOR UPDATE`（LastAdmin 守卫的锁定读）是否受 `max_execution_time` 约束——按文档预计不受；（b）锁等待兜底是 `innodb_lock_wait_timeout`（默认 50s）；（c）请求级 ctx 取消时驱动会关闭底层连接，但服务端阻塞在锁等待后对断连的感知与锁释放时点需实测。这三点决定「DML 靠请求级 timeout」能否算闭环。
 - [ ] **T3-7（P2）清理 mysql 手写实现与驱动特化测试**：删除生产实现与对应集成测试；dbparity 保持原处；迁移升级回放与 upsert 探针保留，迁入 `conformance/mysqlharness`（ADR 0002 决策 4）。
 
