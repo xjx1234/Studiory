@@ -163,8 +163,8 @@
 
 ## Phase 4：迁移标准化（Phase D，独立立项）
 
-- [ ] **T4-1（P2）Atlas 声明式 schema + drift check**：PG/MySQL 双版生成；golang-migrate 继续执行；custom migration 明确标注不参与生成。
-  - 落地（2026-12-10，待 CI）：
+- [x] **T4-1（P2）Atlas 声明式 schema + drift check**：PG/MySQL 双版生成；golang-migrate 继续执行；custom migration 明确标注不参与生成。
+  - 落地（2026-12-10）：
     - 新增 [backend/schema/](../backend/schema/README.md)：`postgres.sql` / `mysql.sql` 声明「迁移链在 HEAD 的期望结构」（由 HEAD 库 `atlas schema inspect` 生成基线，文件头注明维护方式）；README 维护流程 + **手写迁移清单**（PG `000005`/`000007`、MySQL `000002`/`000003`/`000005` 不参与生成；含结构变更的手写迁移必须同步声明）。
     - 漂移检查选型：`atlas schema diff`（真实 golang-migrate 回放库 ↔ 声明），**不用** `atlas migrate diff`——后者对 golang-migrate 目录的回放按分号拆分语句，MySQL `000002`/`000003`/`000005` 的临时存储过程会被拆坏（v1.4.0 实测 1064）；因此也不引入 `atlas.sum`，迁移不可变仍由基线 tag 闸门保证（语义强于 sum：sum 无法发现「改历史文件后重新 hash」）。
     - 脚本：[atlas-drift.sh](../scripts/atlas-drift.sh)（双引擎；`schema diff` 退出码恒 0，按输出判定漂移）、[atlas-gen.sh](../scripts/atlas-gen.sh)（声明 → 下一六位序号的 up/down；up = 库→声明，down = 声明→库；双向都用 `--exclude` 过滤 `schema_migrations`）；Makefile 增 `schema-drift` / `schema-gen`。
@@ -172,6 +172,7 @@
     - 文档：deploy.md「声明式 schema 与漂移检查」；schema README 记录「与 dbparity 互补，互不替代」。
     - 验证（本地，无 Docker）：一次性 PG16 + MySQL 8.4.13（golang-migrate v4.17.0 回放至 HEAD）上双引擎零漂移；负向探针——声明多一个索引即红并打印去向语句、纯数据 `UPDATE` 不触发；生成探针双引擎——声明加列 → `make schema-gen` 产出 `ADD COLUMN`/`DROP COLUMN` 双向文件（序号接续 000009/000006）→ 应用到干净库 `migrate up` 生效、`down 1` 回滚；探针迁移应用到 HEAD 库后 drift 仍绿（声明与迁移链一致态）；`bash -n` 与 `make schema-drift` 入口验证通过。
     - 评审修订（本地，待推送）：**P1**——CI 原先把 golang-migrate 的 `tcp(...)` 形式 URL 直接喂给 Atlas，`atlas schema diff` 的 URL 解析会 `invalid port ":3306)" after host`（v1.4.0 二进制实测复现），拆分 `MYSQL_MIGRATE_URL`（migrate 专用）与 `MYSQL_URL`（Atlas host:port 形式），脚本头/README/deploy 三处注明两种形式不可混用；**P3**——`atlas-gen.sh` 目标文件已存在即拒绝（防序号算错/并发覆盖已发布迁移）、两个本地脚本对比 `atlas version` 与 `ATLAS_VERSION` 不一致时警告（漂移判定依赖固定文案）、漂移输出中 `Warning:` 行加 `[警告]` 前缀与变更语句区分（仍 fail-closed）。
+    - CI 验证：「Migrations」run 48485788112（`4a96fa6`）`drift` / `immutable` / `upgrade` 全绿——`drift` job 首次真实运行（双引擎 `migrate up` 回放后 `atlas schema diff` 零漂移，URL 拆分修复经 CI 证实）；`ci.yml` run 48485788100 六 job 全绿。
 - [ ] **T4-2（P2）文档与承诺收口**：README「选择数据库」章节、能力矩阵（实测支持/协议兼容/明确不支持）、《新增一种方言》runbook；MySQL 支持表述与 CI 矩阵一致；T3-5 未绿前只写测试目标。同时全量审计 service 是否存在依赖「请求超时即 DB 已回滚」的逻辑（MySQL 的 ctx 取消只断客户端连接、被取消的 DML 仍可能提交，PG 无此行为；边界见 [env-vars.md](env-vars.md)）——有则写入能力矩阵限制项。
 - [ ] **T4-3（P2）治理遗留（非阻塞，不与迁移混做）**：P2-12 `LIKE '%kw%'` + OFFSET、P2-13 `oauth.wechat.app_secret` 零消费；N-8 的过渡期可观测性（`admin_audit_write_failed_total`）可在此先行，同事务本体见 T2-8（T3-4 后立项）。
 
