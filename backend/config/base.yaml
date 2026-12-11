@@ -115,6 +115,14 @@ metrics:
   enabled: true              # 暴露 Prometheus /metrics 端点（生产可按需关闭）
   token: ""                  # /metrics bearer token，生产环境必须配置（防止绕过 Ingress 直连）
 
+# 分布式追踪（OTel，traces-only；见 docs/adr/0005-otel-tracing.md）
+tracing:
+  enabled: false             # 默认关闭：不创建 TracerProvider，无额外 goroutine
+  service_name: studiory-api
+  endpoint: "localhost:4318" # host:port 或完整 URL（URL 的 scheme 决定 TLS）
+  insecure: true             # 仅 host:port 形式生效；生产可用内网明文 collector
+  sample_ratio: 1.0          # ParentBased(TraceIDRatioBased)，取值 (0, 1]
+
 cors:
   allow_origins:
     - "http://localhost:5173"

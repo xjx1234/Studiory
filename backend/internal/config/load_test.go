@@ -47,6 +47,11 @@ func TestLoad_ReadsFromEnvironmentVariables(t *testing.T) {
 		"RATE_LIMIT_PER_MINUTE":      "100",
 		"RATE_LIMIT_USER_PER_MINUTE": "200",
 		"METRICS_ENABLED":            "true",
+		"TRACING_ENABLED":            "true",
+		"TRACING_SERVICE_NAME":       "studiory-test",
+		"TRACING_ENDPOINT":           "collector:4318",
+		"TRACING_INSECURE":           "false",
+		"TRACING_SAMPLE_RATIO":       "0.25",
 		"OAUTH_DEV_MODE":             "true",
 		"OAUTH_PROVIDERS":            "wechat,apple,google",
 		"CORS_ALLOW_ORIGINS":         "https://a.com,https://b.com",
@@ -93,6 +98,21 @@ func TestLoad_ReadsFromEnvironmentVariables(t *testing.T) {
 	}
 	if !cfg.MetricsEnabled {
 		t.Error("MetricsEnabled = false, want true")
+	}
+	if !cfg.TracingEnabled {
+		t.Error("TracingEnabled = false, want true")
+	}
+	if cfg.TracingServiceName != "studiory-test" {
+		t.Errorf("TracingServiceName = %q, want studiory-test", cfg.TracingServiceName)
+	}
+	if cfg.TracingEndpoint != "collector:4318" {
+		t.Errorf("TracingEndpoint = %q, want collector:4318", cfg.TracingEndpoint)
+	}
+	if cfg.TracingInsecure {
+		t.Error("TracingInsecure = true, want false")
+	}
+	if cfg.TracingSampleRatio != 0.25 {
+		t.Errorf("TracingSampleRatio = %v, want 0.25", cfg.TracingSampleRatio)
 	}
 	if !cfg.OAuthDevMode {
 		t.Error("OAuthDevMode = false, want true")

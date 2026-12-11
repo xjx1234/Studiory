@@ -135,6 +135,15 @@ type Config struct {
 	MetricsEnabled bool
 	MetricsToken   string // /metrics 端点的 bearer token，生产环境必须配置
 
+	// 分布式追踪（OTel，traces-only，见 ADR 0005）。
+	// Enabled=false 时不创建 TracerProvider，所有追踪适配器为 nil。
+	TracingEnabled     bool
+	TracingServiceName string
+	// TracingEndpoint 支持 host:port（TLS 由 Insecure 决定）或完整 URL（scheme 决定 TLS）。
+	TracingEndpoint    string
+	TracingInsecure    bool
+	TracingSampleRatio float64
+
 	// ── CORS ──────────────────────────────────────────────────────────────
 	CORSAllowOrigins     []string
 	CORSAllowCredentials bool
@@ -221,6 +230,12 @@ func Load() (*Config, error) {
 
 		MetricsEnabled: v.GetBool("metrics.enabled"),
 		MetricsToken:   v.GetString("metrics.token"),
+
+		TracingEnabled:     v.GetBool("tracing.enabled"),
+		TracingServiceName: v.GetString("tracing.service_name"),
+		TracingEndpoint:    v.GetString("tracing.endpoint"),
+		TracingInsecure:    v.GetBool("tracing.insecure"),
+		TracingSampleRatio: v.GetFloat64("tracing.sample_ratio"),
 
 		CORSAllowOrigins:     getStringSlice(v, "cors.allow_origins"),
 		CORSAllowCredentials: v.GetBool("cors.allow_credentials"),
@@ -435,6 +450,19 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(origin) == "*" {
 				return errors.New("cors.allow_credentials=true 时 cors.allow_origins 不能包含 *")
 			}
+		}
+	}
+	// 追踪关闭时不约束：部署方可以先写好配置再启用。开启后拒绝「开了但什么都不产生」
+	// 的组合（空 endpoint、0 采样率），避免静默漂移（ADR 0005 决策 3）。
+	if c.TracingEnabled {
+		if strings.TrimSpace(c.TracingEndpoint) == "" {
+			return errors.New("tracing.enabled=true 时必须配置 tracing.endpoint")
+		}
+		if strings.TrimSpace(c.TracingServiceName) == "" {
+			return errors.New("tracing.enabled=true 时 tracing.service_name 不能为空")
+		}
+		if c.TracingSampleRatio <= 0 || c.TracingSampleRatio > 1 {
+			return errors.New("tracing.sample_ratio 必须在 (0, 1] 区间（开启追踪时不允许 0）")
 		}
 	}
 	return nil
@@ -658,6 +686,11 @@ var envBindings = map[string]string{
 	"rate_limit.auth_per_minute":              "RATE_LIMIT_AUTH_PER_MINUTE",
 	"metrics.enabled":                         "METRICS_ENABLED",
 	"metrics.token":                           "METRICS_TOKEN",
+	"tracing.enabled":                         "TRACING_ENABLED",
+	"tracing.service_name":                    "TRACING_SERVICE_NAME",
+	"tracing.endpoint":                        "TRACING_ENDPOINT",
+	"tracing.insecure":                        "TRACING_INSECURE",
+	"tracing.sample_ratio":                    "TRACING_SAMPLE_RATIO",
 	"cors.allow_origins":                      "CORS_ALLOW_ORIGINS",
 	"cors.allow_credentials":                  "CORS_ALLOW_CREDENTIALS",
 }

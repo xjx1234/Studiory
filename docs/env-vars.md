@@ -178,6 +178,20 @@
 
 ---
 
+## Tracing（OTel）
+
+traces-only 接入（HTTP/DB/Redis + 日志关联），语义与验证方法见 [tracing.md](tracing.md) 与 [ADR 0005](adr/0005-otel-tracing.md)。
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `TRACING_ENABLED` | `false` | 否 | 启用分布式追踪；关闭时不创建 provider、无额外 goroutine |
+| `TRACING_SERVICE_NAME` | `studiory-api` | 开启时必填 | 追踪后端的服务名（`service.name`）；空值启动失败 |
+| `TRACING_ENDPOINT` | `localhost:4318` | 开启时必填 | OTLP/HTTP collector：`host:port` 或完整 URL（完整 URL 的 scheme 决定是否 TLS） |
+| `TRACING_INSECURE` | `true` | 否 | 仅 `host:port` 形式生效：`true` 走明文 HTTP；生产建议 TLS 或内网 collector（启动打 Warn） |
+| `TRACING_SAMPLE_RATIO` | `1.0` | 开启时必填 | 入口采样率，必须 `(0, 1]`；`ParentBased(TraceIDRatioBased)`，生产按流量与成本下调 |
+
+---
+
 ## CORS
 
 | 变量 | 默认值 | 必填 | 说明 |

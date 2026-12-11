@@ -466,3 +466,40 @@ func TestSendCodeRequestBudget(t *testing.T) {
 		t.Errorf("配置了单独预算时应取该值，got %s", got)
 	}
 }
+
+// TestValidateTracing 锁定 ADR 0005 决策 3：开启追踪后拒绝「开了但不产生数据」的
+// 配置（空 endpoint/服务名、0 采样率）；关闭时不约束，允许先写好配置再启用。
+func TestValidateTracing(t *testing.T) {
+	valid := func(c *Config) {
+		c.TracingEnabled = true
+		c.TracingServiceName = "studiory-api"
+		c.TracingEndpoint = "collector:4318"
+		c.TracingSampleRatio = 0.1
+	}
+	cases := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr bool
+	}{
+		{"disabled ignores zero values", func(*Config) {}, false},
+		{"enabled valid", valid, false},
+		{"enabled with ratio 1", func(c *Config) { valid(c); c.TracingSampleRatio = 1 }, false},
+		{"enabled missing endpoint", func(c *Config) { valid(c); c.TracingEndpoint = "  " }, true},
+		{"enabled missing service name", func(c *Config) { valid(c); c.TracingServiceName = "" }, true},
+		{"enabled zero ratio", func(c *Config) { valid(c); c.TracingSampleRatio = 0 }, true},
+		{"enabled negative ratio", func(c *Config) { valid(c); c.TracingSampleRatio = -0.1 }, true},
+		{"enabled ratio above one", func(c *Config) { valid(c); c.TracingSampleRatio = 1.01 }, true},
+	}
+
+	for _, tc := range cases {
+		cfg := prodBaseConfig()
+		tc.mutate(&cfg)
+		err := cfg.Validate()
+		if tc.wantErr && err == nil {
+			t.Errorf("%s: expected Validate() to reject config", tc.name)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("%s: expected Validate() to accept config, got %v", tc.name, err)
+		}
+	}
+}
