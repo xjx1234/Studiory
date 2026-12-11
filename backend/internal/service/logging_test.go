@@ -7,6 +7,7 @@ import (
 
 	"backend/pkg/reqid"
 
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -196,5 +197,46 @@ func TestTargetField_IncludesValue(t *testing.T) {
 	// 确保明文不在日志中
 	if bytes.Contains(buf.Bytes(), []byte(`"target":"13800138000"`)) {
 		t.Fatalf("plaintext target leaked in log: %s", buf.String())
+	}
+}
+
+// TestLogInternal_IncludesTraceID 启用追踪后，service 日志要带 trace_id/span_id，
+// 与访问日志使用同一组字段名。
+func TestLogInternal_IncludesTraceID(t *testing.T) {
+	core, logs := observer.New(zapcore.ErrorLevel)
+
+	var ls LogSupport
+	ls.SetLogger(zap.New(core))
+
+	traceID, err := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	if err != nil {
+		t.Fatalf("parse trace id: %v", err)
+	}
+	spanID, err := trace.SpanIDFromHex("00f067aa0ba902b7")
+	if err != nil {
+		t.Fatalf("parse span id: %v", err)
+	}
+	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+
+	ls.LogInternal(ctx, "op", errTest{})
+
+	if logs.Len() != 1 {
+		t.Fatalf("expected 1 log, got %d", logs.Len())
+	}
+	fields := make(map[string]string, len(logs.All()[0].Context))
+	for _, f := range logs.All()[0].Context {
+		if f.Type == zapcore.StringType {
+			fields[f.Key] = f.String
+		}
+	}
+	if fields["trace_id"] != traceID.String() {
+		t.Errorf("trace_id = %q, want %s", fields["trace_id"], traceID)
+	}
+	if fields["span_id"] != spanID.String() {
+		t.Errorf("span_id = %q, want %s", fields["span_id"], spanID)
 	}
 }

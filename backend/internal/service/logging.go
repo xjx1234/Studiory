@@ -6,6 +6,7 @@ import (
 	"backend/pkg/reqid"
 	"backend/pkg/strutil"
 
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
@@ -20,12 +21,18 @@ func (l *LogSupport) SetLogger(logger *zap.Logger) {
 }
 
 // LogInternal 记录 service 层内部错误。
-// request_id 从 ctx 中取（由 HTTP 中间件注入），与访问日志里的 request_id 对应，
-// 排查一次请求时可直接按该字段串联。
+// request_id 从 ctx 中取（由 HTTP 中间件注入），与访问日志里的 request_id 对应；
+// 启用追踪时再从 ctx 的 span 追加 trace_id/span_id，日志与追踪可互跳。
 func (l *LogSupport) LogInternal(ctx context.Context, op string, err error, fields ...zap.Field) {
 	if l.Logger != nil && err != nil {
 		if id := reqid.FromContext(ctx); id != "" {
 			fields = append(fields, zap.String("request_id", id))
+		}
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			fields = append(fields,
+				zap.String("trace_id", sc.TraceID().String()),
+				zap.String("span_id", sc.SpanID().String()),
+			)
 		}
 		fields = append(fields, zap.Error(err))
 		l.Logger.Error(op, fields...)

@@ -22,7 +22,7 @@ const sendCodeRoute = "/api/v1/auth/send-code"
 
 // NewRouter 构建 Gin 路由：先挂全局中间件，再逐个注册 deps.Modules。
 //
-// 中间件顺序：RequestID → … → Safe → Timeout → CORS → RateLimit(IP)
+// 中间件顺序：RequestID → Tracing(可选) → Metrics(可选) → … → Safe → Timeout → CORS → RateLimit(IP)
 // CORS 必须在限流之前：429/503 也是浏览器要读的响应，缺了 Access-Control-Allow-Origin
 // 前端只会看到 CORS 报错，看不到「请求过于频繁」或「服务不可用」。
 // 预检 OPTIONS 由 CORS 直接 204 结束，不会被计入 IP 限流。
@@ -45,6 +45,11 @@ func NewRouter(deps *Deps) (*gin.Engine, error) {
 	}
 
 	r.Use(middleware.RequestID())
+	// 追踪紧跟 RequestID：span 必须早于访问日志与业务中间件建立，
+	// AccessLogFields 与 service 日志才能从 ctx 读到 trace_id/span_id。
+	if deps.TracingMiddleware != nil {
+		r.Use(deps.TracingMiddleware)
+	}
 	if deps.MetricsMiddleware != nil {
 		r.Use(deps.MetricsMiddleware)
 	}

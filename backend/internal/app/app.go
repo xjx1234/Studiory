@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"backend/internal/auth"
+	"backend/internal/buildinfo"
 	"backend/internal/config"
 	internalhttp "backend/internal/http"
 	"backend/internal/http/middleware"
@@ -23,6 +25,7 @@ import (
 	userservice "backend/internal/service/user"
 	"backend/internal/session"
 	"backend/internal/store"
+	"backend/internal/telemetry"
 	pkgvalidator "backend/pkg/validator"
 
 	"github.com/gin-gonic/gin"
@@ -41,17 +44,43 @@ type App struct {
 
 	Store repo.Storage
 
+	// Telemetry 持有 OTel provider；关闭态下为零值，所有适配器 no-op。
+	Telemetry *telemetry.Telemetry
+
 	HTTP   *internalhttp.Deps
 	Router *gin.Engine
 	Server *http.Server
 }
 
-// New 装配整个应用：连接 PG/Redis → 创建 Repo → 创建 Service → 构建路由。
-func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, error) {
+// New 装配整个应用：初始化追踪 → 连接 PG/Redis → 创建 Repo → 创建 Service → 构建路由。
+func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, err error) {
 	pkgvalidator.Init()
 	if cfg.IsProd() {
 		gin.SetMode(gin.ReleaseMode)
 	}
+
+	// 必须先于 DB/Redis/路由装配：otelgin 等默认读取全局 TracerProvider/Propagator。
+	tel, err := telemetry.Setup(ctx, telemetry.Options{
+		Enabled:        cfg.TracingEnabled,
+		ServiceName:    cfg.TracingServiceName,
+		ServiceVersion: buildinfo.Version,
+		Environment:    cfg.AppEnv,
+		Endpoint:       cfg.TracingEndpoint,
+		Insecure:       cfg.TracingInsecure,
+		SampleRatio:    cfg.TracingSampleRatio,
+		Logger:         logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 启动中途失败时释放 provider 的批处理 goroutine；成功路径由 App.Close 关闭。
+	defer func() {
+		if err != nil {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = tel.Shutdown(flushCtx)
+		}
+	}()
 
 	tokenIssuer := auth.NewTokenIssuer(cfg.JWTSecret, cfg.JWTAccessTokenTTL, cfg.JWTRefreshTokenTTL)
 
@@ -63,6 +92,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 		ConnMaxIdleTime:  cfg.DBMaxConnIdle,
 		ConnMaxLifetime:  cfg.DBMaxConnLife,
 		StatementTimeout: cfg.DBStatementTimeout,
+		TracerProvider:   tel.TracerProvider(),
 	}, logger)
 	if err != nil {
 		return nil, err
@@ -77,6 +107,11 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	}, logger)
 	if err != nil {
 		storage.Close()
+		return nil, err
+	}
+	if err = tel.InstrumentRedis(rdb); err != nil {
+		storage.Close()
+		_ = rdb.Close()
 		return nil, err
 	}
 
@@ -168,6 +203,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 		RateLimitMiddleware: middleware.RateLimit(cfg.RateLimitPerMinute, rdb, cfg.RedisKeyPrefix, rateLimitOpts...),
 		MetricsMiddleware:   metricsMiddleware,
 		MetricsHandler:      metricsHandler,
+		TracingMiddleware:   tel.HTTPMiddleware(),
 		ReadyChecks: []internalhttp.ReadyCheck{
 			{Name: cfg.DBDriver, Check: databaseReadyCheck(storage)},
 			{Name: "Redis", Check: redisReadyCheck(rdb)},
@@ -198,14 +234,15 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	}
 
 	return &App{
-		Cfg:    cfg,
-		Logger: logger,
-		SQLDB:  sqlDB,
-		Redis:  rdb,
-		Store:  storage,
-		HTTP:   deps,
-		Router: router,
-		Server: server,
+		Cfg:       cfg,
+		Logger:    logger,
+		SQLDB:     sqlDB,
+		Redis:     rdb,
+		Store:     storage,
+		Telemetry: tel,
+		HTTP:      deps,
+		Router:    router,
+		Server:    server,
 	}, nil
 }
 
@@ -341,7 +378,7 @@ func buildOAuthVerifier(cfg *config.Config, logger *zap.Logger) oauth.Verifier {
 	return oauth.NewRouter(logger, cfg.OAuthDevMode, providers...)
 }
 
-// Shutdown 优雅关闭：先停 HTTP Server，再关闭数据库与缓存。
+// Shutdown 优雅关闭：先停 HTTP Server，再刷出追踪、关闭数据库与缓存。
 func (a *App) Shutdown(ctx context.Context) {
 	if a.Server != nil {
 		if err := a.Server.Shutdown(ctx); err != nil {
@@ -355,6 +392,14 @@ func (a *App) Shutdown(ctx context.Context) {
 // 数据库句柄由 Storage 持有并关闭（PG/MySQL 的 Store 都拥有句柄）；
 // nil 判断只兜底零值 App，不承担异常装配下的句柄清理。
 func (a *App) Close() {
+	// 先刷出在途 span：追踪导出依赖 batch goroutine，必须在进程退出前收尾（幂等）。
+	if a.Telemetry != nil {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := a.Telemetry.Shutdown(flushCtx); err != nil && a.Logger != nil {
+			a.Logger.Warn("telemetry shutdown failed", zap.Error(err))
+		}
+		cancel()
+	}
 	if a.Store != nil {
 		a.Store.Close()
 	}

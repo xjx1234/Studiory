@@ -125,12 +125,14 @@ tracing:
   返回零值 `Telemetry`，不触碰全局状态。
 - `(t) Enabled() bool`
 - `(t) HTTPMiddleware() gin.HandlerFunc`（nil=关闭）
-- `(t) DBQueryHook() bun.QueryHook`（nil=关闭）
+- `(t) TracerProvider() trace.TracerProvider`（nil=关闭；bun 引用只允许出现在
+  `internal/repo` 层，见 `internal/repo/constraints_test.go`，因此 bun 的
+  QueryHook 由 `factory.Options.TracerProvider` 在 repo 层构造）
 - `(t) InstrumentRedis(rdb) error`（关闭时 no-op；类型不支持 → error）
 - `(t) Shutdown(ctx) error`（同步 flush，幂等）
 
 装配顺序（`app.New`）：`telemetry.Setup` → `factory.Open`（注入
-`Options.QueryHook`）→ Redis 连接 → `InstrumentRedis` → 路由（注入
+`Options.TracerProvider`）→ Redis 连接 → `InstrumentRedis` → 路由（注入
 `Deps.TracingMiddleware`）。任何一步失败按现有模式关闭已建资源并返回 error。
 
 HTTP 中间件位置：`RequestID` 之后、`Metrics`/`ginzap` 之前。这样访问日志、

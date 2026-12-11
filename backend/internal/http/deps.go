@@ -36,6 +36,10 @@ type Deps struct {
 	MetricsMiddleware gin.HandlerFunc
 	MetricsHandler    http.Handler
 
+	// TracingMiddleware 为可选项（tracing.enabled=false 时为 nil），由 app 层装配。
+	// 挂载位置在 RequestID 之后、访问日志与业务中间件之前，保证日志能从 ctx 读到 span。
+	TracingMiddleware gin.HandlerFunc
+
 	// Modules 是 /api/v1 下的业务路由模块，按声明顺序注册。
 	Modules []Module
 }

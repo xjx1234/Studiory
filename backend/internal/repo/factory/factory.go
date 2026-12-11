@@ -16,6 +16,8 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/mysqldialect"
 	"github.com/uptrace/bun/dialect/pgdialect"
+	"github.com/uptrace/bun/extra/bunotel"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
@@ -37,6 +39,10 @@ type Options struct {
 	// StatementTimeout PG：statement_timeout（全部语句）；MySQL：max_execution_time
 	// （只读 SELECT，含锁定读锁等待）+ innodb_lock_wait_timeout（DML 锁等待）。
 	StatementTimeout time.Duration
+	// TracerProvider 是可选的 OTel provider：非 nil 时给 bun 挂查询埋点（traces-only）。
+	// bun 引用只允许出现在 repo 层（constraints_test），因此 hook 在这里构造；
+	// bunotel 默认只记录占位符 SQL，不记录实参。
+	TracerProvider trace.TracerProvider
 }
 
 // DB 汇总仓储实现与底层句柄。PG 与 MySQL 都是单池，SQLDB 是唯一句柄。
@@ -68,8 +74,12 @@ func openPostgres(ctx context.Context, opts Options, log *zap.Logger) (*DB, erro
 		return nil, err
 	}
 
+	bunDB := bun.NewDB(sqlDB, pgdialect.New())
+	if opts.TracerProvider != nil {
+		bunDB = bunDB.WithQueryHook(bunotel.NewQueryHook(bunotel.WithTracerProvider(opts.TracerProvider)))
+	}
 	return &DB{
-		Storage: bunstore.New(bun.NewDB(sqlDB, pgdialect.New()), bunstore.Postgres()),
+		Storage: bunstore.New(bunDB, bunstore.Postgres()),
 		SQLDB:   sqlDB,
 	}, nil
 }
@@ -86,8 +96,12 @@ func openMySQL(ctx context.Context, opts Options, log *zap.Logger) (*DB, error) 
 		return nil, err
 	}
 
+	bunDB := bun.NewDB(sqlDB, mysqldialect.New())
+	if opts.TracerProvider != nil {
+		bunDB = bunDB.WithQueryHook(bunotel.NewQueryHook(bunotel.WithTracerProvider(opts.TracerProvider)))
+	}
 	return &DB{
-		Storage: bunstore.New(bun.NewDB(sqlDB, mysqldialect.New()), bunstore.MySQL()),
+		Storage: bunstore.New(bunDB, bunstore.MySQL()),
 		SQLDB:   sqlDB,
 	}, nil
 }
