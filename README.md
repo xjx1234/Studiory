@@ -48,7 +48,7 @@
 
 > 仅 `make up`（Docker 全栈）时不需要本地安装 Go/migrate；本地开发（`make run`）需要全部安装。
 > Go 版本说明：`golang.org/x/net ≥ v0.60.0`（HTTP/2 漏洞修复版）要求 go.mod 声明 `go 1.26.0`，
-> 并用 `toolchain go1.26.11` 与 CI 对齐；golangci-lint 也必须是随 go1.26 构建的 2.15+，
+> 精确补丁版本由 `backend/go.mod` 的 `toolchain` 行钉扎并与 CI 对齐（以该行为准）；golangci-lint 也必须是随 go1.26 构建的 2.15+，
 > 旧版会直接拒绝分析 1.26 模块。
 > 若本机 Go 低于 1.26 且 `go env GOSUMDB` 为 `off`，自动下载工具链会报
 > `checksum database disabled by GOSUMDB=off`，执行一次 `go env -w GOSUMDB=sum.golang.org`

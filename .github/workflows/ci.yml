@@ -47,7 +47,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          # 必须 ≥ v2.13（本仓库用 v2.15.0，随 go1.26.11 构建）：
+          # 必须 ≥ v2.13（本仓库用 v2.15.0，随 go1.26 系列构建）：
           # 用 go1.25 构建的版本遇到 go.mod 声明 1.26 会直接报
           # "can't load config: the Go language version (go1.25) used to build
           # golangci-lint is lower than the targeted Go version"
