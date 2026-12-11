@@ -484,12 +484,13 @@ func TestSetStatus_AuditFailureAfterRetrySucceeds(t *testing.T) {
 }
 
 // TestUpdateRole_InvalidActorRejectedBeforeTx 操作者 ID 无法解析时必须在开启事务前拒绝：
-// 不写 NULL-operator 审计、不动业务数据，并上报 invalid_actor。
+// 不写 NULL-operator 审计、不动业务数据、不吊销会话，并上报 invalid_actor。
 func TestUpdateRole_InvalidActorRejectedBeforeTx(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
 	obs := &fakeAuditObserver{}
-	svc, runner, _ := newSvc(r, WithAuditObserver(obs))
+	mr, rdb := newRDB(t)
+	svc, runner, audit := newSvc(r, WithAuditObserver(obs), WithRevokeSupport(rdb, "test", time.Hour))
 
 	_, e := svc.UpdateRole(context.Background(), "not-a-uuid", target.ID.String(), repo.RoleAdmin)
 	if e == nil || e.Code != errcode.ErrInternal.Code {
@@ -503,6 +504,34 @@ func TestUpdateRole_InvalidActorRejectedBeforeTx(t *testing.T) {
 	}
 	if target.Role != repo.RoleUser {
 		t.Fatal("role changed despite invalid actor")
+	}
+	if len(audit.Logs) != 0 {
+		t.Fatalf("audit logs = %d, want 0 (no NULL-operator rows)", len(audit.Logs))
+	}
+	if mr.Exists("test:revoke:uid:" + target.ID.String()) {
+		t.Error("revocation must not run when the operation is rejected")
+	}
+}
+
+// TestUpdateRole_TargetNotFoundNoAuditMetric 404 由事务内锁定读决定：不写审计、
+// 不记审计失败指标（没有发生审计写入失败），错误码维持 ErrNotFound。
+func TestUpdateRole_TargetNotFoundNoAuditMetric(t *testing.T) {
+	r := testutil.NewFakeUserRepo()
+	obs := &fakeAuditObserver{}
+	svc, runner, audit := newSvc(r, WithAuditObserver(obs))
+
+	_, e := svc.UpdateRole(context.Background(), uuid.New().String(), uuid.New().String(), repo.RoleAdmin)
+	if e == nil || e.Code != errcode.ErrNotFound.Code {
+		t.Fatalf("expected ErrNotFound, got %+v", e)
+	}
+	if runner.Calls != 1 {
+		t.Fatalf("tx calls = %d, want 1 (404 decided inside tx)", runner.Calls)
+	}
+	if len(obs.reasons) != 0 {
+		t.Fatalf("observed reasons = %v, want none for a business rejection", obs.reasons)
+	}
+	if len(audit.Logs) != 0 {
+		t.Fatalf("audit logs = %d, want 0", len(audit.Logs))
 	}
 }
 
