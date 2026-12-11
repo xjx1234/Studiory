@@ -1,6 +1,7 @@
 # ADR 0004: 领域错误模型（domainerr）全模块迁移与 wire 兼容边界
 
-- 状态：Proposed（2026-12-11，与实施同批提交；评审通过后转 Accepted）
+- 状态：Proposed（2026-12-11；实施已完成：todo `42a3b58`/`0d29676`、user `3cf59d5`、
+  admin `82322f2`、auth `1728b3f`、收尾清理随本提交；评审通过后转 Accepted）
 - 日期：2026-12-11
 - 相关：[CODE_REVIEW](../../CODE_REVIEW.md) §7.4 P2-1、[architecture](../architecture.md)、[ADR 0002](0002-bun-step3-4-boundaries.md)
 

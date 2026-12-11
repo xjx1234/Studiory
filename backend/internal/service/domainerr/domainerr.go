@@ -2,8 +2,8 @@
 //
 // service 层只返回 Code（可附带仅用于日志的 Msg 与 cause），不再构造 errcode.Error：
 // Code 到 HTTP 状态码与 i18n 消息的映射集中在 internal/http/errors.go。
-// 迁移按模块推进：已迁移模块的 Service 接口返回 error，handler 用 failDomain；
-// 未迁移模块继续返回 *errcode.Error，两者在过渡期共存。
+// 所有业务模块的 Service 接口均返回 error、handler 统一走 failDomain；
+// service 层导入 pkg/errcode 会被 golangci-lint 的 depguard 规则拒绝（ADR 0004）。
 //
 // 新增 Code 时必须同步更新 http 层映射；漏配会退化为 500，并由 errors_test.go 兜底。
 package domainerr
