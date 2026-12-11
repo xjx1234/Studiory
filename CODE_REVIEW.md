@@ -27,7 +27,7 @@
 | P1-6 | **未动** | [rate_limit.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/middleware/rate_limit.go#L96-L112) 仍是 `NewStoreWithOptions` 失败即 `memory.NewStore()`，无日志、无指标 |
 | P2-1 | **已修复（2026-12-11）** | Service 接口全部改返回 `error` + `internal/service/domainerr`；handler 统一走 `failDomain`（[errors.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/errors.go)）；`ParseUUID`/`ParseUUIDPair` 的 errcode 变体已删，depguard `service-no-errcode` 禁止 service 层导入 `pkg/errcode`（[ADR 0004](file:///Users/pxiong/Code/personal/Studiory/docs/adr/0004-domain-error-migration.md)） |
 | P2-2 | **已修复** | `LogInternal` 增加 `ctx` 参数，从 `pkg/reqid` 取 `request_id`；`RequestID` 中间件在 `c.Next()` 前注入 request context（[logging.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/logging.go#L24-L35)、[request_id.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/middleware/request_id.go)） |
-| P2-3 | **未动** | 仅有 `go.mod` 里 otel 的 **indirect** 依赖（[go.mod](file:///Users/pxiong/Code/personal/Studiory/backend/go.mod#L116-L120)），无 `TracerProvider`/gin 中间件/pgx tracer 初始化代码 |
+| P2-3 | **进行中（2026-12-11）** | 已定界：[ADR 0005](file:///Users/pxiong/Code/personal/Studiory/docs/adr/0005-otel-tracing.md)。依赖 pin/约束按 module 源码核对（otelgin v0.63、bunotel v1.3、redisotel v9.7.3），scope 为 traces-only；实现按 ADR 分阶段落地 |
 | P2-4 | **已修复** | 降权/禁用增加「最后一个 active admin」守卫（SQL 内完成，返回 `ErrLastAdmin`/409），并新增 `admin_audit_logs` 审计表记录操作者/目标/动作/前后值（[admin/service.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/admin/service.go#L145-L270)、[000006_admin_audit_logs.up.sql](file:///Users/pxiong/Code/personal/Studiory/backend/migrations/000006_admin_audit_logs.up.sql)） |
 | P2-5 | **已修复** | 删除 localhost 兜底（空列表返回无跨域头中间件，避免 `cors.New` panic）；`ExposeHeaders` 增加 `X-Request-Id`；`Validate` 拒绝 `*` + `allow_credentials=true`（[cors.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/middleware/cors.go)、[config.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/config/config.go#L374-L386)） |
 | P2-6 | **已修复** | `Validate` 现校验 `access_ttl < refresh_ttl`（前批）、`redis.key_prefix` 非空且不含冒号/空白、Redis 读写超时必须大于 0、`*` + credentials 组合（[config.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/config/config.go#L283-L300)） |
@@ -433,7 +433,7 @@
 2. **P1-2 口径黄金表已收口（2026-12-11）**：三端共用黄金表（Go/PG/MySQL，email 侧补 PG 回放 5c/5d）；预检脚本与 000007 因迁移不可变改为常驻文本对照（`backend/migrations/phone_precheck_parity_test.go`），CI run `48726291243` 六 job 全绿。
 3. **N-7 已完成**（故障语义与可观测性，改动局部）。
 4. **N-8 已完成**：T4-3 过渡指标 + ADR 0003（2026-12-10）方案均已落地；同事务 fail-closed 本体于 N8-1（2026-12-11）实施并经双引擎验证（CI run 48723270790），CODE_REVIEW 转「已修复」。
-5. **P2-1 错误模型已收口（2026-12-11）**：todo/user/admin/auth 全部迁移到 `internal/service/domainerr`（wire 不变，映射用例锁定），uuid 的 errcode 变体已删，depguard 固化「service 层不得导入 `pkg/errcode`」；**P2-3 OTel** 按排期推进；**P2-12 分页已定界**（T4-3：规模边界与增长路径进 admin 示例文档，代码保持示例定位，规模化改造属业务决策）。
+5. **P2-1 错误模型已收口（2026-12-11）**：todo/user/admin/auth 全部迁移到 `internal/service/domainerr`（wire 不变，映射用例锁定），uuid 的 errcode 变体已删，depguard 固化「service 层不得导入 `pkg/errcode`」；**P2-3 OTel** 已定界（[ADR 0005](file:///Users/pxiong/Code/personal/Studiory/docs/adr/0005-otel-tracing.md)），实施中；**P2-12 分页已定界**（T4-3：规模边界与增长路径进 admin 示例文档，代码保持示例定位，规模化改造属业务决策）。
 6. N-11 显式绑定项已与文档比对一致：覆盖 `envBindings` 与代码内直接读取的字面量；AutomaticEnv 派生别名不在契约内（文档已注明）。N-9 / N-10 / N-12 此前已完成。
 
 > 本节记录处置顺序与完成状态；实施细节见各条目、ADR 与对应提交。
