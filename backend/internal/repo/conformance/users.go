@@ -146,23 +146,26 @@ func testUserUpdateRoleAndStatus(t *testing.T, env Env) {
 	users := env.Storage.Users()
 	u := createUser(t, env, repo.RoleUser)
 
-	roleUpdated, err := users.UpdateRole(ctx, u.ID, repo.RoleAdmin)
+	roleChange, err := users.UpdateRole(ctx, u.ID, repo.RoleAdmin)
 	if err != nil {
 		t.Fatalf("UpdateRole: %v", err)
 	}
-	if roleUpdated.Role != repo.RoleAdmin {
-		t.Errorf("role = %q, want admin", roleUpdated.Role)
+	if roleChange.Before.Role != repo.RoleUser || roleChange.After.Role != repo.RoleAdmin {
+		t.Errorf("role change = %q -> %q, want user -> admin", roleChange.Before.Role, roleChange.After.Role)
+	}
+	if roleChange.Before.ID != u.ID || roleChange.After.ID != u.ID {
+		t.Errorf("role change ids = %v/%v, want %v", roleChange.Before.ID, roleChange.After.ID, u.ID)
 	}
 
 	// 保留第二个 active admin，避免禁用 u 时命中最后管理员守卫。
 	createUser(t, env, repo.RoleAdmin)
 
-	statusUpdated, err := users.UpdateStatus(ctx, u.ID, repo.StatusDisabled)
+	statusChange, err := users.UpdateStatus(ctx, u.ID, repo.StatusDisabled)
 	if err != nil {
 		t.Fatalf("UpdateStatus: %v", err)
 	}
-	if statusUpdated.Status != repo.StatusDisabled {
-		t.Errorf("status = %q, want disabled", statusUpdated.Status)
+	if statusChange.Before.Status != repo.StatusActive || statusChange.After.Status != repo.StatusDisabled {
+		t.Errorf("status change = %q -> %q, want active -> disabled", statusChange.Before.Status, statusChange.After.Status)
 	}
 
 	if _, err := users.UpdateRole(ctx, uuid.New(), repo.RoleAdmin); !errors.Is(err, repo.ErrNotFound) {

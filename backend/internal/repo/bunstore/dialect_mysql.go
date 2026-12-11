@@ -32,9 +32,10 @@ func (mysqlDialect) uniqueViolation(err error) bool {
 // 锁等待超时（1205）不重试——它默认等满 innodb_lock_wait_timeout（默认 50s）
 // 才返回，重试只会放大尾延迟。
 //
-// 重试经本方法同时覆盖 WithUserOAuthTx 与后台守卫事务；legacy MySQL 的
-// WithUserOAuthTx 不重试，此处属于接受的行为升级（唯一生产调用方 login.go
-// 的回调为纯 DB 操作，T2-0 已核实）。
+// 重试经本方法同时覆盖 WithUserOAuthTx、WithUserAuditTx 与后台守卫事务；
+// 回调只能做 DB 操作（ADR 0003：审计闭包内的指标/吊销在事务外执行）；
+// legacy MySQL 的 WithUserOAuthTx 不重试，此处属于接受的行为升级
+// （唯一生产调用方 login.go 的回调为纯 DB 操作，T2-0 已核实）。
 func (mysqlDialect) runTx(ctx context.Context, db *bun.DB, fn func(context.Context, bun.Tx) error) error {
 	return retryDeadlock(ctx, func() error {
 		return db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, fn)

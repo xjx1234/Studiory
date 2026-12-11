@@ -52,6 +52,29 @@ func newRDB(t *testing.T) (*miniredis.Miniredis, redis.UniversalClient) {
 
 func page(p, size int) pagination.Query { return pagination.Query{Page: p, PageSize: size} }
 
+// newSvc 装配带同事务执行器的服务；runner 复用内存用户仓库并模拟回滚。
+func newSvc(r *testutil.FakeUserRepo, opts ...Option) (Service, *testutil.FakeUserAuditTx, *testutil.FakeAuditRepo) {
+	audit := &testutil.FakeAuditRepo{}
+	runner := &testutil.FakeUserAuditTx{Users: r, Audit: audit}
+	svc := New(r, append([]Option{WithUserAuditTxRunner(runner)}, opts...)...)
+	return svc, runner, audit
+}
+
+// retryAuditRunner 模拟 MySQL 方言对 1213 死锁的整事务重试：闭包失败后从头再执行一次。
+type retryAuditRunner struct {
+	inner    *testutil.FakeUserAuditTx
+	attempts int
+}
+
+func (r *retryAuditRunner) WithUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo) error) error {
+	r.attempts++
+	if err := r.inner.WithUserAuditTx(ctx, fn); err != nil {
+		r.attempts++
+		return r.inner.WithUserAuditTx(ctx, fn)
+	}
+	return nil
+}
+
 func TestListUsers_PaginationAndOrder(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	base := time.Now()
@@ -113,7 +136,7 @@ func TestGetUser_NotFound(t *testing.T) {
 func TestUpdateRole_Success(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
-	svc := New(r)
+	svc, runner, _ := newSvc(r)
 
 	item, e := svc.UpdateRole(context.Background(), uuid.New().String(), target.ID.String(), repo.RoleAdmin)
 	if e != nil {
@@ -124,6 +147,9 @@ func TestUpdateRole_Success(t *testing.T) {
 	}
 	if item.SessionsRevoked == nil || !*item.SessionsRevoked {
 		t.Fatalf("role change should report sessions_revoked=true, got %v", item.SessionsRevoked)
+	}
+	if runner.Calls != 1 {
+		t.Fatalf("tx calls = %d, want 1", runner.Calls)
 	}
 }
 
@@ -146,12 +172,28 @@ func TestUpdateRole_CannotModifySelf(t *testing.T) {
 	}
 }
 
+// TestUpdateRole_NoRunnerFailsLoud 未装配同事务执行器时必须响亮失败：
+// 管理写操作不能在没有审计通道时静默生效。
+func TestUpdateRole_NoRunnerFailsLoud(t *testing.T) {
+	r := testutil.NewFakeUserRepo()
+	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
+	svc := New(r)
+
+	_, e := svc.UpdateRole(context.Background(), uuid.New().String(), target.ID.String(), repo.RoleAdmin)
+	if e == nil || e.Code != errcode.ErrInternal.Code {
+		t.Fatalf("expected ErrInternal, got %+v", e)
+	}
+	if target.Role != repo.RoleUser {
+		t.Fatal("role changed despite missing tx runner")
+	}
+}
+
 func TestSetStatus_DisableRevokesTokens(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
 
 	mr, rdb := newRDB(t)
-	svc := New(r, WithRevokeSupport(rdb, "test", time.Hour))
+	svc, _, _ := newSvc(r, WithRevokeSupport(rdb, "test", time.Hour))
 
 	item, e := svc.SetStatus(context.Background(), uuid.New().String(), target.ID.String(), repo.StatusDisabled)
 	if e != nil {
@@ -170,7 +212,7 @@ func TestSetStatus_DisableRevokesTokens(t *testing.T) {
 	}
 }
 
-// TestSetStatus_ReportsRevocationFailure 吊销写失败时数据库更新已生效，接口仍返回成功，
+// TestSetStatus_ReportsRevocationFailure 吊销写失败时变更已提交，接口仍返回成功，
 // 但必须把 sessions_revoked=false 告诉调用方，避免误以为旧 token 已即时失效。
 func TestSetStatus_ReportsRevocationFailure(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
@@ -178,7 +220,7 @@ func TestSetStatus_ReportsRevocationFailure(t *testing.T) {
 
 	mr, rdb := newRDB(t)
 	mr.Close() // 让后续 Redis 写入失败
-	svc := New(r, WithRevokeSupport(rdb, "test", time.Hour))
+	svc, _, _ := newSvc(r, WithRevokeSupport(rdb, "test", time.Hour))
 
 	item, e := svc.SetStatus(context.Background(), uuid.New().String(), target.ID.String(), repo.StatusDisabled)
 	if e != nil {
@@ -201,7 +243,7 @@ func TestSetStatus_NonCanonicalUserIDStillRevokes(t *testing.T) {
 
 	mr, rdb := newRDB(t)
 	sessions := session.NewStore(rdb, "test", true, time.Hour, true)
-	svc := New(r,
+	svc, _, _ := newSvc(r,
 		WithRevokeSupport(rdb, "test", time.Hour),
 		WithSessionStore(sessions),
 	)
@@ -264,7 +306,7 @@ func TestSetStatus_CannotDisableSelf(t *testing.T) {
 func TestSetStatus_SelfReactivateAllowed(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	self := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
-	svc := New(r)
+	svc, _, _ := newSvc(r)
 
 	// 允许对自己设置 active（仅禁用自己被拦截）
 	if _, e := svc.SetStatus(context.Background(), self.ID.String(), self.ID.String(), repo.StatusActive); e != nil {
@@ -272,13 +314,13 @@ func TestSetStatus_SelfReactivateAllowed(t *testing.T) {
 	}
 }
 
-// TestUpdateRole_RejectsDemotingLastAdmin 降权最后一个 active admin 必须被拒绝。
-// FakeUserRepo 在 UpdateRole 内模拟仓储守卫；真实 repo 用短事务锁定全部 active admin
-// 后检查/更新，不存在“先查后改”的竞态窗口。
+// TestUpdateRole_RejectsDemotingLastAdmin 降权最后一个 active admin 必须被拒绝，
+// 且业务拒绝不属于审计失败，不得上报 create_failed。
 func TestUpdateRole_RejectsDemotingLastAdmin(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	admin := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
-	svc := New(r)
+	obs := &fakeAuditObserver{}
+	svc, runner, _ := newSvc(r, WithAuditObserver(obs))
 
 	_, e := svc.UpdateRole(context.Background(), uuid.New().String(), admin.ID.String(), repo.RoleUser)
 	if e == nil || e.Code != errcode.ErrLastAdmin.Code {
@@ -287,6 +329,12 @@ func TestUpdateRole_RejectsDemotingLastAdmin(t *testing.T) {
 	if admin.Role != repo.RoleAdmin {
 		t.Fatal("role was changed despite the guard")
 	}
+	if runner.Calls != 1 {
+		t.Fatalf("tx calls = %d, want 1 (guard runs inside tx)", runner.Calls)
+	}
+	if len(obs.reasons) != 0 {
+		t.Fatalf("business rejection must not report audit failure, got %v", obs.reasons)
+	}
 }
 
 // TestUpdateRole_AllowsDemotingWhenAnotherAdminExists 仍有其他可用管理员时允许降权。
@@ -294,7 +342,7 @@ func TestUpdateRole_AllowsDemotingWhenAnotherAdminExists(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
 	target := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000002", time.Now())
-	svc := New(r)
+	svc, _, _ := newSvc(r)
 
 	item, e := svc.UpdateRole(context.Background(), operator.ID.String(), target.ID.String(), repo.RoleUser)
 	if e != nil {
@@ -309,7 +357,7 @@ func TestUpdateRole_AllowsDemotingWhenAnotherAdminExists(t *testing.T) {
 func TestSetStatus_RejectsDisablingLastAdmin(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	admin := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
-	svc := New(r)
+	svc, _, _ := newSvc(r)
 
 	_, e := svc.SetStatus(context.Background(), uuid.New().String(), admin.ID.String(), repo.StatusDisabled)
 	if e == nil || e.Code != errcode.ErrLastAdmin.Code {
@@ -320,13 +368,12 @@ func TestSetStatus_RejectsDisablingLastAdmin(t *testing.T) {
 	}
 }
 
-// TestUpdateRole_WritesAuditLog 审计必须记录操作者、目标、动作与前后值。
+// TestUpdateRole_WritesAuditLog 审计必须记录操作者、目标、动作与事务内前后镜像。
 func TestUpdateRole_WritesAuditLog(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000002", time.Now())
-	audit := &testutil.FakeAuditRepo{}
-	svc := New(r, WithAuditRepo(audit))
+	svc, _, audit := newSvc(r)
 
 	if _, e := svc.UpdateRole(context.Background(), operator.ID.String(), target.ID.String(), repo.RoleAdmin); e != nil {
 		t.Fatalf("update role failed: %+v", e)
@@ -354,8 +401,7 @@ func TestSetStatus_WritesAuditLog(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000002", time.Now())
-	audit := &testutil.FakeAuditRepo{}
-	svc := New(r, WithAuditRepo(audit))
+	svc, _, audit := newSvc(r)
 
 	if _, e := svc.SetStatus(context.Background(), operator.ID.String(), target.ID.String(), repo.StatusDisabled); e != nil {
 		t.Fatalf("set status failed: %+v", e)
@@ -372,39 +418,90 @@ func TestSetStatus_WritesAuditLog(t *testing.T) {
 	}
 }
 
-// TestSetStatus_AuditFailureDoesNotFailOperation 审计写失败不回滚业务变更：
-// 业务语句已经生效，这里仍返回成功，失败细节进内部日志与失败指标。
-func TestSetStatus_AuditFailureDoesNotFailOperation(t *testing.T) {
+// TestSetStatus_AuditFailureRollsBack 审计写失败必须回滚业务变更（fail-closed）：
+// 接口返回 500、变更不生效、吊销不执行、create_failed 指标恰好上报一次。
+func TestSetStatus_AuditFailureRollsBack(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000002", time.Now())
-	audit := &testutil.FakeAuditRepo{Err: errors.New("audit db is down")}
-	obs := &fakeAuditObserver{}
-	svc := New(r, WithAuditRepo(audit), WithAuditObserver(obs))
 
-	if _, e := svc.SetStatus(context.Background(), operator.ID.String(), target.ID.String(), repo.StatusDisabled); e != nil {
-		t.Fatalf("business change should still succeed: %+v", e)
+	mr, rdb := newRDB(t)
+	obs := &fakeAuditObserver{}
+	svc, runner, audit := newSvc(r,
+		WithRevokeSupport(rdb, "test", time.Hour),
+		WithAuditObserver(obs),
+	)
+	audit.Err = errors.New("audit db is down")
+
+	_, e := svc.SetStatus(context.Background(), operator.ID.String(), target.ID.String(), repo.StatusDisabled)
+	if e == nil || e.Code != errcode.ErrInternal.Code {
+		t.Fatalf("expected ErrInternal (fail-closed), got %+v", e)
 	}
-	if target.Status != repo.StatusDisabled {
-		t.Fatal("status change was rolled back by audit failure")
+	if got := r.Users[target.ID].Status; got != repo.StatusActive {
+		t.Fatalf("status after rollback = %q, want active", got)
+	}
+	if runner.Calls != 1 {
+		t.Fatalf("tx calls = %d, want 1", runner.Calls)
 	}
 	if len(obs.reasons) != 1 || obs.reasons[0] != auditFailCreate {
 		t.Fatalf("observed reasons = %v, want [%s]", obs.reasons, auditFailCreate)
 	}
+	if mr.Exists("test:revoke:uid:" + target.ID.String()) {
+		t.Error("revocation must not run for a rolled-back change")
+	}
 }
 
-// TestRecordAudit_InvalidActorReportsFailure 操作者 ID 无法解析时审计被跳过，
-// 该路径必须上报 invalid_actor，否则「变更已生效但无审计」没有任何信号。
-func TestRecordAudit_InvalidActorReportsFailure(t *testing.T) {
+// TestSetStatus_AuditFailureAfterRetrySucceeds 模拟 MySQL 方言对 1213 的整事务重试：
+// 第一次审计失败触发重试、第二次成功，则操作成功且不得上报 create_failed
+// （指标在事务执行器外判定，重试成功即无失败）。
+func TestSetStatus_AuditFailureAfterRetrySucceeds(t *testing.T) {
+	r := testutil.NewFakeUserRepo()
+	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
+	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000002", time.Now())
+
 	obs := &fakeAuditObserver{}
-	svc := New(testutil.NewFakeUserRepo(),
-		WithAuditRepo(&testutil.FakeAuditRepo{}),
-		WithAuditObserver(obs),
-	).(*adminServiceImpl)
+	audit := &testutil.FakeAuditRepo{TransientErr: errors.New("deadlock 1213"), Failures: 1}
+	inner := &testutil.FakeUserAuditTx{Users: r, Audit: audit}
+	runner := &retryAuditRunner{inner: inner}
+	svc := New(r, WithUserAuditTxRunner(runner), WithAuditObserver(obs))
 
-	svc.recordAudit(context.Background(), "not-a-uuid", uuid.New(), AuditActionUpdateRole, nil, nil)
+	item, e := svc.SetStatus(context.Background(), operator.ID.String(), target.ID.String(), repo.StatusDisabled)
+	if e != nil {
+		t.Fatalf("retry-success should not fail: %+v", e)
+	}
+	if item.Status != repo.StatusDisabled {
+		t.Fatalf("status = %q, want disabled", item.Status)
+	}
+	if runner.attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", runner.attempts)
+	}
+	if len(obs.reasons) != 0 {
+		t.Fatalf("successful retry must not report audit failure, got %v", obs.reasons)
+	}
+	if len(audit.Logs) != 1 {
+		t.Fatalf("audit logs = %d, want exactly 1 (retry must not duplicate rows)", len(audit.Logs))
+	}
+}
 
+// TestUpdateRole_InvalidActorRejectedBeforeTx 操作者 ID 无法解析时必须在开启事务前拒绝：
+// 不写 NULL-operator 审计、不动业务数据，并上报 invalid_actor。
+func TestUpdateRole_InvalidActorRejectedBeforeTx(t *testing.T) {
+	r := testutil.NewFakeUserRepo()
+	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
+	obs := &fakeAuditObserver{}
+	svc, runner, _ := newSvc(r, WithAuditObserver(obs))
+
+	_, e := svc.UpdateRole(context.Background(), "not-a-uuid", target.ID.String(), repo.RoleAdmin)
+	if e == nil || e.Code != errcode.ErrInternal.Code {
+		t.Fatalf("expected ErrInternal, got %+v", e)
+	}
+	if runner.Calls != 0 {
+		t.Fatalf("tx calls = %d, want 0 (rejected before tx)", runner.Calls)
+	}
 	if len(obs.reasons) != 1 || obs.reasons[0] != auditFailInvalidActor {
 		t.Fatalf("observed reasons = %v, want [%s]", obs.reasons, auditFailInvalidActor)
+	}
+	if target.Role != repo.RoleUser {
+		t.Fatal("role changed despite invalid actor")
 	}
 }

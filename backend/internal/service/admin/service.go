@@ -32,6 +32,11 @@ const (
 	auditFailCreate       = "create_failed"
 )
 
+// errAuditWrite 标记「业务变更已成功、审计写入失败」：闭包据此返回错误触发回滚，
+// 事务执行器返回后按 errors.Is 识别并只上报一次 create_failed 指标
+// （MySQL 方言对 1213 会整事务重试，不能把指标写在闭包里）。
+var errAuditWrite = errors.New("audit write failed")
+
 // UserItem 后台用户视图（对外输出结构）。
 type UserItem struct {
 	ID        string `json:"id"`
@@ -71,7 +76,7 @@ type adminServiceImpl struct {
 	baseservice.LogSupport
 
 	users         repo.UserRepo
-	audit         repo.AdminAuditRepo
+	txRunner      repo.UserAuditTxRunner
 	auditObserver AuditObserver
 	sessions      *session.Store
 	rdb           redis.UniversalClient
@@ -103,11 +108,12 @@ func WithSessionStore(store *session.Store) Option {
 	}
 }
 
-// WithAuditRepo 注入审计仓库，改角色/改状态后写入 admin_audit_logs。
-// 未注入时不写审计（单测与最小化装配场景）。
-func WithAuditRepo(audit repo.AdminAuditRepo) Option {
+// WithUserAuditTxRunner 注入「用户变更 + 审计」同事务执行器（ADR 0003）。
+// 改角色/改状态必须与审计同事务（fail-closed）；生产装配必注入（app.go），
+// 未注入时管理写操作直接拒绝，不会静默跳过审计。
+func WithUserAuditTxRunner(runner repo.UserAuditTxRunner) Option {
 	return func(s *adminServiceImpl) {
-		s.audit = audit
+		s.txRunner = runner
 	}
 }
 
@@ -190,49 +196,40 @@ func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetU
 	if strings.EqualFold(actingUserID, targetUserID) {
 		return nil, errcode.ErrCannotModifySelf
 	}
-
-	before, err := s.users.GetByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrNotFound
-		}
-		s.LogInternal(ctx, "UpdateRole lookup", err,
-			baseservice.UserIDField(targetUserID),
-			baseservice.ActorUserIDField(actingUserID),
-		)
-		return nil, errcode.ErrInternal
-	}
-	// 先快照旧值再更新：审计的 before 不能依赖更新后仍指向同一行的对象。
-	previousRole := before.Role
-
-	updated, err := s.users.UpdateRole(ctx, id, role)
-	if err != nil {
-		switch {
-		case errors.Is(err, repo.ErrNotFound):
-			return nil, errcode.ErrNotFound
-		case errors.Is(err, repo.ErrLastAdmin):
-			// 守卫在仓储层短事务内完成：锁定全部 active admin 后再检查/更新。
-			return nil, errcode.ErrLastAdmin
-		}
-		s.LogInternal(ctx, "UpdateRole update", err,
-			baseservice.UserIDField(targetUserID),
-			baseservice.ActorUserIDField(actingUserID),
-		)
-		return nil, errcode.ErrInternal
+	actorID, e := s.parseActor(ctx, actingUserID)
+	if e != nil {
+		return nil, e
 	}
 
-	s.recordAudit(ctx, actingUserID, id, AuditActionUpdateRole,
-		map[string]string{"role": previousRole},
-		map[string]string{"role": updated.Role},
-	)
+	// 变更与审计同事务（ADR 0003）：审计写失败即回滚，接口返回 500。
+	// before 来自事务内锁定读，不再有事务外预读被并发改走的窗口。
+	var change *repo.UserChange
+	err := s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
+		c, err := users.UpdateRole(ctx, id, role)
+		if err != nil {
+			return err
+		}
+		if err := writeAudit(ctx, audit, actorID, id, AuditActionUpdateRole,
+			map[string]string{"role": c.Before.Role},
+			map[string]string{"role": c.After.Role},
+		); err != nil {
+			return err
+		}
+		change = c
+		return nil
+	})
+	if err != nil {
+		return nil, s.mapTxError(ctx, "UpdateRole", err, targetUserID, actingUserID)
+	}
 
 	// 角色变更后立即吊销该用户所有旧 access token，使旧角色即时失效。
 	// 与 SetStatus 禁用行为保持一致：权限变更必须立即生效，
 	// 否则被降权用户的旧 token 在剩余 TTL 内仍携带旧 role。
+	// 吊销在提交之后执行（不能放闭包内：MySQL 1213 重试会重复执行）；
 	// 吊销失败也要在响应里说明，避免调用方误以为权限已即时收回。
 	revoked := s.revokeAccessTokens(ctx, targetUserID)
 
-	item := toUserItem(updated)
+	item := toUserItem(change.After)
 	item.SessionsRevoked = &revoked
 	return &item, nil
 }
@@ -250,42 +247,33 @@ func (s *adminServiceImpl) SetStatus(ctx context.Context, actingUserID, targetUs
 	if strings.EqualFold(actingUserID, targetUserID) && status == repo.StatusDisabled {
 		return nil, errcode.ErrCannotModifySelf
 	}
-
-	before, err := s.users.GetByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrNotFound
-		}
-		s.LogInternal(ctx, "SetStatus lookup", err,
-			baseservice.UserIDField(targetUserID),
-			baseservice.ActorUserIDField(actingUserID),
-		)
-		return nil, errcode.ErrInternal
-	}
-	previousStatus := before.Status
-
-	updated, err := s.users.UpdateStatus(ctx, id, status)
-	if err != nil {
-		switch {
-		case errors.Is(err, repo.ErrNotFound):
-			return nil, errcode.ErrNotFound
-		case errors.Is(err, repo.ErrLastAdmin):
-			return nil, errcode.ErrLastAdmin
-		}
-		s.LogInternal(ctx, "SetStatus update", err,
-			baseservice.UserIDField(targetUserID),
-			baseservice.ActorUserIDField(actingUserID),
-		)
-		return nil, errcode.ErrInternal
+	actorID, e := s.parseActor(ctx, actingUserID)
+	if e != nil {
+		return nil, e
 	}
 
-	s.recordAudit(ctx, actingUserID, id, AuditActionSetStatus,
-		map[string]string{"status": previousStatus},
-		map[string]string{"status": updated.Status},
-	)
+	// 变更与审计同事务（ADR 0003），语义与 UpdateRole 一致。
+	var change *repo.UserChange
+	err := s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
+		c, err := users.UpdateStatus(ctx, id, status)
+		if err != nil {
+			return err
+		}
+		if err := writeAudit(ctx, audit, actorID, id, AuditActionSetStatus,
+			map[string]string{"status": c.Before.Status},
+			map[string]string{"status": c.After.Status},
+		); err != nil {
+			return err
+		}
+		change = c
+		return nil
+	})
+	if err != nil {
+		return nil, s.mapTxError(ctx, "SetStatus", err, targetUserID, actingUserID)
+	}
 
 	// 禁用后立即吊销该用户所有旧 access token，使其当前会话即时失效。
-	item := toUserItem(updated)
+	item := toUserItem(change.After)
 	if status == repo.StatusDisabled {
 		revoked := s.revokeAccessTokens(ctx, targetUserID)
 		item.SessionsRevoked = &revoked
@@ -319,26 +307,31 @@ func (s *adminServiceImpl) revokeAccessTokens(ctx context.Context, userID string
 	return ok
 }
 
-// recordAudit 写入一条后台管理审计日志（操作者、目标、动作、前后值）。
-//
-// 审计写失败不回滚已经生效的角色/状态变更：同库写入失败通常已由业务语句暴露，
-// 回滚也救不回丢失的日志；这里保留内部错误日志便于按日志补录。若合规要求更高，
-// 可改为与业务变更同事务（fail-closed），届时需要 repo 层提供事务句柄。
-func (s *adminServiceImpl) recordAudit(ctx context.Context, actingUserID string, targetID uuid.UUID, action string, before, after map[string]string) {
-	if s.audit == nil {
-		// 未注入审计仓库 = 显式未启用审计（单测/最小化装配），并非写入丢失；生产装配必注入（app.go WithAuditRepo）。
-		return
-	}
-
+// parseActor 在开启事务前解析操作者 ID：审计不允许出现 operator 缺失的变更，
+// 解析失败直接拒绝操作（不写审计、不动业务数据）。
+func (s *adminServiceImpl) parseActor(ctx context.Context, actingUserID string) (uuid.UUID, *errcode.Error) {
 	actorID, err := uuid.Parse(baseservice.CanonicalUserID(actingUserID))
 	if err != nil {
 		s.observeAuditWriteFailed(auditFailInvalidActor)
-		s.LogInternal(ctx, "write audit log: invalid actor id", err,
+		s.LogInternal(ctx, "invalid actor id", err,
 			baseservice.ActorUserIDField(actingUserID),
 		)
-		return
+		return uuid.Nil, errcode.ErrInternal
 	}
+	return actorID, nil
+}
 
+// runUserAuditTx 统一守卫同事务执行器未装配：管理写操作不能在没有审计事务通道时执行，
+// 缺装配必须响亮失败，而不是静默跳过审计。
+func (s *adminServiceImpl) runUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo) error) error {
+	if s.txRunner == nil {
+		return errors.New("UserAuditTxRunner 未装配：管理写操作必须与审计同事务")
+	}
+	return s.txRunner.WithUserAuditTx(ctx, fn)
+}
+
+// writeAudit 在 WithUserAuditTx 闭包内写审计；失败用 errAuditWrite 包装触发回滚。
+func writeAudit(ctx context.Context, audit repo.AdminAuditRepo, actorID, targetID uuid.UUID, action string, before, after map[string]string) error {
 	entry := &repo.AdminAuditLog{
 		OperatorID: &actorID,
 		TargetID:   &targetID,
@@ -346,13 +339,35 @@ func (s *adminServiceImpl) recordAudit(ctx context.Context, actingUserID string,
 		Before:     before,
 		After:      after,
 	}
-	if err := s.audit.Create(ctx, entry); err != nil {
+	if err := audit.Create(ctx, entry); err != nil {
+		return fmt.Errorf("%w: %v", errAuditWrite, err)
+	}
+	return nil
+}
+
+// mapTxError 把事务执行错误映射为对外错误码。
+// ErrNotFound/ErrLastAdmin 是业务拒绝，不上报审计失败指标；
+// errAuditWrite 表示审计失败已回滚变更（fail-closed），上报一次 create_failed 并返回 500。
+func (s *adminServiceImpl) mapTxError(ctx context.Context, op string, err error, targetUserID, actingUserID string) *errcode.Error {
+	switch {
+	case errors.Is(err, repo.ErrNotFound):
+		return errcode.ErrNotFound
+	case errors.Is(err, repo.ErrLastAdmin):
+		// 守卫在仓储层事务内完成：锁定全部 active admin 后再检查/更新。
+		return errcode.ErrLastAdmin
+	case errors.Is(err, errAuditWrite):
 		s.observeAuditWriteFailed(auditFailCreate)
-		s.LogInternal(ctx, "write audit log", err,
-			baseservice.UserIDField(targetID.String()),
+		s.LogInternal(ctx, op+": audit write failed, change rolled back", err,
+			baseservice.UserIDField(targetUserID),
 			baseservice.ActorUserIDField(actingUserID),
 		)
+		return errcode.ErrInternal
 	}
+	s.LogInternal(ctx, op, err,
+		baseservice.UserIDField(targetUserID),
+		baseservice.ActorUserIDField(actingUserID),
+	)
+	return errcode.ErrInternal
 }
 
 // observeAuditWriteFailed 上报审计失败指标；metrics 关闭时 observer 为 nil。

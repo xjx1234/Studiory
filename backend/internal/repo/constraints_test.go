@@ -162,7 +162,7 @@ func TestStorageContractIsFrozen(t *testing.T) {
 	}
 	sort.Strings(methods)
 
-	want := []string{"Audit", "Close", "OAuth", "Ping", "Todos", "Users", "WithUserOAuthTx"}
+	want := []string{"Audit", "Close", "OAuth", "Ping", "Todos", "Users", "WithUserAuditTx", "WithUserOAuthTx"}
 	if !slices.Equal(methods, want) {
 		t.Fatalf("repo.Storage 方法集变化：got %v, want %v；如需调整契约，请先确认 service/http 不受影响", methods, want)
 	}

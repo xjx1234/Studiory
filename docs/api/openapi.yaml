@@ -866,6 +866,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UnifiedResponse'
+        '500':
+          description: 内部错误；审计写入失败时角色变更整体回滚（fail-closed，code 50001 err_internal）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
 
   /api/v1/admin/users/{id}/status:
     parameters:
@@ -902,6 +908,12 @@ paths:
                         $ref: '#/components/schemas/AdminUser'
         '400':
           description: 状态非法，或禁用自己（code 10012 err_cannot_modify_self）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '500':
+          description: 内部错误；审计写入失败时状态变更整体回滚（fail-closed，code 50001 err_internal）
           content:
             application/json:
               schema:

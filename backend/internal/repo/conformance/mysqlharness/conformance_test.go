@@ -29,4 +29,5 @@ func runConformance(t *testing.T, storage repo.Storage) {
 	conformance.RunUsers(t, env)
 	conformance.RunTodos(t, env)
 	conformance.RunAudit(t, env)
+	conformance.RunUserAuditTx(t, env)
 }

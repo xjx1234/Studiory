@@ -2,8 +2,8 @@
 
 // Package conformance 提供与具体实现无关的 repo.Storage 集成测试套件。
 //
-// 套件按业务域拆成 RunUsers/RunTodos/RunAudit 三个入口，各自只校验用到的夹具。
-// 同一组断言分别跑在 PG（bun）与 MySQL（legacy + bun）上。
+// 套件按业务域拆成 RunUsers/RunTodos/RunAudit/RunUserAuditTx 四个入口，
+// 各自只校验用到的夹具。同一组断言分别跑在 PG（bun）与 MySQL（bun）上。
 // 套件只验证 repo.Storage 承诺的行为；排序规则、
 // 时间戳表示、CHECK 约束、pgx 与 performance_schema 探测等引擎细节
 // 仍留在各驱动包和 internal/dbparity。
@@ -41,7 +41,7 @@ type Env struct {
 	ColumnText func(column string) string
 }
 
-// 共享套件按业务域拆成三个入口。每个入口只校验自己用到的 Env 字段：
+// 共享套件按业务域拆成多个入口。每个入口只校验自己用到的 Env 字段：
 // harness 漏传必需夹具会在入口处直接失败，而不是让并发用例静默跳过。
 // 每个 subtest 都从空业务表开始，不依赖用例顺序或残留数据。
 
@@ -123,8 +123,9 @@ func requireBase(t *testing.T, env Env) {
 }
 
 // runCases 执行一组用例并在每个 subtest 前清空业务表。用例名在同一 harness
-// 的父测试层级内必须唯一：三个入口共享同一个父级 t，重名会被 go test 加
-// #01 后缀，CI 注解随之漂移。域前缀（User/OAuth/Todo/Audit）已保证这一点。
+// 的父测试层级内必须唯一：各入口共享同一个父级 t，重名会被 go test 加
+// #01 后缀，CI 注解随之漂移。域前缀（User/OAuth/Todo/Audit/UserAuditTx）
+// 已保证这一点。
 func runCases(t *testing.T, env Env, cases []suiteCase) {
 	t.Helper()
 	for _, tc := range cases {

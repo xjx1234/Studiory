@@ -142,46 +142,77 @@ func applyUserFilters(q *bun.SelectQuery, d Dialect, keyword, status string) {
 	}
 }
 
-func (r *userRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) (*repo.User, error) {
-	var updated *repo.User
+// UpdateRole/UpdateStatus 的锁顺序固定为：批量锁 active admin（按 id 排序）
+// → 锁目标行 → 守卫检查 → 更新。目标若本身是 active admin，已在上一步被锁，
+// 这里再次 FOR UPDATE 是重入；反序（先目标后批量）会与并发互降的主键顺序
+// 相反，在无重试的 PG 上直接 40P01 死锁（ADR 0003）。
+func (r *userRepo) UpdateRole(ctx context.Context, id uuid.UUID, role string) (*repo.UserChange, error) {
+	var change *repo.UserChange
 	err := r.withAdminTx(ctx, func(txCtx context.Context, idb bun.IDB) error {
 		active, err := lockActiveAdminIDs(txCtx, idb)
+		if err != nil {
+			return err
+		}
+		before, err := getUserByIDForUpdateOn(txCtx, idb, r.d, id)
 		if err != nil {
 			return err
 		}
 		if _, isActiveAdmin := active[id]; isActiveAdmin && role != repo.RoleAdmin && len(active) == 1 {
 			return repo.ErrLastAdmin
 		}
-		updated, err = updateUserOn(txCtx, idb, r.d, id, "role = ?", role)
-		return err
+		after, err := updateUserOn(txCtx, idb, r.d, id, "role = ?", role)
+		if err != nil {
+			return err
+		}
+		change = &repo.UserChange{Before: before, After: after}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return updated, nil
+	return change, nil
 }
 
-func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*repo.User, error) {
-	var updated *repo.User
+func (r *userRepo) UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*repo.UserChange, error) {
+	var change *repo.UserChange
 	err := r.withAdminTx(ctx, func(txCtx context.Context, idb bun.IDB) error {
 		active, err := lockActiveAdminIDs(txCtx, idb)
+		if err != nil {
+			return err
+		}
+		before, err := getUserByIDForUpdateOn(txCtx, idb, r.d, id)
 		if err != nil {
 			return err
 		}
 		if _, isActiveAdmin := active[id]; isActiveAdmin && status != repo.StatusActive && len(active) == 1 {
 			return repo.ErrLastAdmin
 		}
-		updated, err = updateUserOn(txCtx, idb, r.d, id, "status = ?", status)
-		return err
+		after, err := updateUserOn(txCtx, idb, r.d, id, "status = ?", status)
+		if err != nil {
+			return err
+		}
+		change = &repo.UserChange{Before: before, After: after}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return updated, nil
+	return change, nil
 }
 
 func (r *userRepo) updateUser(ctx context.Context, id uuid.UUID, set string, args ...any) (*repo.User, error) {
 	return updateUserOn(ctx, r.idb, r.d, id, set, args...)
+}
+
+// getUserByIDForUpdateOn 锁定目标行并读回当前值（事务内 before 镜像）。
+// 用行锁读而不是普通读，保证 before 与随后的 update 之间不会插入第三方写入；
+// id 唯一，不需要 Limit。
+func getUserByIDForUpdateOn(ctx context.Context, idb bun.IDB, d Dialect, id uuid.UUID) (*repo.User, error) {
+	row := new(userRow)
+	if err := idb.NewSelect().Model(row).Where("id = ?", id).For("UPDATE").Scan(ctx); err != nil {
+		return nil, wrapErr(d, err)
+	}
+	return row.toRepo(), nil
 }
 
 // updateUserOn 统一写路径：Exec 后按 id 回查（ADR 0002 决策 3）。

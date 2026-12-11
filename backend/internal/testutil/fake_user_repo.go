@@ -178,7 +178,7 @@ func (r *FakeUserRepo) Count(_ context.Context, keyword, status string) (int64, 
 	return n, nil
 }
 
-func (r *FakeUserRepo) UpdateRole(_ context.Context, id uuid.UUID, role string) (*repo.User, error) {
+func (r *FakeUserRepo) UpdateRole(_ context.Context, id uuid.UUID, role string) (*repo.UserChange, error) {
 	u, ok := r.Users[id]
 	if !ok {
 		return nil, repo.ErrNotFound
@@ -187,11 +187,13 @@ func (r *FakeUserRepo) UpdateRole(_ context.Context, id uuid.UUID, role string) 
 	if role != repo.RoleAdmin && u.Role == repo.RoleAdmin && u.Status == repo.StatusActive && !r.hasOtherActiveAdmin(id) {
 		return nil, repo.ErrLastAdmin
 	}
+	// map 里是共享指针，mock 的 update 就地修改；before 必须拷贝快照。
+	before := *u
 	u.Role = role
-	return u, nil
+	return &repo.UserChange{Before: &before, After: u}, nil
 }
 
-func (r *FakeUserRepo) UpdateStatus(_ context.Context, id uuid.UUID, status string) (*repo.User, error) {
+func (r *FakeUserRepo) UpdateStatus(_ context.Context, id uuid.UUID, status string) (*repo.UserChange, error) {
 	u, ok := r.Users[id]
 	if !ok {
 		return nil, repo.ErrNotFound
@@ -200,8 +202,9 @@ func (r *FakeUserRepo) UpdateStatus(_ context.Context, id uuid.UUID, status stri
 	if status != repo.StatusActive && u.Role == repo.RoleAdmin && u.Status == repo.StatusActive && !r.hasOtherActiveAdmin(id) {
 		return nil, repo.ErrLastAdmin
 	}
+	before := *u
 	u.Status = status
-	return u, nil
+	return &repo.UserChange{Before: &before, After: u}, nil
 }
 
 // hasOtherActiveAdmin 判断除 id 外是否还有可用管理员（与 SQL 里的 EXISTS 等价）。

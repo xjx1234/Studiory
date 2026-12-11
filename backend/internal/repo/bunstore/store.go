@@ -66,6 +66,15 @@ func (s *Store) WithUserOAuthTx(ctx context.Context, fn func(repo.UserRepo, repo
 	})
 }
 
+// WithUserAuditTx 在单事务内执行用户变更与审计写入（ADR 0003）。
+// 闭包返回错误即整体回滚；MySQL 方言对 1213 会整事务重试，闭包内不得有 DB 外副作用。
+func (s *Store) WithUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo) error) error {
+	return s.d.runTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+		txStore := &Store{db: s.db, idb: tx, tx: true, d: s.d}
+		return fn(txStore.Users(), txStore.Audit())
+	})
+}
+
 func (s *Store) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }

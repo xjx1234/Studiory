@@ -62,15 +62,17 @@ metrics:
 
 | 指标 | 类型 | label | 说明 |
 |------|------|-------|------|
-| `admin_audit_write_failed_total` | counter | `reason` | 审计写入失败次数 |
+| `admin_audit_write_failed_total` | counter | `reason` | 审计写入失败次数（变更已回滚或操作被拒绝） |
 
-- `reason`：`invalid_actor`（操作者 ID 解析失败，审计被跳过）/ `create_failed`（审计入库失败）。
-- 审计失败**不回滚**已生效的角色/状态变更（见 [admin-user-management.md](examples/admin-user-management.md)）：
-  这条指标非 0 即存在「变更已生效但无审计记录」的窗口——先按服务端日志补录；同事务（fail-closed）
-  方案见 [ADR 0002 修订](adr/0002-bun-step3-4-boundaries.md)，属于后续治理项，不在过渡指标内。
+- `reason`：`invalid_actor`（操作者 ID 解析失败，操作在开启事务前被拒绝）/
+  `create_failed`（审计入库失败，业务变更已整体回滚）。
+- 变更与审计同事务（fail-closed，[ADR 0003](adr/0003-n8-audit-same-tx.md)）：审计写不进去，
+  角色/状态变更就不会生效，接口返回 500。非 0 表示**有管理操作被拒绝**，不存在
+  「变更已生效但无审计」的窗口；排查方向是审计库可用性与调用链里的非法操作者 ID。
+- MySQL 方言对 1213 死锁会整事务重试，指标在事务执行器外判定：重试后成功不计失败。
 - 只在 `metrics.enabled=true` 时装配；关闭指标时传 nil observer，业务逻辑不受影响。
 
-告警示例（`for: 10m` 让告警只覆盖**持续**失败；单次失败不打扰，但仍要按下方「处置」补录）：
+告警示例（`for: 10m` 让告警只覆盖**持续**失败）：
 
 ```yaml
 - alert: AdminAuditWriteFailed
@@ -78,12 +80,14 @@ metrics:
   for: 10m
   annotations:
     summary: "后台审计写入持续失败（{{ $labels.reason }}）"
-    description: "变更已生效但审计未落库：按服务端日志补录（见 docs/metrics.md「审计写入」处置）"
+    description: "管理操作被拒绝/回滚（fail-closed）：排查审计库可用性与服务端日志（见 docs/metrics.md「审计写入」处置）"
 ```
 
-**处置**：任何非 0（含单次）都存在「变更已生效但无审计记录」的窗口——按 `LogInternal` 日志
-（`write audit log` / `write audit log: invalid actor id`，带 request_id、操作者与目标）检索补录；
-`invalid_actor` 还要回溯调用链，说明上游传入了非法的操作者 ID。
+**处置**：`create_failed` 表示审计库写入失败，对应管理操作已回滚、调用方收到 500；
+按 `LogInternal` 日志（`UpdateRole/SetStatus: audit write failed, change rolled back`，带
+request_id、操作者与目标）定位审计库故障，恢复后由调用方重试即可（不会出现半写状态）。
+`invalid_actor` 表示上游传入了无法解析的操作者 ID（`invalid actor id` 日志），需回溯调用链，
+正常经 JWT 中间件的请求不会出现。
 
 ### SQL 连接池（database/sql，两种驱动均为 bun 单池）
 
@@ -152,7 +156,7 @@ sum by (channel) (rate(auth_code_cleanup_total{result="error"}[10m]))
 # 限流降级（启动期判定，用 increase 而非 rate）
 sum by (scope) (increase(rate_limit_store_fallback_total[1h])) > 0
 
-# 审计写入失败：任何非 0 都要按服务端日志补录审计（reason 区分「解析失败被跳过」与「入库失败」）
+# 审计写入失败：非 0 表示管理操作被拒绝/回滚（fail-closed），排查审计库与非法操作者 ID
 sum by (reason) (increase(admin_audit_write_failed_total[10m])) > 0
 ```
 

@@ -25,6 +25,14 @@ type ListUsersParams struct {
 	Offset  int32
 }
 
+// UserChange 是 UpdateRole/UpdateStatus 在同一事务内观察到的前后镜像。
+// Before 在锁住目标行之后读取，与事务外预读相比没有「读到旧值再被别人改走」的窗口；
+// After 是更新后按 id 回查的结果（ADR 0002 决策 3：Update 不回填，统一回查）。
+type UserChange struct {
+	Before *User
+	After  *User
+}
+
 type UserRepo interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*User, error)
 	GetByPhone(ctx context.Context, phone string) (*User, error)
@@ -44,8 +52,9 @@ type UserRepo interface {
 	// UpdateRole 修改角色。若目标当前是最后一个 active admin，而 role 又不再是 admin，
 	// 返回 ErrLastAdmin 且不做修改。规则在 repo 实现内通过锁定全部 active admin 行、
 	// 在短事务中完成检查与更新，避免并发降权不同管理员造成写偏斜。
-	UpdateRole(ctx context.Context, id uuid.UUID, role string) (*User, error)
+	// 返回值携带事务内的前后镜像，供调用方在 WithUserAuditTx 闭包内写审计。
+	UpdateRole(ctx context.Context, id uuid.UUID, role string) (*UserChange, error)
 	// UpdateStatus 修改状态。禁用最后一个 active admin 同样返回 ErrLastAdmin，
 	// 与 UpdateRole 使用同一套 active admin 行锁串行化。
-	UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*User, error)
+	UpdateStatus(ctx context.Context, id uuid.UUID, status string) (*UserChange, error)
 }

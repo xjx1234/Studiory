@@ -149,7 +149,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 	)
 	adminSvc := adminservice.New(storage.Users(),
 		adminservice.WithLogger(logger),
-		adminservice.WithAuditRepo(storage.Audit()),
+		adminservice.WithUserAuditTxRunner(storage),
 		adminservice.WithAuditObserver(auditObserver),
 		adminservice.WithRevokeSupport(rdb, cfg.RedisKeyPrefix, tokenIssuer.AccessTokenTTL()),
 		adminservice.WithSessionStore(sessionStore),
