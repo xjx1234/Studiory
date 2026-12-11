@@ -193,7 +193,7 @@
 
 ## 附：N-8 审计同事务（独立立项，非迁移门禁）
 
-- [ ] **N8-1（P2）审计与用户变更同事务（fail-closed）**：按 [ADR 0003](adr/0003-n8-audit-same-tx.md) 实施——新增 `repo.UserAuditTxRunner`（`repo.Storage` 契约变更，ADR 已定，属独立立项而非迁移范围）、`UpdateRole`/`UpdateStatus` 返回事务内 `UserChange{Before, After}`（锁序：批次锁 → 目标行 FOR UPDATE）、service 删事务外预读并收编 `recordAudit` 进闭包、`invalid_actor` 开事务前拒绝、审计失败回滚并返回 500、指标/日志/Redis 吊销移出闭包、双引擎 conformance 负向用例（外键违例强制审计失败）与交叉管理并发冒烟。验收口径：ADR 决策 6；完成后 CODE_REVIEW N-8 转「已修复」，metrics/admin 示例文档按 ADR 决策 7 同步。
+- [ ] **N8-1（P2）审计与用户变更同事务（fail-closed）**：按 [ADR 0003](adr/0003-n8-audit-same-tx.md) 实施——新增 `repo.UserAuditTxRunner`（`repo.Storage` 契约变更，ADR 已定，属独立立项而非迁移范围）、`UpdateRole`/`UpdateStatus` 返回事务内 `UserChange{Before, After}`（锁序：批次锁 → 目标行 FOR UPDATE）、service 删事务外预读并收编 `recordAudit` 进闭包、`invalid_actor` 开事务前拒绝、审计失败回滚并返回 500、指标/日志/Redis 吊销移出闭包、双引擎 conformance 负向用例（外键违例强制审计失败）与交叉管理并发冒烟。验收口径：ADR 决策 6；完成后 CODE_REVIEW N-8 转「已修复」，metrics/admin 示例文档按 ADR 决策 7 同步。（ADR 已推送 `31d2e17`，`ci.yml` run 48490979372 六 job 全绿；docs-only，`Migrations` 按路径过滤未触发。）
 
 ## 门禁与 CI 映射
 
