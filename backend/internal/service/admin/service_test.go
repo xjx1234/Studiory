@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"backend/internal/repo"
-	"backend/internal/session"
 	"backend/internal/service/domainerr"
+	"backend/internal/session"
 	"backend/internal/testutil"
 	"backend/pkg/pagination"
 
