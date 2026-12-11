@@ -193,7 +193,8 @@
 
 ## 附：N-8 审计同事务（独立立项，非迁移门禁）
 
-- [ ] **N8-1（P2）审计与用户变更同事务（fail-closed）**：按 [ADR 0003](adr/0003-n8-audit-same-tx.md) 实施——新增 `repo.UserAuditTxRunner`（`repo.Storage` 契约变更，ADR 已定，属独立立项而非迁移范围）、`UpdateRole`/`UpdateStatus` 返回事务内 `UserChange{Before, After}`（锁序：批次锁 → 目标行 FOR UPDATE）、service 删事务外预读并收编 `recordAudit` 进闭包、`invalid_actor` 开事务前拒绝、审计失败回滚并返回 500、指标/日志/Redis 吊销移出闭包、双引擎 conformance 负向用例（外键违例强制审计失败）与交叉管理并发冒烟。验收口径：ADR 决策 6；完成后 CODE_REVIEW N-8 转「已修复」，metrics/admin 示例文档按 ADR 决策 7 同步。（ADR 已推送 `31d2e17`，`ci.yml` run 48490979372 六 job 全绿；docs-only，`Migrations` 按路径过滤未触发。）
+- [x] **N8-1（P2）审计与用户变更同事务（fail-closed）**：按 [ADR 0003](adr/0003-n8-audit-same-tx.md) 实施——新增 `repo.UserAuditTxRunner`（`repo.Storage` 契约变更，ADR 已定，属独立立项而非迁移范围）、`UpdateRole`/`UpdateStatus` 返回事务内 `UserChange{Before, After}`（锁序：批次锁 → 目标行 FOR UPDATE）、service 删事务外预读并收编 `recordAudit` 进闭包、`invalid_actor` 开事务前拒绝、审计失败回滚并返回 500、指标/日志/Redis 吊销移出闭包、双引擎 conformance 负向用例（外键违例强制审计失败）与交叉管理并发冒烟。验收口径：ADR 决策 6；完成后 CODE_REVIEW N-8 转「已修复」，metrics/admin 示例文档按 ADR 决策 7 同步。（ADR 已推送 `31d2e17`，`ci.yml` run 48490979372 六 job 全绿；docs-only，`Migrations` 按路径过滤未触发。）
+  - 落地（2026-12-11）：实现栈 `31ac22d`（本体）→ 审查修正 `a0c6e89`（`writeAudit` 双 `%w` 保底层错误链，审计 INSERT 自身的 1213 可被方言重试识别）、`eaba0e5`（invalid_actor 不吊销、404 不记审计指标断言）、`8f0dc64`（`UserAuditTxCrossAdminConcurrent` 交叉管理并发冒烟：5 轮互降恰 1 成功 + 1 `ErrLastAdmin`、审计行数==成功数）→ `23d2434`（ADR 决策 2 措辞「可重入加锁」）→ `3d7b542`（vuln 门禁修复：x/net v0.64.0 + toolchain go1.26.12，属当日新 CVE 批，与 N8-1 无关）。CI run `48722155966` 5/6 绿（仅浮动 vuln 门禁红），run `48723270790`（head `3d7b542`）六 job 全绿。本机 PG16 全量 conformance 34/34（含并发冒烟与负向用例的 PG 半边；MySQL 半边由 CI integration job 执行）。CODE_REVIEW N-8 → 已修复；ADR 0003 待验证四项已全部确认。
 
 ## 门禁与 CI 映射
 

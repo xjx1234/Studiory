@@ -86,11 +86,11 @@ T2-8 重估结论（记于 ADR 0002 修订）：bunstore 侧机制成本低—�
 - **operator 解析失败写 NULL 审计行**：不可追责的审计等于没有审计，还让响应假装成功。
 - **outbox/异步审计**：多一张表、投递链路与延迟窗口；管理操作低频，同库事务是最短路径。
 
-## 待验证（实施中确认）
+## 验证记录（2026-12-11 实施确认）
 
-- 外键违例在 PG（23503）与 MySQL（1452）下均不被 `wrapErr` 误映射（当前只映射 no-rows 与唯一冲突）。
-- 并发冒烟在 PG 上零 40P01——锁序无环的直接证据。
-- MySQL 重试路径下指标不重复记录（runner 模拟 1213 后成功的用例）。
-- 跨 tag 编译：`WithUserAuditTx` 仅被 admin service 消费，integration 测试只经 `repo.Storage` 使用，不引入 driver 条件分支。
+- 外键违例不被误映射：conformance `UserAuditTxAuditFailureRollsBack`（不存在的 `operator_id` 触发 23503/1452）在本机 PG16 与 CI MySQL 双引擎通过，返回错误非 `ErrNotFound`/`ErrAlreadyExists`，用户行未变、无审计行。
+- 并发冒烟无死锁泄漏：`UserAuditTxCrossAdminConcurrent`（两名 active admin 5 轮互降）本机 PG16 通过——每轮恰 1 成功 + 1 `ErrLastAdmin`，批次锁串行化下零 40P01；CI 在 MySQL 上跑同一用例，1213 重试耗尽同样判失败。
+- MySQL 重试不重复计数：单测 `TestSetStatus_AuditFailureAfterRetrySucceeds`（runner 模拟「先 1213 后成功」）断言不记 `create_failed` 且审计行恰 1；`TestWriteAuditKeepsErrorChain` 锁定双 `%w` 错误链（方言层 `errors.As` 可识别审计 INSERT 自身的 1213）。
+- 跨 tag 编译：`go vet -tags=integration` 与 golangci-lint 双 tag 均 0 issues；CI lint / integration job 全绿。
 
-本 ADR 自 2026-12-10 起生效，N8-1 按此边界实施。
+本 ADR 自 2026-12-10 起生效；N8-1 于 2026-12-11 按此边界实施完成（CI run `48723270790` 六 job 全绿），CODE_REVIEW N-8 转「已修复」。
