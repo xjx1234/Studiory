@@ -24,10 +24,20 @@ const (
 
 	// 账号/凭据语义（ADR 0004）：与对外 wire 错误一一对应。
 	// 两个「同一业务码、不同文案」的历史变体也按领域条件命名，不复用通用码。
-	CodeInvalidCredentials Code = "invalid_credentials"
+	CodeInvalidCredentials Code = "invalid_credentials" //nolint:gosec // G101 误报：值只是错误类别名，不是凭据。
 	CodeWrongPassword      Code = "wrong_password"
 	CodeSamePassword       Code = "same_password"
 	CodeCannotModifySelf   Code = "cannot_modify_self"
+	CodeAccountLocked      Code = "account_locked"
+	CodeAccountDisabled    Code = "account_disabled"
+	CodeInvalidCode        Code = "invalid_code"
+	CodeUnsupportedGrant   Code = "unsupported_grant"
+	CodeInvalidToken       Code = "invalid_token"
+	// CodeLoginUserNotFound 是「验证码已校验通过、但账号不存在」的登录分支：
+	// 归属已证明，返回与通用 not_found 不同的文案（防枚举语义，ADR 0004）。
+	CodeLoginUserNotFound Code = "login_user_not_found"
+	// CodeChannelUnavailable 表示部署未启用该验证码下发渠道，与参数非法的归因不同。
+	CodeChannelUnavailable Code = "channel_unavailable"
 
 	CodeForbidden       Code = "forbidden"
 	CodeNotFound        Code = "not_found"
@@ -50,6 +60,13 @@ var AllCodes = []Code{
 	CodeWrongPassword,
 	CodeSamePassword,
 	CodeCannotModifySelf,
+	CodeAccountLocked,
+	CodeAccountDisabled,
+	CodeInvalidCode,
+	CodeUnsupportedGrant,
+	CodeInvalidToken,
+	CodeLoginUserNotFound,
+	CodeChannelUnavailable,
 	CodeForbidden,
 	CodeNotFound,
 	CodeAlreadyExists,

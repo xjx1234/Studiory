@@ -11,7 +11,7 @@ import (
 
 	"backend/internal/sender"
 	baseservice "backend/internal/service"
-	"backend/pkg/errcode"
+	"backend/internal/service/domainerr"
 	"backend/pkg/strutil"
 
 	"go.uber.org/zap"
@@ -103,25 +103,25 @@ var errCacheUnavailable = errors.New("auth: cache store is nil")
 // 流程：目标/IP 日配额 → 冷却限频 → 生成验证码 → 写 Redis → 经 codeSender 下发。
 // 配额与冷却在同一个 Lua 脚本里原子判定；下发失败时清除冷却与验证码，允许用户立即重试
 // （配额已计入，避免用「失败重试」绕过上限）。
-func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, clientIP string) *errcode.Error {
+func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, clientIP string) error {
 	codeType = strings.ToLower(strings.TrimSpace(codeType))
 	target = strings.TrimSpace(target)
 	if codeType == "" || target == "" {
 		s.observeCodeSend(codeType, codeOutcomeInvalidRequest)
-		return errcode.ErrBadRequest
+		return domainerr.New(domainerr.CodeInvalidArgument, "code type and target are required")
 	}
 	// 渠道校验先于归一化：未知渠道的目标未必是号码/邮箱，若先按手机号清洗，
 	// "x" 会变成空串，把本应记为 unsupported_channel 的请求误记成 invalid_request。
 	if !s.codeChannelAllowed(codeType) {
 		s.observeCodeSend(codeType, codeOutcomeUnsupportedChannel)
-		return errcode.ErrBadRequest.WithMessage("err_code_channel_unavailable")
+		return domainerr.New(domainerr.CodeChannelUnavailable, "code channel not enabled")
 	}
 	// 归一化后再判空：已知渠道里清洗后为空，说明目标不是有效号码/邮箱。
 	// 键、下发、计数必须共用同一个标识形式。
 	target = canonicalTarget(codeType, target)
 	if target == "" {
 		s.observeCodeSend(codeType, codeOutcomeInvalidRequest)
-		return errcode.ErrBadRequest
+		return domainerr.New(domainerr.CodeInvalidArgument, "target invalid after normalization")
 	}
 
 	targetLimit := int64(s.codeDailyLimitPerTarget)
@@ -141,7 +141,7 @@ func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, client
 			zap.String("code_type", codeType),
 			baseservice.TargetField(target),
 		)
-		return errcode.ErrInternal
+		return domainerr.Wrap(domainerr.CodeInternal, "send code: cache unavailable", errCacheUnavailable)
 	}
 
 	result, err := s.cache.Eval(ctx, sendCodeQuotaLua,
@@ -160,19 +160,19 @@ func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, client
 			zap.String("code_type", codeType),
 			baseservice.TargetField(target),
 		)
-		return errcode.ErrInternal
+		return domainerr.Wrap(domainerr.CodeInternal, "send code: quota check", err)
 	}
 
 	switch result {
 	case int64(-1):
 		s.observeCodeSend(codeType, codeOutcomeTargetQuota)
-		return errcode.ErrTooManyRequests
+		return domainerr.New(domainerr.CodeTooManyRequests, "daily quota exhausted for target")
 	case int64(-2):
 		s.observeCodeSend(codeType, codeOutcomeIPQuota)
-		return errcode.ErrTooManyRequests
+		return domainerr.New(domainerr.CodeTooManyRequests, "daily quota exhausted for ip")
 	case int64(-3):
 		s.observeCodeSend(codeType, codeOutcomeCooldown)
-		return errcode.ErrTooManyRequests
+		return domainerr.New(domainerr.CodeTooManyRequests, "send cooldown active")
 	}
 
 	cooldownKey := s.codeCooldownKey(codeType, target)
@@ -191,7 +191,7 @@ func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, client
 			baseservice.TargetField(target),
 		)
 		s.rollbackCodeKeys(ctx, codeType, target, "store-code", cooldownKey)
-		return errcode.ErrInternal
+		return domainerr.Wrap(domainerr.CodeInternal, "send code: store code", err)
 	}
 
 	if s.codeSender != nil {
@@ -207,7 +207,7 @@ func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, client
 			)
 			// 下发失败：回滚冷却与验证码，便于用户重试
 			s.rollbackCodeKeys(ctx, codeType, target, "dispatch", cooldownKey, key)
-			return errcode.ErrInternal
+			return domainerr.Wrap(domainerr.CodeInternal, "send code: dispatch", err)
 		}
 	}
 
@@ -277,7 +277,7 @@ func (s *AuthServiceImpl) codeChannelAllowed(codeType string) bool {
 // generateCode 生成验证码。
 // 开发模式（allowMockCodeFallback）下返回固定的 MockVerificationCode 便于联调；
 // 否则生成 6 位随机数字验证码。crypto/rand 失败时返回错误，不回退固定码。
-func (s *AuthServiceImpl) generateCode(ctx context.Context) (string, *errcode.Error) {
+func (s *AuthServiceImpl) generateCode(ctx context.Context) (string, error) {
 	if s.allowMockCodeFallback {
 		return MockVerificationCode, nil
 	}
@@ -288,7 +288,7 @@ func (s *AuthServiceImpl) generateCode(ctx context.Context) (string, *errcode.Er
 		if err != nil {
 			// crypto/rand 失败极罕见，但必须拒绝生成而非回退固定码
 			s.LogInternal(ctx, "generateCode rand", err)
-			return "", errcode.ErrInternal
+			return "", domainerr.Wrap(domainerr.CodeInternal, "generate code", err)
 		}
 		b[i] = digits[n.Int64()]
 	}
@@ -302,13 +302,13 @@ func (s *AuthServiceImpl) generateCode(ctx context.Context) (string, *errcode.Er
 // 返回值区分三种情况：(true, nil) 通过；(false, nil) 验证码错误；
 // (false, ErrInternal) 缓存缺失/Redis 故障——后者是基础设施问题，不能伪装成 401/400，
 // 否则一次 Redis 抖动会表现为「所有人的验证码都错了」，且监控上看不到任何异常。
-func (s *AuthServiceImpl) verifyCode(ctx context.Context, codeType, target, code string) (bool, *errcode.Error) {
+func (s *AuthServiceImpl) verifyCode(ctx context.Context, codeType, target, code string) (bool, error) {
 	if s.cache == nil {
 		s.LogInternal(ctx, "verifyCode cache unavailable", errCacheUnavailable,
 			zap.String("code_type", codeType),
 			baseservice.TargetField(target),
 		)
-		return false, errcode.ErrInternal
+		return false, domainerr.Wrap(domainerr.CodeInternal, "verify code: cache unavailable", errCacheUnavailable)
 	}
 	key := s.codeRedisKey(codeType, target)
 	result, err := s.cache.Eval(ctx, verifyCodeLua, []string{key}, code)
@@ -317,7 +317,7 @@ func (s *AuthServiceImpl) verifyCode(ctx context.Context, codeType, target, code
 			zap.String("code_type", codeType),
 			baseservice.TargetField(target),
 		)
-		return false, errcode.ErrInternal
+		return false, domainerr.Wrap(domainerr.CodeInternal, "verify code: redis eval", err)
 	}
 
 	count, ok := result.(int64)
@@ -327,7 +327,7 @@ func (s *AuthServiceImpl) verifyCode(ctx context.Context, codeType, target, code
 			zap.String("code_type", codeType),
 			baseservice.TargetField(target),
 		)
-		return false, errcode.ErrInternal
+		return false, domainerr.New(domainerr.CodeInternal, "verify code: unexpected lua result type")
 	}
 
 	switch count {

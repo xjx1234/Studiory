@@ -19,19 +19,21 @@ import (
 	"backend/internal/sender"
 	baseservice "backend/internal/service"
 	"backend/internal/session"
-	"backend/pkg/errcode"
 
 	"go.uber.org/zap"
 )
 
 // Service 定义认证业务入口。
+//
+// 错误一律返回 domainerr（Code + cause），不感知 HTTP 状态码与 i18n；
+// 映射集中在 internal/http/errors.go（ADR 0004）。
 type Service interface {
-	Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error)
-	Register(ctx context.Context, input *RegisterInput) (*auth.LoginResult, *errcode.Error)
+	Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error)
+	Register(ctx context.Context, input *RegisterInput) (*auth.LoginResult, error)
 	// SendCode 下发验证码。clientIP 用于按 IP 的日配额；为空时跳过该维度（测试/本地调试）。
-	SendCode(ctx context.Context, codeType, target, clientIP string) *errcode.Error
-	Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, *errcode.Error)
-	Logout(ctx context.Context, refreshToken string) *errcode.Error
+	SendCode(ctx context.Context, codeType, target, clientIP string) error
+	Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, error)
+	Logout(ctx context.Context, refreshToken string) error
 }
 
 // CodeSendObserver 记录验证码下发结果，用于指标与告警（由 metrics 包实现）。

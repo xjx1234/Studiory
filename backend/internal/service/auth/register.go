@@ -8,7 +8,7 @@ import (
 	"backend/internal/auth"
 	"backend/internal/repo"
 	baseservice "backend/internal/service"
-	"backend/pkg/errcode"
+	"backend/internal/service/domainerr"
 	"backend/pkg/strutil"
 
 	"golang.org/x/crypto/bcrypt"
@@ -91,7 +91,7 @@ func (s *AuthServiceImpl) upgradePasswordHash(ctx context.Context, user *repo.Us
 	user.PasswordHash = &newHashStr
 }
 
-func (s *AuthServiceImpl) Register(ctx context.Context, input *RegisterInput) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) Register(ctx context.Context, input *RegisterInput) (*auth.LoginResult, error) {
 	// 就地归一化标识：后续 registrationTarget/verifyCode/checkAccountExists 与写库
 	// 用的必须是同一个形式，input 由 handler 每请求新建，不会跨请求复用。
 	input.Canonicalize()
@@ -102,13 +102,13 @@ func (s *AuthServiceImpl) Register(ctx context.Context, input *RegisterInput) (*
 	case "code":
 		return s.registerWithCode(ctx, input)
 	default:
-		return nil, errcode.ErrUnsupportedGrant
+		return nil, domainerr.New(domainerr.CodeUnsupportedGrant, "unsupported register grant type")
 	}
 }
 
-func (s *AuthServiceImpl) registerWithPassword(ctx context.Context, input *RegisterInput) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) registerWithPassword(ctx context.Context, input *RegisterInput) (*auth.LoginResult, error) {
 	if input.Password == "" {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "password is required")
 	}
 
 	// 手机号/邮箱是「先到先得」的标识：只凭账号+密码就能建号时，任何人都能抢注别人的号码，
@@ -124,7 +124,7 @@ func (s *AuthServiceImpl) registerWithPassword(ctx context.Context, input *Regis
 		s.LogInternal(ctx, "registerWithPassword hash password", hashErr,
 			baseservice.TargetField(strutil.FirstNonEmpty(input.Phone, input.Email)),
 		)
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "register: hash password", hashErr)
 	}
 
 	hashStr := string(hash)
@@ -138,21 +138,21 @@ func (s *AuthServiceImpl) registerWithPassword(ctx context.Context, input *Regis
 	})
 	if createErr != nil {
 		if errors.Is(createErr, repo.ErrAlreadyExists) {
-			return nil, errcode.ErrAlreadyExists
+			return nil, domainerr.Wrap(domainerr.CodeAlreadyExists, "account already registered", createErr)
 		}
 		s.LogInternal(ctx, "registerWithPassword create user", createErr,
 			baseservice.TargetField(strutil.FirstNonEmpty(input.Phone, input.Email)),
 		)
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "register: create user", createErr)
 	}
 
 	s.clearLoginFail(ctx, account)
 	return s.issueResult(ctx, user)
 }
 
-func (s *AuthServiceImpl) registerWithCode(ctx context.Context, input *RegisterInput) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) registerWithCode(ctx context.Context, input *RegisterInput) (*auth.LoginResult, error) {
 	if input.Code == "" || input.CodeType == "" {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "code and code_type are required")
 	}
 
 	account, err := s.verifyRegistrationOwnership(ctx, input, true)
@@ -169,12 +169,12 @@ func (s *AuthServiceImpl) registerWithCode(ctx context.Context, input *RegisterI
 	})
 	if createErr != nil {
 		if errors.Is(createErr, repo.ErrAlreadyExists) {
-			return nil, errcode.ErrAlreadyExists
+			return nil, domainerr.Wrap(domainerr.CodeAlreadyExists, "account already registered", createErr)
 		}
 		s.LogInternal(ctx, "registerWithCode create user", createErr,
 			baseservice.TargetField(strutil.FirstNonEmpty(input.Phone, input.Email)),
 		)
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "register: create user", createErr)
 	}
 
 	s.clearLoginFail(ctx, account)
@@ -188,7 +188,7 @@ func (s *AuthServiceImpl) registerWithCode(ctx context.Context, input *RegisterI
 // 先要求一次性验证码后，只有真正收到短信/邮件的人才会看到「已存在」。
 //
 // requireCode=false 只应来自开发/内网部署的显式配置；调用方负责把关。
-func (s *AuthServiceImpl) verifyRegistrationOwnership(ctx context.Context, input *RegisterInput, requireCode bool) (string, *errcode.Error) {
+func (s *AuthServiceImpl) verifyRegistrationOwnership(ctx context.Context, input *RegisterInput, requireCode bool) (string, error) {
 	codeType, target, err := registrationTarget(input)
 	if err != nil {
 		return "", err
@@ -203,7 +203,7 @@ func (s *AuthServiceImpl) verifyRegistrationOwnership(ctx context.Context, input
 
 	if requireCode {
 		if s.isLoginLocked(ctx, account) {
-			return "", errcode.ErrAccountLocked
+			return "", domainerr.New(domainerr.CodeAccountLocked, "account temporarily locked")
 		}
 		valid, codeErr := s.verifyCode(ctx, codeType, target, input.Code)
 		if codeErr != nil {
@@ -211,7 +211,7 @@ func (s *AuthServiceImpl) verifyRegistrationOwnership(ctx context.Context, input
 		}
 		if !valid {
 			s.recordLoginFail(ctx, account)
-			return "", errcode.ErrInvalidCode
+			return "", domainerr.New(domainerr.CodeInvalidCode, "verification code mismatch")
 		}
 	}
 
@@ -228,26 +228,26 @@ func (s *AuthServiceImpl) verifyRegistrationOwnership(ctx context.Context, input
 //     另一个若被原样存下，就等于允许「用自己收到的码 + 别人的邮箱/手机号」抢注。
 //   - 其他（密码注册）：只允许一个标识，验证码类型由它推断——避免「手机号验了、邮箱悬空」，
 //     也保证「没填任何标识」直接被拒（否则能注册出一个既不能登录也找不回密码的账号）。
-func registrationTarget(input *RegisterInput) (codeType, target string, e *errcode.Error) {
+func registrationTarget(input *RegisterInput) (codeType, target string, e error) {
 	if input.GrantType == "code" {
 		// 只允许一个标识：验证码只证明其中一个的归属，另一个会被原样存进账号。
 		// 不拦的话，「用自己的手机号收码 + 填受害者的邮箱」仍然可以抢占邮箱。
 		if input.Phone != "" && input.Email != "" {
-			return "", "", errcode.ErrBadRequest
+			return "", "", domainerr.New(domainerr.CodeInvalidArgument, "invalid registration identifiers")
 		}
 		switch input.CodeType {
 		case "sms":
 			if input.Phone == "" {
-				return "", "", errcode.ErrBadRequest
+				return "", "", domainerr.New(domainerr.CodeInvalidArgument, "invalid registration identifiers")
 			}
 			return "sms", input.Phone, nil
 		case "email":
 			if input.Email == "" {
-				return "", "", errcode.ErrBadRequest
+				return "", "", domainerr.New(domainerr.CodeInvalidArgument, "invalid registration identifiers")
 			}
 			return "email", input.Email, nil
 		default:
-			return "", "", errcode.ErrBadRequest
+			return "", "", domainerr.New(domainerr.CodeInvalidArgument, "invalid registration identifiers")
 		}
 	}
 
@@ -255,7 +255,7 @@ func registrationTarget(input *RegisterInput) (codeType, target string, e *errco
 	switch {
 	case input.Phone != "" && input.Email != "":
 		// 密码注册只校验一个标识，另一个就是未验证的悬空地址，直接拒绝更诚实。
-		return "", "", errcode.ErrBadRequest
+		return "", "", domainerr.New(domainerr.CodeInvalidArgument, "invalid registration identifiers")
 	case input.Phone != "":
 		derived = "sms"
 		target = input.Phone
@@ -263,12 +263,12 @@ func registrationTarget(input *RegisterInput) (codeType, target string, e *errco
 		derived = "email"
 		target = input.Email
 	default:
-		return "", "", errcode.ErrBadRequest
+		return "", "", domainerr.New(domainerr.CodeInvalidArgument, "invalid registration identifiers")
 	}
 
 	// 显式传了 code_type 就必须与标识一致，否则等于让客户端指着一个没填的渠道验码。
 	if input.CodeType != "" && input.CodeType != derived {
-		return "", "", errcode.ErrBadRequest
+		return "", "", domainerr.New(domainerr.CodeInvalidArgument, "invalid registration identifiers")
 	}
 	return derived, target, nil
 }
@@ -277,29 +277,29 @@ func registrationTarget(input *RegisterInput) (codeType, target string, e *errco
 //
 // 这里再归一化一次，而不是依赖调用方先做过：查重与写库必须是同一个标识形式，
 // 否则「大小写不同的两次注册」会同时通过查重、再被数据库唯一索引打回 500。
-func (s *AuthServiceImpl) checkAccountExists(ctx context.Context, phone, email string) *errcode.Error {
+func (s *AuthServiceImpl) checkAccountExists(ctx context.Context, phone, email string) error {
 	phone = strutil.NormalizePhone(phone)
 	email = strutil.NormalizeEmail(email)
 
 	if phone != "" {
 		_, err := s.users.GetByPhone(ctx, phone)
 		if err == nil {
-			return errcode.ErrAlreadyExists
+			return domainerr.New(domainerr.CodeAlreadyExists, "phone already registered")
 		}
 		if !errors.Is(err, repo.ErrNotFound) {
 			s.LogInternal(ctx, "checkAccountExists lookup phone", err, baseservice.TargetField(phone))
-			return errcode.ErrInternal
+			return domainerr.Wrap(domainerr.CodeInternal, "check account: lookup phone", err)
 		}
 	}
 
 	if email != "" {
 		_, err := s.users.GetByEmail(ctx, email)
 		if err == nil {
-			return errcode.ErrAlreadyExists
+			return domainerr.New(domainerr.CodeAlreadyExists, "email already registered")
 		}
 		if !errors.Is(err, repo.ErrNotFound) {
 			s.LogInternal(ctx, "checkAccountExists lookup email", err, baseservice.TargetField(email))
-			return errcode.ErrInternal
+			return domainerr.Wrap(domainerr.CodeInternal, "check account: lookup email", err)
 		}
 	}
 

@@ -186,8 +186,8 @@ func TestLogin_ValidationError(t *testing.T) {
 
 func TestLogin_InvalidCredentials(t *testing.T) {
 	r, ts := newTestServer(t)
-	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
-		return nil, errcode.ErrInvalidCredentials
+	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, error) {
+		return nil, domainerr.New(domainerr.CodeInvalidCredentials, "invalid credentials")
 	}
 	w, body := doJSON(t, r, http.MethodPost, "/api/v1/auth/login", gin.H{
 		"grant_type": "password",
@@ -199,8 +199,8 @@ func TestLogin_InvalidCredentials(t *testing.T) {
 
 func TestLogin_AccountLocked(t *testing.T) {
 	r, ts := newTestServer(t)
-	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
-		return nil, errcode.ErrAccountLocked
+	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, error) {
+		return nil, domainerr.New(domainerr.CodeAccountLocked, "account locked")
 	}
 	w, body := doJSON(t, r, http.MethodPost, "/api/v1/auth/login", gin.H{
 		"grant_type": "password",
@@ -214,7 +214,7 @@ func TestRegister_Success(t *testing.T) {
 	r, ts := newTestServer(t)
 
 	var got *authservice.RegisterInput
-	ts.auth.registerFn = func(_ context.Context, in *authservice.RegisterInput) (*auth.LoginResult, *errcode.Error) {
+	ts.auth.registerFn = func(_ context.Context, in *authservice.RegisterInput) (*auth.LoginResult, error) {
 		got = in
 		return defaultLoginResult(), nil
 	}
@@ -260,7 +260,7 @@ func TestRegister_PasswordIdentifierRules(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r, ts := newTestServer(t)
-			ts.auth.registerFn = func(context.Context, *authservice.RegisterInput) (*auth.LoginResult, *errcode.Error) {
+			ts.auth.registerFn = func(context.Context, *authservice.RegisterInput) (*auth.LoginResult, error) {
 				t.Error("service must not be reached when the identifier rules fail")
 				return defaultLoginResult(), nil
 			}
@@ -275,7 +275,7 @@ func TestRegister_CodeGrantStillWorks(t *testing.T) {
 	r, ts := newTestServer(t)
 
 	var got *authservice.RegisterInput
-	ts.auth.registerFn = func(_ context.Context, in *authservice.RegisterInput) (*auth.LoginResult, *errcode.Error) {
+	ts.auth.registerFn = func(_ context.Context, in *authservice.RegisterInput) (*auth.LoginResult, error) {
 		got = in
 		return defaultLoginResult(), nil
 	}

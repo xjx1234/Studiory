@@ -11,13 +11,13 @@ import (
 	"backend/internal/oauth"
 	"backend/internal/repo"
 	baseservice "backend/internal/service"
-	"backend/pkg/errcode"
+	"backend/internal/service/domainerr"
 	"backend/pkg/strutil"
 
 	"go.uber.org/zap"
 )
 
-func (s *AuthServiceImpl) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error) {
 	switch req.GrantType {
 	case auth.GrantTypePassword:
 		return s.loginWithPassword(ctx, req)
@@ -28,7 +28,7 @@ func (s *AuthServiceImpl) Login(ctx context.Context, req *auth.LoginRequest) (*a
 	case auth.GrantTypeOAuth:
 		return s.loginWithOAuth(ctx, req)
 	default:
-		return nil, errcode.ErrUnsupportedGrant
+		return nil, domainerr.New(domainerr.CodeUnsupportedGrant, "unsupported grant type")
 	}
 }
 
@@ -82,17 +82,17 @@ func (s *AuthServiceImpl) padLoginFailure(ctx context.Context, start time.Time) 
 	s.loginSleep(ctx, remaining)
 }
 
-func (s *AuthServiceImpl) loginWithPassword(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) loginWithPassword(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error) {
 	account := loginAccountID(req.Phone, req.Email, req.Account)
 	start := s.loginNow()
 
 	// 检查账号是否处于锁定状态
 	if s.isLoginLocked(ctx, account) {
-		return nil, errcode.ErrAccountLocked
+		return nil, domainerr.New(domainerr.CodeAccountLocked, "account temporarily locked")
 	}
 
 	user, svcErr := s.findUserByAccount(ctx, req.Phone, req.Email, req.Account)
-	if svcErr != nil && svcErr.Code != errcode.ErrInvalidCredentials.Code {
+	if svcErr != nil && !domainerr.IsCode(svcErr, domainerr.CodeInvalidCredentials) {
 		return nil, svcErr
 	}
 
@@ -111,7 +111,7 @@ func (s *AuthServiceImpl) loginWithPassword(ctx context.Context, req *auth.Login
 		if svcErr != nil {
 			return nil, svcErr
 		}
-		return nil, errcode.ErrInvalidCredentials
+		return nil, domainerr.New(domainerr.CodeInvalidCredentials, "invalid credentials")
 	}
 
 	// 登录成功，清除失败计数；顺手把低 cost 的旧 hash 升级（失败不影响本次登录）。
@@ -120,11 +120,11 @@ func (s *AuthServiceImpl) loginWithPassword(ctx context.Context, req *auth.Login
 	return s.issueResult(ctx, user)
 }
 
-func (s *AuthServiceImpl) loginWithCode(ctx context.Context, codeType, target, code string) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) loginWithCode(ctx context.Context, codeType, target, code string) (*auth.LoginResult, error) {
 	// 归一化后才是「同一个账号」：验证码键、防暴力锁定键与用户查找共用这一个形式。
 	target = canonicalTarget(codeType, target)
 	if target == "" || code == "" {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "target and code are required")
 	}
 
 	// 验证码登录同样纳入防暴力破解：复用密码登录的锁定机制，
@@ -135,7 +135,7 @@ func (s *AuthServiceImpl) loginWithCode(ctx context.Context, codeType, target, c
 		"",
 	)
 	if s.isLoginLocked(ctx, account) {
-		return nil, errcode.ErrAccountLocked
+		return nil, domainerr.New(domainerr.CodeAccountLocked, "account temporarily locked")
 	}
 
 	valid, codeErr := s.verifyCode(ctx, codeType, target, code)
@@ -144,7 +144,7 @@ func (s *AuthServiceImpl) loginWithCode(ctx context.Context, codeType, target, c
 	}
 	if !valid {
 		s.recordLoginFail(ctx, account)
-		return nil, errcode.ErrInvalidCode
+		return nil, domainerr.New(domainerr.CodeInvalidCode, "verification code mismatch")
 	}
 
 	var (
@@ -158,10 +158,10 @@ func (s *AuthServiceImpl) loginWithCode(ctx context.Context, codeType, target, c
 	}
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrNotFound.WithMessage("err_user_not_found")
+			return nil, domainerr.Wrap(domainerr.CodeLoginUserNotFound, "login user not found", err)
 		}
 		s.LogInternal(ctx, "loginWithCode lookup user", err, baseservice.TargetField(target))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "login with code: lookup user", err)
 	}
 
 	// 验证码校验通过且用户存在，清除失败计数
@@ -177,32 +177,32 @@ func condStr(cond bool, a, b string) string {
 	return b
 }
 
-func (s *AuthServiceImpl) loginWithOAuth(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) loginWithOAuth(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error) {
 	if s.oauth == nil {
-		return nil, errcode.ErrInternal
+		return nil, domainerr.New(domainerr.CodeInternal, "oauth repo not configured")
 	}
 
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
 	if provider == "" {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "provider is required")
 	}
 	if !s.isAllowedOAuthProvider(provider) {
-		return nil, errcode.ErrUnsupportedGrant
+		return nil, domainerr.New(domainerr.CodeUnsupportedGrant, "unsupported oauth provider")
 	}
 
 	openID, nickname, err := s.resolveOAuthIdentity(ctx, provider, req)
 	if err != nil {
 		if errors.Is(err, oauth.ErrInvalidToken) {
-			return nil, errcode.ErrInvalidToken
+			return nil, domainerr.Wrap(domainerr.CodeInvalidToken, "oauth token invalid", err)
 		}
 		if errors.Is(err, oauth.ErrNoProvider) || errors.Is(err, oauth.ErrNotConfigured) {
-			return nil, errcode.ErrUnsupportedGrant
+			return nil, domainerr.Wrap(domainerr.CodeUnsupportedGrant, "oauth provider unavailable", err)
 		}
 		s.LogInternal(ctx, "loginWithOAuth verify token", err, zap.String("provider", provider))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "oauth verify token", err)
 	}
 	if openID == "" {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "empty open id")
 	}
 
 	user, lookupErr := s.oauth.GetUserByOAuth(ctx, provider, openID)
@@ -214,7 +214,7 @@ func (s *AuthServiceImpl) loginWithOAuth(ctx context.Context, req *auth.LoginReq
 			zap.String("provider", provider),
 			baseservice.TargetField(openID),
 		)
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "oauth lookup user", lookupErr)
 	}
 
 	if nickname == "" {
@@ -226,7 +226,7 @@ func (s *AuthServiceImpl) loginWithOAuth(ctx context.Context, req *auth.LoginReq
 			zap.String("provider", provider),
 			baseservice.TargetField(openID),
 		)
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "oauth create user", createErr)
 	}
 
 	return s.issueResult(ctx, created)
@@ -322,7 +322,7 @@ func oauthDefaultNickname(provider, openID string) string {
 }
 
 // findUserByAccount 按优先级查找用户：phone → email → account（自动识别）。
-func (s *AuthServiceImpl) findUserByAccount(ctx context.Context, phone, email, account string) (*repo.User, *errcode.Error) {
+func (s *AuthServiceImpl) findUserByAccount(ctx context.Context, phone, email, account string) (*repo.User, error) {
 	var (
 		user *repo.User
 		err  error
@@ -347,17 +347,17 @@ func (s *AuthServiceImpl) findUserByAccount(ctx context.Context, phone, email, a
 			user, err = s.users.GetByEmail(ctx, account)
 		}
 	default:
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "phone, email or account is required")
 	}
 
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrInvalidCredentials
+			return nil, domainerr.Wrap(domainerr.CodeInvalidCredentials, "account not found", err)
 		}
 		s.LogInternal(ctx, "findUserByAccount lookup user", err,
 			baseservice.TargetField(strutil.FirstNonEmpty(phone, email, account)),
 		)
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "find user by account", err)
 	}
 
 	return user, nil

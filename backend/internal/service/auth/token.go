@@ -10,8 +10,8 @@ import (
 	"backend/internal/auth"
 	"backend/internal/repo"
 	baseservice "backend/internal/service"
+	"backend/internal/service/domainerr"
 	"backend/internal/session"
-	"backend/pkg/errcode"
 )
 
 // blacklistTTL 计算「这条 refresh token 还需要在黑名单里被记住多久」。
@@ -47,32 +47,32 @@ func (s *AuthServiceImpl) blacklistTTL(claims *auth.Claims) (time.Duration, bool
 	return remaining, true
 }
 
-func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, *errcode.Error) {
+func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, error) {
 	// 先解析 token，格式不合法直接拒绝（不占用黑名单 key）
 	claims, parseErr := s.tokens.ParseRefreshToken(refreshToken)
 	if parseErr != nil {
-		return nil, errcode.ErrInvalidToken
+		return nil, domainerr.Wrap(domainerr.CodeInvalidToken, "parse refresh token", parseErr)
 	}
 
 	// 校验账号当前状态：被禁用的用户即使持有有效 refresh token 也不能换取新 token。
-	if uid, e := baseservice.ParseUUID(claims.UserID); e == nil {
+	if uid, err := baseservice.ParseUUIDError(claims.UserID); err == nil {
 		user, lookupErr := s.users.GetByID(ctx, uid)
 		switch {
 		case lookupErr == nil:
 			if user.Status == repo.StatusDisabled {
-				return nil, errcode.ErrAccountDisabled
+				return nil, domainerr.New(domainerr.CodeAccountDisabled, "account disabled")
 			}
 		case errors.Is(lookupErr, repo.ErrNotFound):
-			return nil, errcode.ErrInvalidToken
+			return nil, domainerr.Wrap(domainerr.CodeInvalidToken, "refresh token user missing", lookupErr)
 		default:
 			s.LogInternal(ctx, "Refresh lookup user", lookupErr, baseservice.UserIDField(claims.UserID))
-			return nil, errcode.ErrInternal
+			return nil, domainerr.Wrap(domainerr.CodeInternal, "refresh: lookup user", lookupErr)
 		}
 	}
 
 	sessionID := claims.SessionID
 	if sessionID != "" && s.sessions != nil && !s.sessions.Validate(ctx, claims.UserID, sessionID) {
-		return nil, errcode.ErrInvalidToken
+		return nil, domainerr.New(domainerr.CodeInvalidToken, "session revoked or expired")
 	}
 
 	// 原子化黑名单标记（fail-closed）：SET NX 将「检查+写入」合并为一步，
@@ -83,15 +83,15 @@ func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*au
 	if !needBlacklist {
 		// 到不了这里：ParseRefreshToken 已拒掉过期票。真命中说明票已失效，
 		// 直接拒绝即可，不能带着 ttl<=0 去写黑名单。
-		return nil, errcode.ErrInvalidToken
+		return nil, domainerr.New(domainerr.CodeInvalidToken, "refresh token expired")
 	}
 	ok, err := s.cache.SetNX(ctx, blackKey, "1", ttl)
 	if err != nil {
 		s.LogInternal(ctx, "Refresh blacklist old token", err, baseservice.UserIDField(claims.UserID))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "refresh: blacklist old token", err)
 	}
 	if !ok {
-		return nil, errcode.ErrInvalidToken
+		return nil, domainerr.New(domainerr.CodeInvalidToken, "refresh token replay")
 	}
 
 	// 注意：这里刻意不续期 session（不调用 sessions.Expire/Register）。
@@ -100,7 +100,7 @@ func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*au
 	pair, issueErr := s.tokens.IssueTokenPair(claims.UserID, claims.Role, sessionID)
 	if issueErr != nil {
 		s.LogInternal(ctx, "Refresh issue token pair", issueErr, baseservice.UserIDField(claims.UserID))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "refresh: issue token pair", issueErr)
 	}
 
 	return pair, nil
@@ -111,12 +111,12 @@ func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*au
 // 解析不出来的 token（伪造、过期、格式错误）是幂等空操作：它本来就换不到新票，
 // 修复前却照样会按 sha256(token) 往 Redis 写一个黑名单 key——攻击者随便发一串垃圾
 // 就能在 /auth/logout 上无限堆 key（TTL 又硬编码成 7 天），等于一个免费的 Redis 内存放大器。
-func (s *AuthServiceImpl) Logout(ctx context.Context, refreshToken string) *errcode.Error {
+func (s *AuthServiceImpl) Logout(ctx context.Context, refreshToken string) error {
 	if refreshToken == "" {
 		return nil
 	}
 
-	var logoutErr *errcode.Error
+	var logoutErr error
 
 	claims, parseErr := s.tokens.ParseRefreshToken(refreshToken)
 	if parseErr != nil {
@@ -127,14 +127,14 @@ func (s *AuthServiceImpl) Logout(ctx context.Context, refreshToken string) *errc
 		key := s.blacklistKey(refreshToken)
 		if err := s.cache.Set(ctx, key, "1", ttl); err != nil {
 			s.LogInternal(ctx, "Logout blacklist refresh token", err, baseservice.UserIDField(claims.UserID))
-			logoutErr = errcode.ErrInternal
+			logoutErr = domainerr.Wrap(domainerr.CodeInternal, "logout: blacklist refresh token", err)
 		}
 	}
 
 	if claims.SessionID != "" && s.sessions != nil {
 		if err := s.sessions.Revoke(ctx, claims.UserID, claims.SessionID); err != nil {
 			s.LogInternal(ctx, "Logout revoke session", err, baseservice.UserIDField(claims.UserID))
-			logoutErr = errcode.ErrInternal
+			logoutErr = domainerr.Wrap(domainerr.CodeInternal, "logout: revoke session", err)
 		}
 	}
 
@@ -142,23 +142,23 @@ func (s *AuthServiceImpl) Logout(ctx context.Context, refreshToken string) *errc
 }
 
 // issueResult 颁发 Token 并组装登录结果。
-func (s *AuthServiceImpl) issueResult(ctx context.Context, user *repo.User) (*auth.LoginResult, *errcode.Error) {
+func (s *AuthServiceImpl) issueResult(ctx context.Context, user *repo.User) (*auth.LoginResult, error) {
 	if user.Status == repo.StatusDisabled {
-		return nil, errcode.ErrAccountDisabled
+		return nil, domainerr.New(domainerr.CodeAccountDisabled, "account disabled")
 	}
 
 	sessionID := session.NewSessionID()
 	if s.sessions != nil {
 		if err := s.sessions.Register(ctx, user.ID.String(), sessionID); err != nil {
 			s.LogInternal(ctx, "issueResult register session", err, baseservice.UserIDField(user.ID.String()))
-			return nil, errcode.ErrInternal
+			return nil, domainerr.Wrap(domainerr.CodeInternal, "issue result: register session", err)
 		}
 	}
 
 	pair, err := s.tokens.IssueTokenPair(user.ID.String(), user.Role, sessionID)
 	if err != nil {
 		s.LogInternal(ctx, "issueResult issue token pair", err, baseservice.UserIDField(user.ID.String()))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "issue result: issue token pair", err)
 	}
 
 	return &auth.LoginResult{

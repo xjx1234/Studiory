@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"backend/internal/service/domainerr"
@@ -20,6 +21,13 @@ func TestDomainErrcodeMapping(t *testing.T) {
 		domainerr.CodeWrongPassword:      errcode.ErrWrongPassword,
 		domainerr.CodeSamePassword:       errcode.ErrSamePassword,
 		domainerr.CodeCannotModifySelf:   errcode.ErrCannotModifySelf,
+		domainerr.CodeAccountLocked:      errcode.ErrAccountLocked,
+		domainerr.CodeAccountDisabled:    errcode.ErrAccountDisabled,
+		domainerr.CodeInvalidCode:        errcode.ErrInvalidCode,
+		domainerr.CodeUnsupportedGrant:   errcode.ErrUnsupportedGrant,
+		domainerr.CodeInvalidToken:       errcode.ErrInvalidToken,
+		domainerr.CodeLoginUserNotFound:  errLoginUserNotFound,
+		domainerr.CodeChannelUnavailable: errChannelUnavailable,
 		domainerr.CodeForbidden:          errcode.ErrForbidden,
 		domainerr.CodeNotFound:           errcode.ErrNotFound,
 		domainerr.CodeAlreadyExists:      errcode.ErrAlreadyExists,
@@ -49,6 +57,29 @@ func TestDomainErrcodeMapping(t *testing.T) {
 		if !covered[code] {
 			t.Fatalf("映射测试登记了 %q，但它不在 domainerr.AllCodes 里：请同步补齐清单", code)
 		}
+	}
+}
+
+// TestDomainErrcodeMessageVariants 锁定两个「同一业务码、不同文案」变体的 wire 字段：
+// 指针相等只能证明映射一致，msgID / 业务码 / HTTP 状态仍要逐一钉住。
+func TestDomainErrcodeMessageVariants(t *testing.T) {
+	cases := []struct {
+		code   domainerr.Code
+		biz    int
+		msgID  string
+		status int
+	}{
+		{domainerr.CodeLoginUserNotFound, errcode.ErrNotFound.Code, "err_user_not_found", http.StatusNotFound},
+		{domainerr.CodeChannelUnavailable, errcode.ErrBadRequest.Code, "err_code_channel_unavailable", http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.code), func(t *testing.T) {
+			got := domainErrcode(domainerr.New(tc.code, "log only"))
+			if got.Code != tc.biz || got.MsgID != tc.msgID || got.HTTPStatus != tc.status {
+				t.Fatalf("domainErrcode(%q) = %+v, want code=%d msgID=%q status=%d",
+					tc.code, got, tc.biz, tc.msgID, tc.status)
+			}
+		})
 	}
 }
 

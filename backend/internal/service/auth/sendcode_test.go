@@ -9,8 +9,8 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/sender"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -52,7 +52,7 @@ func TestSendCodeWithoutCacheReturnsInternal(t *testing.T) {
 		t.Fatal("expected *AuthServiceImpl")
 	}
 
-	if e := svc.SendCode(context.Background(), "sms", "13800138000", "1.1.1.1"); e != errcode.ErrInternal {
+	if e := svc.SendCode(context.Background(), "sms", "13800138000", "1.1.1.1"); !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("SendCode without cache = %v, want ErrInternal", e)
 	}
 }
@@ -67,7 +67,7 @@ func TestVerifyCodeWithoutCacheReturnsInternal(t *testing.T) {
 	}
 
 	valid, e := svc.verifyCode(context.Background(), "sms", "13800138000", MockVerificationCode)
-	if valid || e != errcode.ErrInternal {
+	if valid || !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("verifyCode without cache = (%v, %v), want (false, ErrInternal)", valid, e)
 	}
 }
@@ -84,7 +84,7 @@ func TestLoginWithCodeRedisFailureIsInternal(t *testing.T) {
 		Phone:     "13800138000",
 		Code:      MockVerificationCode,
 	})
-	if e != errcode.ErrInternal {
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("login with code while redis is down = %v, want ErrInternal", e)
 	}
 }
@@ -151,7 +151,7 @@ func TestSendCode_CooldownBlocksSecond(t *testing.T) {
 		t.Fatalf("first SendCode: %v", e)
 	}
 	e := svc.SendCode(context.Background(), "sms", "13800138000", "")
-	if e != errcode.ErrTooManyRequests {
+	if !domainerr.IsCode(e, domainerr.CodeTooManyRequests) {
 		t.Errorf("second SendCode error = %v, want ErrTooManyRequests", e)
 	}
 }
@@ -162,7 +162,7 @@ func TestSendCode_DispatchFailureRollsBack(t *testing.T) {
 	svc := sendCodeSvc(t, rdb, snd, true)
 
 	e := svc.SendCode(context.Background(), "sms", "13800138000", "")
-	if e != errcode.ErrInternal {
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("SendCode error = %v, want ErrInternal", e)
 	}
 
@@ -220,7 +220,7 @@ func TestSendCode_TargetDailyQuota(t *testing.T) {
 	}
 	mr.FastForward(61 * time.Second)
 
-	if e := svc.SendCode(ctx, "sms", "13800138000", "1.1.1.1"); e != errcode.ErrTooManyRequests {
+	if e := svc.SendCode(ctx, "sms", "13800138000", "1.1.1.1"); !domainerr.IsCode(e, domainerr.CodeTooManyRequests) {
 		t.Fatalf("3rd SendCode error = %v, want ErrTooManyRequests", e)
 	}
 	if snd.calls != 2 {
@@ -243,7 +243,7 @@ func TestSendCode_IPDailyQuota(t *testing.T) {
 		mr.FastForward(61 * time.Second)
 	}
 
-	if e := svc.SendCode(ctx, "sms", "13800000003", "2.2.2.2"); e != errcode.ErrTooManyRequests {
+	if e := svc.SendCode(ctx, "sms", "13800000003", "2.2.2.2"); !domainerr.IsCode(e, domainerr.CodeTooManyRequests) {
 		t.Fatalf("3rd target from same IP error = %v, want ErrTooManyRequests", e)
 	}
 	// 换一个 IP 不应被上一个 IP 的配额影响
@@ -263,7 +263,7 @@ func TestSendCode_CooldownDoesNotConsumeQuota(t *testing.T) {
 	if e := svc.SendCode(ctx, "sms", "13800138000", "1.1.1.1"); e != nil {
 		t.Fatalf("1st SendCode: %v", e)
 	}
-	if e := svc.SendCode(ctx, "sms", "13800138000", "1.1.1.1"); e != errcode.ErrTooManyRequests {
+	if e := svc.SendCode(ctx, "sms", "13800138000", "1.1.1.1"); !domainerr.IsCode(e, domainerr.CodeTooManyRequests) {
 		t.Fatalf("2nd SendCode error = %v, want ErrTooManyRequests", e)
 	}
 	if got, _ := rdb.Get(ctx, svc.codeQuotaKey("sms", "13800138000")).Int(); got != 1 {
@@ -276,8 +276,8 @@ func TestSendCode_RejectsDisabledChannel(t *testing.T) {
 	svc, snd := quotaSvc(t, rdb, WithCodeChannels([]string{"email"}))
 
 	e := svc.SendCode(context.Background(), "sms", "13800138000", "1.1.1.1")
-	if e == nil || e.HTTPStatus != 400 || e.MsgID != "err_code_channel_unavailable" {
-		t.Fatalf("SendCode error = %+v, want 400 err_code_channel_unavailable", e)
+	if !domainerr.IsCode(e, domainerr.CodeChannelUnavailable) {
+		t.Fatalf("SendCode error = %+v, want CodeChannelUnavailable（wire 变体由 internal/http/errors_test.go 锁定）", e)
 	}
 	if snd.calls != 0 {
 		t.Errorf("sender called %d times for a disabled channel", snd.calls)
@@ -379,7 +379,7 @@ func TestSendCode_CleanupSurvivesExpiredRequestContext(t *testing.T) {
 	obs := &captureObserver{}
 	svc := sendCodeSvcWithStore(t, NewRedisCacheStore(rdb), &expireOnSendSender{expire: cancel}, obs)
 
-	if e := svc.SendCode(ctx, "email", "a@example.com", "1.1.1.1"); e != errcode.ErrInternal {
+	if e := svc.SendCode(ctx, "email", "a@example.com", "1.1.1.1"); !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("SendCode error = %v, want ErrInternal", e)
 	}
 	// 前置条件：请求 ctx 必须真的已失效，否则用例退化成「拿活 ctx 也能通过」的假阳性。
@@ -413,7 +413,7 @@ func TestSendCode_CleanupUsesOwnBudgetAndReportsFailure(t *testing.T) {
 	store := &recordingDelStore{CacheStore: NewRedisCacheStore(rdb), delErr: errors.New("redis: i/o timeout")}
 	svc := sendCodeSvcWithStore(t, store, &expireOnSendSender{expire: cancel}, obs)
 
-	if e := svc.SendCode(ctx, "email", "a@example.com", "1.1.1.1"); e != errcode.ErrInternal {
+	if e := svc.SendCode(ctx, "email", "a@example.com", "1.1.1.1"); !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("SendCode error = %v, want ErrInternal", e)
 	}
 	if len(store.budgets) == 0 {

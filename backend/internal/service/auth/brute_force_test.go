@@ -7,8 +7,8 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/repo"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
@@ -62,14 +62,14 @@ func TestLoginLockedAfterMaxFailures(t *testing.T) {
 		switch {
 		case e == nil:
 			t.Fatalf("attempt %d: expected error, got nil", i+1)
-		case e.Code == errcode.ErrAccountLocked.Code:
+		case domainerr.IsCode(e, domainerr.CodeAccountLocked):
 			t.Fatalf("account locked too early at attempt %d", i+1)
 		}
 	}
 
 	// 超过阈值后应返回锁定错误
 	_, e := svc.Login(context.Background(), req)
-	if e == nil || e.Code != errcode.ErrAccountLocked.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("expected ErrAccountLocked after %d failures, got %v", loginMaxFailAttempts, e)
 	}
 }
@@ -121,7 +121,7 @@ func TestLoginLockExpires(t *testing.T) {
 		svc.Login(context.Background(), wrongReq) //nolint:errcheck
 	}
 	_, e := svc.Login(context.Background(), wrongReq)
-	if e == nil || e.Code != errcode.ErrAccountLocked.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("expected ErrAccountLocked, got %v", e)
 	}
 
@@ -169,14 +169,14 @@ func TestCodeLoginLockedAfterMaxFailures(t *testing.T) {
 		switch {
 		case e == nil:
 			t.Fatalf("attempt %d: expected error, got nil", i+1)
-		case e.Code == errcode.ErrAccountLocked.Code:
+		case domainerr.IsCode(e, domainerr.CodeAccountLocked):
 			t.Fatalf("account locked too early at attempt %d", i+1)
 		}
 	}
 
 	// 超过阈值后应返回锁定错误
 	_, e := svc.Login(context.Background(), req)
-	if e == nil || e.Code != errcode.ErrAccountLocked.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("expected ErrAccountLocked after %d code failures, got %v", loginMaxFailAttempts, e)
 	}
 }

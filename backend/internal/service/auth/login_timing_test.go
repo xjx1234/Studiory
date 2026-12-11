@@ -7,8 +7,8 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/repo"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -56,7 +56,7 @@ func TestLoginUnknownAccountStillPaysOneBcrypt(t *testing.T) {
 		Phone:     "13800009999",
 		Password:  "whatever",
 	})
-	if e == nil || e.Code != errcode.ErrInvalidCredentials.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
 		t.Fatalf("expected ErrInvalidCredentials, got %v", e)
 	}
 	if len(spy.hashes) != 1 {
@@ -91,7 +91,7 @@ func TestLoginUserWithoutPasswordPaysDummyCompare(t *testing.T) {
 		Phone:     phone,
 		Password:  "whatever",
 	})
-	if e == nil || e.Code != errcode.ErrInvalidCredentials.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
 		t.Fatalf("expected ErrInvalidCredentials, got %v", e)
 	}
 	if len(spy.hashes) != 1 {
@@ -118,7 +118,7 @@ func TestLoginWrongPasswordUsesStoredHash(t *testing.T) {
 		Phone:     phone,
 		Password:  "wrong",
 	})
-	if e == nil || e.Code != errcode.ErrInvalidCredentials.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
 		t.Fatalf("expected ErrInvalidCredentials, got %v", e)
 	}
 	if len(spy.hashes) != 1 {

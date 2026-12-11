@@ -7,8 +7,8 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/repo"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
@@ -76,7 +76,7 @@ func TestRefresh_InvalidToken(t *testing.T) {
 	svc, _, _ := tokenTestSvc(t)
 
 	_, e := svc.Refresh(context.Background(), "not-a-valid-jwt")
-	if e != errcode.ErrInvalidToken {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken, got %+v", e)
 	}
 }
@@ -89,7 +89,7 @@ func TestRefresh_DisabledUser(t *testing.T) {
 	user.Status = repo.StatusDisabled
 
 	_, e := svc.Refresh(context.Background(), refreshToken)
-	if e != errcode.ErrAccountDisabled {
+	if !domainerr.IsCode(e, domainerr.CodeAccountDisabled) {
 		t.Fatalf("expected ErrAccountDisabled, got %+v", e)
 	}
 }
@@ -109,7 +109,7 @@ func TestRefresh_ReplayRejected(t *testing.T) {
 
 	// 同一 token 再次刷新应被拒绝（SetNX 原子黑名单）
 	_, e2 := svc.Refresh(context.Background(), refreshToken)
-	if e2 != errcode.ErrInvalidToken {
+	if !domainerr.IsCode(e2, domainerr.CodeInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken on replay, got %+v", e2)
 	}
 }
@@ -124,7 +124,7 @@ func TestLogout_Success(t *testing.T) {
 
 	// 登出后 refresh 应被拒绝
 	_, e := svc.Refresh(context.Background(), refreshToken)
-	if e != errcode.ErrInvalidToken {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken after logout, got %+v", e)
 	}
 }
@@ -146,7 +146,7 @@ func TestRefresh_UserNotFound(t *testing.T) {
 	delete(svc.users.(*testutil.FakeUserRepo).Users, user.ID)
 
 	_, e := svc.Refresh(context.Background(), refreshToken)
-	if e != errcode.ErrInvalidToken {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken for deleted user, got %+v", e)
 	}
 }
@@ -271,7 +271,7 @@ func TestRefresh_ExpiredTokenLeavesNoBlacklistKey(t *testing.T) {
 		auth.NewTokenIssuer(ttlTestSecret, time.Hour, -time.Minute), // 签发即过期
 	)
 
-	if _, e := svc.Refresh(context.Background(), refreshToken); e != errcode.ErrInvalidToken {
+	if _, e := svc.Refresh(context.Background(), refreshToken); !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken for expired token, got %+v", e)
 	}
 	if keys := mr.Keys(); len(keys) != 0 {

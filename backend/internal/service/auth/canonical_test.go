@@ -7,8 +7,8 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/repo"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -26,7 +26,7 @@ func TestSendCode_EmailCaseVariantsShareKeys(t *testing.T) {
 	if e := svc.SendCode(ctx, "email", "Alice@Example.com", "1.1.1.1"); e != nil {
 		t.Fatalf("first SendCode: %v", e)
 	}
-	if e := svc.SendCode(ctx, "email", "ALICE@example.COM", "1.1.1.1"); e != errcode.ErrTooManyRequests {
+	if e := svc.SendCode(ctx, "email", "ALICE@example.COM", "1.1.1.1"); !domainerr.IsCode(e, domainerr.CodeTooManyRequests) {
 		t.Fatalf("case-variant SendCode error = %+v, want ErrTooManyRequests (cooldown)", e)
 	}
 	if snd.calls != 1 {
@@ -49,7 +49,7 @@ func TestSendCode_PhoneFormatVariantsShareKeys(t *testing.T) {
 	if e := svc.SendCode(ctx, "sms", "13800138000", "1.1.1.1"); e != nil {
 		t.Fatalf("first SendCode: %v", e)
 	}
-	if e := svc.SendCode(ctx, "sms", "+86 138-0013-8000", "1.1.1.1"); e != errcode.ErrTooManyRequests {
+	if e := svc.SendCode(ctx, "sms", "+86 138-0013-8000", "1.1.1.1"); !domainerr.IsCode(e, domainerr.CodeTooManyRequests) {
 		t.Fatalf("format-variant SendCode error = %+v, want ErrTooManyRequests (cooldown)", e)
 	}
 	if snd.calls != 1 {
@@ -89,7 +89,7 @@ func TestRegister_EmailCaseVariantsDoNotDuplicate(t *testing.T) {
 	}
 	if _, e := svc.Register(ctx, &RegisterInput{
 		GrantType: "code", CodeType: "email", Email: "ALICE@example.com", Code: MockVerificationCode,
-	}); e != errcode.ErrAlreadyExists {
+	}); !domainerr.IsCode(e, domainerr.CodeAlreadyExists) {
 		t.Fatalf("re-register with case variant error = %+v, want ErrAlreadyExists", e)
 	}
 	if len(fakeRepo.Created) != 1 {
@@ -145,7 +145,7 @@ func TestLoginFailuresAcrossAccountVariantsShareLockBucket(t *testing.T) {
 	} {
 		if _, e := svc.loginWithPassword(ctx, &auth.LoginRequest{
 			GrantType: auth.GrantTypePassword, Account: account, Password: "wrong",
-		}); e != errcode.ErrInvalidCredentials {
+		}); !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
 			t.Fatalf("attempt for %q error = %+v, want ErrInvalidCredentials", account, e)
 		}
 	}
@@ -153,7 +153,7 @@ func TestLoginFailuresAcrossAccountVariantsShareLockBucket(t *testing.T) {
 	// 用正确密码 + 另一种写法也必须仍是锁定态，否则换写法即可继续爆破。
 	if _, e := svc.loginWithPassword(ctx, &auth.LoginRequest{
 		GrantType: auth.GrantTypePassword, Account: "Alice@Example.com", Password: hashStr,
-	}); e != errcode.ErrAccountLocked {
+	}); !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("after threshold error = %+v, want ErrAccountLocked", e)
 	}
 }

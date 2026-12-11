@@ -37,6 +37,20 @@ func domainErrcode(err error) *errcode.Error {
 		return errcode.ErrSamePassword
 	case domainerr.CodeCannotModifySelf:
 		return errcode.ErrCannotModifySelf
+	case domainerr.CodeAccountLocked:
+		return errcode.ErrAccountLocked
+	case domainerr.CodeAccountDisabled:
+		return errcode.ErrAccountDisabled
+	case domainerr.CodeInvalidCode:
+		return errcode.ErrInvalidCode
+	case domainerr.CodeUnsupportedGrant:
+		return errcode.ErrUnsupportedGrant
+	case domainerr.CodeInvalidToken:
+		return errcode.ErrInvalidToken
+	case domainerr.CodeLoginUserNotFound:
+		return errLoginUserNotFound
+	case domainerr.CodeChannelUnavailable:
+		return errChannelUnavailable
 	case domainerr.CodeForbidden:
 		return errcode.ErrForbidden
 	case domainerr.CodeNotFound:
@@ -53,6 +67,13 @@ func domainErrcode(err error) *errcode.Error {
 		return errcode.ErrInternal
 	}
 }
+
+// 两个历史文案变体（同一业务码、不同 msgID）以适配层包级值返回：
+// WithMessage 是 errcode 的既有机制，不把它们扩进 pkg/errcode 的公共词汇表。
+var (
+	errLoginUserNotFound  = errcode.ErrNotFound.WithMessage("err_user_not_found")
+	errChannelUnavailable = errcode.ErrBadRequest.WithMessage("err_code_channel_unavailable")
+)
 
 // failDomain 是已迁移模块的统一错误出口。
 // resp.Fail 仍负责请求超时改写 503 与 i18n 翻译。

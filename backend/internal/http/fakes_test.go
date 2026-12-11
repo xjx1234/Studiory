@@ -8,7 +8,6 @@ import (
 	authservice "backend/internal/service/auth"
 	todoservice "backend/internal/service/todo"
 	userservice "backend/internal/service/user"
-	"backend/pkg/errcode"
 	"backend/pkg/pagination"
 
 	"github.com/gin-gonic/gin"
@@ -37,11 +36,11 @@ func newTestModules(
 // ── fakeAuthService ───────────────────────────────────────────────────────────
 
 type fakeAuthService struct {
-	loginFn    func(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error)
-	registerFn func(ctx context.Context, in *authservice.RegisterInput) (*auth.LoginResult, *errcode.Error)
-	sendCodeFn func(ctx context.Context, codeType, target, clientIP string) *errcode.Error
-	refreshFn  func(ctx context.Context, refreshToken string) (*auth.TokenPair, *errcode.Error)
-	logoutFn   func(ctx context.Context, refreshToken string) *errcode.Error
+	loginFn    func(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error)
+	registerFn func(ctx context.Context, in *authservice.RegisterInput) (*auth.LoginResult, error)
+	sendCodeFn func(ctx context.Context, codeType, target, clientIP string) error
+	refreshFn  func(ctx context.Context, refreshToken string) (*auth.TokenPair, error)
+	logoutFn   func(ctx context.Context, refreshToken string) error
 }
 
 var _ authservice.Service = (*fakeAuthService)(nil)
@@ -53,35 +52,35 @@ func defaultLoginResult() *auth.LoginResult {
 	}
 }
 
-func (f *fakeAuthService) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+func (f *fakeAuthService) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error) {
 	if f.loginFn != nil {
 		return f.loginFn(ctx, req)
 	}
 	return defaultLoginResult(), nil
 }
 
-func (f *fakeAuthService) Register(ctx context.Context, in *authservice.RegisterInput) (*auth.LoginResult, *errcode.Error) {
+func (f *fakeAuthService) Register(ctx context.Context, in *authservice.RegisterInput) (*auth.LoginResult, error) {
 	if f.registerFn != nil {
 		return f.registerFn(ctx, in)
 	}
 	return defaultLoginResult(), nil
 }
 
-func (f *fakeAuthService) SendCode(ctx context.Context, codeType, target, clientIP string) *errcode.Error {
+func (f *fakeAuthService) SendCode(ctx context.Context, codeType, target, clientIP string) error {
 	if f.sendCodeFn != nil {
 		return f.sendCodeFn(ctx, codeType, target, clientIP)
 	}
 	return nil
 }
 
-func (f *fakeAuthService) Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, *errcode.Error) {
+func (f *fakeAuthService) Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, error) {
 	if f.refreshFn != nil {
 		return f.refreshFn(ctx, refreshToken)
 	}
 	return &auth.TokenPair{AccessToken: "access-token-2", RefreshToken: "refresh-token-2", ExpiresIn: 3600}, nil
 }
 
-func (f *fakeAuthService) Logout(ctx context.Context, refreshToken string) *errcode.Error {
+func (f *fakeAuthService) Logout(ctx context.Context, refreshToken string) error {
 	if f.logoutFn != nil {
 		return f.logoutFn(ctx, refreshToken)
 	}

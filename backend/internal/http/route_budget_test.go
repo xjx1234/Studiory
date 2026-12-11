@@ -8,7 +8,6 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/config"
-	"backend/pkg/errcode"
 
 	"github.com/gin-gonic/gin"
 )
@@ -69,11 +68,11 @@ func TestSendCodeRouteBudget(t *testing.T) {
 	r, ts := budgetDeps(t, global, sendCode)
 
 	var sendCodeBudget, loginBudget time.Duration
-	ts.auth.sendCodeFn = func(ctx context.Context, _, _, _ string) *errcode.Error {
+	ts.auth.sendCodeFn = func(ctx context.Context, _, _, _ string) error {
 		sendCodeBudget = remainingBudget(t, ctx, "send-code")
 		return nil
 	}
-	ts.auth.loginFn = func(ctx context.Context, _ *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+	ts.auth.loginFn = func(ctx context.Context, _ *auth.LoginRequest) (*auth.LoginResult, error) {
 		loginBudget = remainingBudget(t, ctx, "login")
 		return defaultLoginResult(), nil
 	}

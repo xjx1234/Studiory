@@ -150,7 +150,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		Nickname:  req.Nickname,
 	})
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 
@@ -177,7 +177,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		IDToken:     req.IDToken,
 	})
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 
@@ -200,7 +200,7 @@ func (h *AuthHandler) SendCode(c *gin.Context) {
 	// c.ClientIP() 已按 trusted_proxies 还原，作为按 IP 日配额的维度。
 	e := h.svc.SendCode(c.Request.Context(), req.Type, req.Target, c.ClientIP())
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 
@@ -216,7 +216,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 
 	pair, e := h.svc.Refresh(c.Request.Context(), req.RefreshToken)
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 
@@ -231,7 +231,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	}
 
 	if e := h.svc.Logout(c.Request.Context(), req.RefreshToken); e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 	resp.OK(c, nil)

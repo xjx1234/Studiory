@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"backend/internal/repo"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -35,7 +35,7 @@ func TestRegisterRedisFailureIsInternal(t *testing.T) {
 		Code:      MockVerificationCode,
 		Password:  "P@ssw0rd!",
 	})
-	if e != errcode.ErrInternal {
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("register while redis is down = %v, want ErrInternal", e)
 	}
 }
@@ -81,7 +81,7 @@ func TestRegisterWithPassword_EmptyPassword(t *testing.T) {
 		Phone:     "13900000002",
 		Password:  "",
 	})
-	if e != errcode.ErrBadRequest {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 		t.Fatalf("expected ErrBadRequest, got %+v", e)
 	}
 }
@@ -101,7 +101,7 @@ func TestRegisterWithPassword_AlreadyExists(t *testing.T) {
 		Code:      MockVerificationCode,
 		Password:  "AnotherP@ss1",
 	})
-	if e != errcode.ErrAlreadyExists {
+	if !domainerr.IsCode(e, domainerr.CodeAlreadyExists) {
 		t.Fatalf("expected ErrAlreadyExists, got %+v", e)
 	}
 }
@@ -149,7 +149,7 @@ func TestRegisterWithCode_RejectsSecondIdentifier(t *testing.T) {
 		Email:     "victim@example.com",
 		Code:      MockVerificationCode,
 	})
-	if e != errcode.ErrBadRequest {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 		t.Fatalf("expected ErrBadRequest, got %+v", e)
 	}
 	if len(fakeRepo.Created) != 0 {
@@ -172,7 +172,7 @@ func TestRegisterWithCode_InvalidCode(t *testing.T) {
 		Phone:     "13900000004",
 		Code:      "999999",
 	})
-	if e != errcode.ErrInvalidCode {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidCode) {
 		t.Fatalf("expected ErrInvalidCode, got %+v", e)
 	}
 }
@@ -198,15 +198,15 @@ func TestRegisterWithCode_LocksAfterTooManyFailures(t *testing.T) {
 		switch {
 		case e == nil:
 			t.Fatalf("attempt %d: expected error, got nil", i+1)
-		case e.Code == errcode.ErrAccountLocked.Code:
+		case domainerr.IsCode(e, domainerr.CodeAccountLocked):
 			t.Fatalf("account locked too early at attempt %d", i+1)
-		case e.Code != errcode.ErrInvalidCode.Code:
+		case !domainerr.IsCode(e, domainerr.CodeInvalidCode):
 			t.Fatalf("attempt %d: expected ErrInvalidCode, got %+v", i+1, e)
 		}
 	}
 
 	_, e := svc.Register(context.Background(), wrong)
-	if e == nil || e.Code != errcode.ErrAccountLocked.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("expected ErrAccountLocked after %d failures, got %+v", loginMaxFailAttempts, e)
 	}
 
@@ -217,7 +217,7 @@ func TestRegisterWithCode_LocksAfterTooManyFailures(t *testing.T) {
 		Phone:     phone,
 		Code:      MockVerificationCode,
 	})
-	if e == nil || e.Code != errcode.ErrAccountLocked.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("expected ErrAccountLocked for correct code while locked, got %+v", e)
 	}
 }
@@ -268,7 +268,7 @@ func TestRegisterWithCode_MissingFields(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, e := svc.Register(context.Background(), &tt.input)
-			if e != errcode.ErrBadRequest {
+			if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 				t.Fatalf("expected ErrBadRequest, got %+v", e)
 			}
 		})
@@ -283,7 +283,7 @@ func TestRegister_UnsupportedGrantType(t *testing.T) {
 	_, e := svc.Register(context.Background(), &RegisterInput{
 		GrantType: "unknown",
 	})
-	if e != errcode.ErrUnsupportedGrant {
+	if !domainerr.IsCode(e, domainerr.CodeUnsupportedGrant) {
 		t.Fatalf("expected ErrUnsupportedGrant, got %+v", e)
 	}
 }
@@ -367,7 +367,7 @@ func TestRegisterWithPassword_RequiresOwnershipCode(t *testing.T) {
 		Phone:     "13900000021",
 		Password:  "P@ssw0rd!",
 	})
-	if e != errcode.ErrInvalidCode {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidCode) {
 		t.Fatalf("expected ErrInvalidCode without a verification code, got %+v", e)
 	}
 	if len(fakeRepo.Created) != 0 {
@@ -393,10 +393,10 @@ func TestRegisterWithPassword_NoExistenceOracle(t *testing.T) {
 		Code:      "999999",
 		Password:  "AnotherP@ss1",
 	})
-	if e == errcode.ErrAlreadyExists {
+	if domainerr.IsCode(e, domainerr.CodeAlreadyExists) {
 		t.Fatal("账号存在性在未验码时被泄露（枚举 oracle 复活）")
 	}
-	if e != errcode.ErrInvalidCode {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidCode) {
 		t.Fatalf("expected ErrInvalidCode, got %+v", e)
 	}
 }
@@ -423,7 +423,7 @@ func TestRegisterWithPassword_ConsumesCodeOnce(t *testing.T) {
 		Code:      "000000",
 		Password:  "P@ssw0rd!",
 	})
-	if e != errcode.ErrInvalidCode {
+	if !domainerr.IsCode(e, domainerr.CodeInvalidCode) {
 		t.Fatalf("expected ErrInvalidCode for a wrong code, got %+v", e)
 	}
 	if !mr.Exists(key) {
@@ -467,12 +467,12 @@ func TestRegisterWithPassword_LocksAfterTooManyFailures(t *testing.T) {
 	}
 	for i := 0; i < loginMaxFailAttempts; i++ {
 		_, e := svc.Register(context.Background(), wrong)
-		if e != errcode.ErrInvalidCode {
+		if !domainerr.IsCode(e, domainerr.CodeInvalidCode) {
 			t.Fatalf("attempt %d: expected ErrInvalidCode, got %+v", i+1, e)
 		}
 	}
 
-	if _, e := svc.Register(context.Background(), wrong); e != errcode.ErrAccountLocked {
+	if _, e := svc.Register(context.Background(), wrong); !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("expected ErrAccountLocked after %d failures, got %+v", loginMaxFailAttempts, e)
 	}
 
@@ -483,7 +483,7 @@ func TestRegisterWithPassword_LocksAfterTooManyFailures(t *testing.T) {
 		Code:      MockVerificationCode,
 		Password:  "P@ssw0rd!",
 	})
-	if e != errcode.ErrAccountLocked {
+	if !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("expected ErrAccountLocked for a correct code while locked, got %+v", e)
 	}
 }
@@ -544,7 +544,7 @@ func TestRegisterWithPassword_IdentifierRules(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			input := tt.input
 			_, e := svc.Register(context.Background(), &input)
-			if e != errcode.ErrBadRequest {
+			if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 				t.Fatalf("expected ErrBadRequest, got %+v", e)
 			}
 		})
@@ -572,7 +572,7 @@ func TestRegisterWithPassword_GateDisabledKeepsLegacyFlow(t *testing.T) {
 	if _, e := svc.Register(context.Background(), &RegisterInput{
 		GrantType: "password",
 		Password:  "P@ssw0rd!",
-	}); e != errcode.ErrBadRequest {
+	}); !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 		t.Errorf("expected ErrBadRequest for a missing identifier even with the gate off, got %+v", e)
 	}
 }

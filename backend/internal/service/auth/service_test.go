@@ -9,8 +9,8 @@ import (
 	"backend/internal/auth"
 	"backend/internal/oauth"
 	"backend/internal/repo"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/google/uuid"
 )
@@ -185,7 +185,7 @@ func TestLoginWithOAuthInvalidToken(t *testing.T) {
 		Provider:  "google",
 		IDToken:   "bad-token",
 	})
-	if e == nil || e.Code != errcode.ErrInvalidToken.Code {
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken, got %+v", e)
 	}
 }

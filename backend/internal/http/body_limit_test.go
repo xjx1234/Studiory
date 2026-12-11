@@ -22,7 +22,7 @@ func TestOversizedBodyRejectedWithUnifiedEnvelope(t *testing.T) {
 	r, ts := newTestServer(t)
 
 	called := false
-	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, error) {
 		called = true
 		return defaultLoginResult(), nil
 	}
@@ -51,7 +51,7 @@ func TestBindErrorDoesNotLeakInternalMessage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r, ts := newTestServer(t)
 
-	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+	ts.auth.loginFn = func(context.Context, *auth.LoginRequest) (*auth.LoginResult, error) {
 		t.Error("handler must not run when the body cannot be decoded")
 		return defaultLoginResult(), nil
 	}
