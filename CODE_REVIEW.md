@@ -25,7 +25,7 @@
 | P1-4 | **未动** | [base.yaml](file:///Users/pxiong/Code/personal/Studiory/backend/config/base.yaml#L45) 仍 `access_ttl: 2h`；[config.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/config/config.go#L220-L328) 的 `Validate` 仍无 access/refresh TTL 关系校验 |
 | P1-5 | **未动** | [router.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/router.go#L32-L64) 中间件链无 `Timeout`；[postgres.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/store/postgres.go#L16-L51) 未设 `statement_timeout`/`query_timeout`；[redis.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/store/redis.go#L13-L33) 未显式设读写超时（修正一处：go-redis 默认 3s 读写、5s dial，Redis 侧实际有兜底，**PG 语句超时才是真缺口**） |
 | P1-6 | **未动** | [rate_limit.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/middleware/rate_limit.go#L96-L112) 仍是 `NewStoreWithOptions` 失败即 `memory.NewStore()`，无日志、无指标 |
-| P2-1 | **已修复（2026-12-11）** | Service 接口全部改返回 `error` + `internal/service/domainerr`；handler 统一走 `failDomain`（[errors.go](backend/internal/http/errors.go)）；`ParseUUID`/`ParseUUIDPair` 的 errcode 变体已删，depguard `service-no-errcode` 禁止 service 层导入 `pkg/errcode`（[ADR 0004](docs/adr/0004-domain-error-migration.md)） |
+| P2-1 | **已修复（2026-12-11）** | Service 接口全部改返回 `error` + `internal/service/domainerr`；handler 统一走 `failDomain`（[errors.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/errors.go)）；`ParseUUID`/`ParseUUIDPair` 的 errcode 变体已删，depguard `service-no-errcode` 禁止 service 层导入 `pkg/errcode`（[ADR 0004](file:///Users/pxiong/Code/personal/Studiory/docs/adr/0004-domain-error-migration.md)） |
 | P2-2 | **已修复** | `LogInternal` 增加 `ctx` 参数，从 `pkg/reqid` 取 `request_id`；`RequestID` 中间件在 `c.Next()` 前注入 request context（[logging.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/logging.go#L24-L35)、[request_id.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/http/middleware/request_id.go)） |
 | P2-3 | **未动** | 仅有 `go.mod` 里 otel 的 **indirect** 依赖（[go.mod](file:///Users/pxiong/Code/personal/Studiory/backend/go.mod#L116-L120)），无 `TracerProvider`/gin 中间件/pgx tracer 初始化代码 |
 | P2-4 | **已修复** | 降权/禁用增加「最后一个 active admin」守卫（SQL 内完成，返回 `ErrLastAdmin`/409），并新增 `admin_audit_logs` 审计表记录操作者/目标/动作/前后值（[admin/service.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/admin/service.go#L145-L270)、[000006_admin_audit_logs.up.sql](file:///Users/pxiong/Code/personal/Studiory/backend/migrations/000006_admin_audit_logs.up.sql)） |
@@ -39,7 +39,7 @@
 | P2-12 | **未动** | PG [users.sql](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/sqlc/query/users.sql#L57-L70) 仍 `ILIKE '%kw%'`，MySQL [store.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/repo/mysql/store.go#L114-L131) 仍 `LIKE '%kw%'`；两边都是 `LIMIT/OFFSET` 深翻页 |
 | P2-13 | **未动** | `oauth.wechat.app_secret` 仍只被读取映射（[config.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/config/config.go#L180)），[env-vars.md](file:///Users/pxiong/Code/personal/Studiory/docs/env-vars.md#L116) 标注“预留”，无代码消费 |
 
-**汇总**：已修复 1 / 部分修复 0 / 未动 18。第二批改动实际只覆盖了 P1-2。
+**汇总（第二批时点快照）**：当时已修复 1 / 部分修复 0 / 未动 18，第二批改动只覆盖 P1-2；行内状态随后续批次更新，当前状态见 §7.4 与 §7.6。
 
 ### 0.3 这批改动是否引入新问题 / 破坏原有约定
 
@@ -373,7 +373,7 @@
 - **基线**：`c287361`（工作区干净）；范围同首轮：`backend/`、`docs/`、`deploy/`、`docker-compose.yml`、`Makefile`、`.github/`。
 - **方法**：静态通读 + 本机 Go 1.26.11 实际执行 `gofmt -l .`、`go build ./...`、`go test ./...`、`golangci-lint run ./...`（0 issues）；远端 CI run `45939432157` 五个 job 全绿，Migrations 因无迁移路径改动未触发。**仍未做**：真实 PG/MySQL 行为对比、压测、生产级时序回归。
 - **已在此前批次修掉（不再重复结论）**：P1-2（PG 侧标识规范化 + `lower(email)` 唯一索引）、P1-3（session 绝对过期）、P1-4（access TTL 与校验）、P1-5（请求超时 + PG `statement_timeout`）、P1-6（限流降级可观测）、P2-2、P2-4（最后管理员 + 审计表）、P2-5、P2-6、P2-7、P2-8、P2-9、P2-10、P2-11、N-1~N-4、R-1（发码超时预算链 / Router 预算切分 / mock 不占预算 / 清理脱离取消）、迁移不可变闸门（最早可达基线 + 升级路径测试 + 前置检查接入）、Go 工具链单一来源守卫、登录时序等时化（dummy bcrypt）。
-- **结论**：P0 无；P1 两项（MySQL 双驱动、手机号归一化口径漂移）；P2 四项历史遗留未动 + 六项本轮新增。
+- **结论**：P0 无；P1 两项（MySQL 双驱动、手机号归一化口径漂移）；P2 四项历史遗留中 P2-1 已收口、P2-12 已定界、P2-13 已修复，P2-3 未动（见 §7.4），另有六项本轮新增。
 
 ### 7.2 P0：无
 
@@ -405,7 +405,7 @@
 
 **已收口（2026-12-11）**：黄金表三端锁定补齐——email 侧新增 PG 000005 回放与撞号脚本口径（[migration_upgrade_test.sh](scripts/migration_upgrade_test.sh) 5c/5d：每轮新建干净库 `goto 4`（尚未跑 000005 的存量库状态）后写入，5c 再 up 到 HEAD 断言清洗结果，5d 以同一批样例驱动 [check_email_collisions.sql](scripts/check_email_collisions.sql)），phone 侧沿用 5/5b；两份预检 SQL（000007 内嵌 CTE 与 [check_phone_collisions.sql](scripts/check_phone_collisions.sql)）的物理合并因 000007 受迁移不可变闸门约束不可行，改为常驻文本对照 [phone_precheck_parity_test.go](backend/migrations/phone_precheck_parity_test.go)（空白归一化后逐字符比对，无 DB、随默认 `go test ./...` 运行，单侧改动即红；此前该目录被 integration tag 排除、wildcard 静默跳过），行为口径仍由 5/5b 黄金样例锁住。验证：本机 PG16 全脚本九节全过（5c/5d 各 10 条样例，两跑）；CI run `48726291243`（head `9404b3d`）六 job 全绿（backend job 含新 parity 测试），Migrations run `48726292069` drift/upgrade/immutable 全绿——upgrade 42s → 46s（新增 20 轮建库/迁移），仍在 1 分钟内。
 
-### 7.4 P2：历史遗留，仍未动
+### 7.4 P2：历史遗留（行内状态持续更新）
 
 | 编号 | 现状证据 | 影响 | 建议 |
 |------|----------|------|------|
@@ -436,7 +436,7 @@
 5. **P2-1 错误模型已收口（2026-12-11）**：todo/user/admin/auth 全部迁移到 `internal/service/domainerr`（wire 不变，映射用例锁定），uuid 的 errcode 变体已删，depguard 固化「service 层不得导入 `pkg/errcode`」；**P2-3 OTel** 按排期推进；**P2-12 分页已定界**（T4-3：规模边界与增长路径进 admin 示例文档，代码保持示例定位，规模化改造属业务决策）。
 6. N-11 显式绑定项已与文档比对一致：覆盖 `envBindings` 与代码内直接读取的字面量；AutomaticEnv 派生别名不在契约内（文档已注明）。N-9 / N-10 / N-12 此前已完成。
 
-> 本节只做评估，未改动任何代码。
+> 本节记录处置顺序与完成状态；实施细节见各条目、ADR 与对应提交。
 
 ---
 
