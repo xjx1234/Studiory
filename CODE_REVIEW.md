@@ -394,7 +394,7 @@
 
 **剩余治理项**（不阻塞决策）：README 仍只描述 PG，缺「选择数据库」章节；MySQL 语句超时未实现（P1-5 遗留）；sqlc 仍为 PG-only，按四步计划在最后一步删除。
 
-#### P1-2 手机号归一化三份口径已实际漂移（上一轮只评估，本轮升级为待修）
+#### P1-2 手机号归一化三份口径已收口（2026-12-11）
 
 - **三处实现**：[strutil.NormalizePhone](file:///Users/pxiong/Code/personal/Studiory/backend/pkg/strutil/strutil.go#L80-L104)、[000007 的预检 CTE + 三条 UPDATE](file:///Users/pxiong/Code/personal/Studiory/backend/migrations/000007_identity_canonical_phone.up.sql)、[scripts/check_phone_collisions.sql](file:///Users/pxiong/Code/personal/Studiory/scripts/check_phone_collisions.sql)；第四处是 `scripts/migration_upgrade_test.sh` 的种子与对旧 `000005` 的探测。
 - **漂移点（可复现）**：Go 只删固定字符集 `空格 \t - . / ( ) +`；SQL 用 `regexp_replace(phone,'[^0-9]','','g')` 删**所有**非数字。于是 `138_0013_8000`、`138,0013,8000`、含全角字符或换行的号码：Go 保留（随后被 `phone_cn` 拒绝），SQL 清洗成裸号。两份「预检」（000007 内的 DO 块与 scripts 脚本）也是同一段 CTE 的复制品。
