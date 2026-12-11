@@ -403,6 +403,8 @@
 
 > 与旧的「P1-2 邮箱/手机号未规范化」不是同一件事：PG 侧的规范化与唯一索引已完成，这里剩的是**口径副本之间**的漂移。
 
+**已收口（2026-12-11）**：黄金表三端锁定补齐——email 侧新增 PG 000005 回放与撞号脚本口径（[migration_upgrade_test.sh](scripts/migration_upgrade_test.sh) 5c/5d：每轮新建干净库 `goto 4`（尚未跑 000005 的存量库状态）后写入，5c 再 up 到 HEAD 断言清洗结果，5d 以同一批样例驱动 [check_email_collisions.sql](scripts/check_email_collisions.sql)），phone 侧沿用 5/5b；两份预检 SQL（000007 内嵌 CTE 与 [check_phone_collisions.sql](scripts/check_phone_collisions.sql)）的物理合并因 000007 受迁移不可变闸门约束不可行，改为常驻文本对照 [phone_precheck_parity_test.go](backend/migrations/phone_precheck_parity_test.go)（空白归一化后逐字符比对，无 DB、随默认 `go test ./...` 运行，单侧改动即红；此前该目录被 integration tag 排除、wildcard 静默跳过），行为口径仍由 5/5b 黄金样例锁住。验证：本机 PG16 全脚本九节全过（5c/5d 各 10 条样例，两跑）；CI run `48726291243`（head `9404b3d`）六 job 全绿（backend job 含新 parity 测试），Migrations run `48726292069` drift/upgrade/immutable 全绿——upgrade 42s → 46s（新增 20 轮建库/迁移），仍在 1 分钟内。
+
 ### 7.4 P2：历史遗留，仍未动
 
 | 编号 | 现状证据 | 影响 | 建议 |
@@ -428,7 +430,7 @@
 ### 7.6 建议处理顺序
 
 1. **P1-1 已决策**（保留 MySQL，压缩快照模型 + bun 四步计划）；下一步落地第 1 步「约束与组合根」，再进 `users` 纵切。
-2. **P1-2 口径黄金表 + 合并预检脚本**（改动小、防回归收益高）。
+2. **P1-2 口径黄金表已收口（2026-12-11）**：三端共用黄金表（Go/PG/MySQL，email 侧补 PG 回放 5c/5d）；预检脚本与 000007 因迁移不可变改为常驻文本对照（`backend/migrations/phone_precheck_parity_test.go`），CI run `48726291243` 六 job 全绿。
 3. **N-7 已完成**（故障语义与可观测性，改动局部）。
 4. **N-8 已完成**：T4-3 过渡指标 + ADR 0003（2026-12-10）方案均已落地；同事务 fail-closed 本体于 N8-1（2026-12-11）实施并经双引擎验证（CI run 48723270790），CODE_REVIEW 转「已修复」。
 5. **P2-1 错误模型**（分模块）、**P2-3 OTel** 按排期推进；**P2-12 分页已定界**（T4-3：规模边界与增长路径进 admin 示例文档，代码保持示例定位，规模化改造属业务决策）。
