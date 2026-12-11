@@ -505,3 +505,23 @@ func TestUpdateRole_InvalidActorRejectedBeforeTx(t *testing.T) {
 		t.Fatal("role changed despite invalid actor")
 	}
 }
+
+// probeError 探测 writeAudit 是否丢弃底层错误链。
+type probeError struct{ msg string }
+
+func (e *probeError) Error() string { return e.msg }
+
+// TestWriteAuditKeepsErrorChain 双 %w：errAuditWrite 供 fail-closed 判定，
+// 底层错误保留链，方言层才能 errors.As 识别审计 INSERT 自身的 1213（ADR 0003 决策 4）。
+func TestWriteAuditKeepsErrorChain(t *testing.T) {
+	inner := &probeError{msg: "deadlock 1213"}
+	err := writeAudit(context.Background(), &testutil.FakeAuditRepo{Err: inner},
+		uuid.New(), uuid.New(), AuditActionUpdateRole, nil, nil)
+	if !errors.Is(err, errAuditWrite) {
+		t.Fatalf("error = %v, want errAuditWrite in chain", err)
+	}
+	var probe *probeError
+	if !errors.As(err, &probe) || probe != inner {
+		t.Fatalf("error chain lost: %v (dialect retry cannot recognize 1213)", err)
+	}
+}

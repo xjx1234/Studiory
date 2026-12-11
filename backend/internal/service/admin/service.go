@@ -330,7 +330,9 @@ func (s *adminServiceImpl) runUserAuditTx(ctx context.Context, fn func(repo.User
 	return s.txRunner.WithUserAuditTx(ctx, fn)
 }
 
-// writeAudit 在 WithUserAuditTx 闭包内写审计；失败用 errAuditWrite 包装触发回滚。
+// writeAudit 在 WithUserAuditTx 闭包内写审计；失败同时包装 errAuditWrite（触发
+// fail-closed 回滚判定）与底层错误（双 %w）：底层错误链必须保留，方言层才能
+// errors.As 识别审计 INSERT 自身的 1213 并整事务重试（ADR 0003 决策 4）。
 func writeAudit(ctx context.Context, audit repo.AdminAuditRepo, actorID, targetID uuid.UUID, action string, before, after map[string]string) error {
 	entry := &repo.AdminAuditLog{
 		OperatorID: &actorID,
@@ -340,7 +342,7 @@ func writeAudit(ctx context.Context, audit repo.AdminAuditRepo, actorID, targetI
 		After:      after,
 	}
 	if err := audit.Create(ctx, entry); err != nil {
-		return fmt.Errorf("%w: %v", errAuditWrite, err)
+		return fmt.Errorf("%w: %w", errAuditWrite, err)
 	}
 	return nil
 }
