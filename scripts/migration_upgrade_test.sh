@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # 迁移升级路径验证（需要可连接的 PostgreSQL，本地无 Docker 时也可直接跑）。
 #
-# 覆盖四件事：
+# 覆盖：
 #   1. 存量库升级：用基线 tag 的 backend/migrations 建库 → 插入带分隔符/国家码的手机号
 #      → 用工作树的 backend/migrations up 到 HEAD → 断言号码已变成裸 11 位；
 #   2. 幂等：force 到 000007 的上一版本后再 up 一次，号码仍为裸号且行数不变；
-#   3. 黄金样例：backend/pkg/strutil/testdata/phone_normalization_golden.tsv 的每条样例
-#      逐条写库并跑真实 000007，断言清洗结果与 Go 单测共用同一口径；
-#   4. 撞号预检：往干净库里插入归一化后相同的两个号码，脚本能查出来，000007 会中止。
+#   3. 黄金样例（phone）：backend/pkg/strutil/testdata/phone_normalization_golden.tsv
+#      的每条样例逐条写库并跑真实 000007，断言清洗结果与 Go 单测共用同一口径；
+#   4. 黄金样例（email）：email_normalization_golden.tsv 的每条样例逐条写库并跑真实
+#      000005，断言清洗结果与 Go 单测 / MySQL 回放共用同一口径；
+#   5. 预检脚本口径：两张黄金表分别驱动 scripts/check_phone_collisions.sql 与
+#      scripts/check_email_collisions.sql，断言脚本对每条样例的归一化结果与迁移一致
+#      （phone 侧另有一段无 DB 的常驻文本对照，见 backend/migrations/phone_precheck_parity_test.go）；
+#   6. 撞号预检：往干净库里插入归一化后相同的两个号码，脚本能查出来，000007 会中止。
 #
 # 环境变量：
 #   PGHOST / PGPORT / PGUSER / PGPASSWORD  数据库连接（默认 localhost:5432 postgres/postgres）
@@ -45,11 +50,13 @@ fi
 HEAD_MIGRATIONS="backend/migrations"
 DB_UPGRADE="app_upgrade_test_$$"
 DB_COLLISION="app_collision_test_$$"
+DB_EMAIL="app_email_test_$$"
 TMP_BASE=$(mktemp -d)
 
 cleanup() {
   "${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB_UPGRADE" >/dev/null 2>&1 || true
   "${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB_COLLISION" >/dev/null 2>&1 || true
+  "${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB_EMAIL" >/dev/null 2>&1 || true
   rm -rf "$TMP_BASE"
 }
 trap cleanup EXIT
@@ -125,11 +132,13 @@ if [ -n "$(tail -c 1 "$GOLDEN_TABLE")" ]; then
   fail "黄金样例表末行缺少换行：bash 的 read 会静默跳过最后一条样例"
 fi
 
-# 样例表用 \t、\n 字面量表示控制字符，避免控制字符破坏 TSV 结构。
+# 样例表用 \t、\n、\s（一个 ASCII 空格）字面量表示控制字符，避免控制字符破坏 TSV 结构。
+# 替换顺序与 mysqlharness 的 decodeGolden 一致，三端（Go / PG / MySQL）解码口径相同。
 decode_golden() {
   local s=$1
   s=${s//'\t'/$'\t'}
   s=${s//'\n'/$'\n'}
+  s=${s//'\s'/ }
   printf '%s' "$s"
 }
 
@@ -207,6 +216,88 @@ while IFS=$'\t' read -r raw_in raw_want; do
     || fail "撞号预检脚本对 $(printf '%q' "$in") 归一化为 $(printf '%q' "$got")，期望 $(printf '%q' "$want")：脚本与黄金表口径已漂移"
 done <"$GOLDEN_TABLE"
 [ "$SCRIPT_CASES" -gt 0 ] || fail "撞号预检脚本一致性检查没有样例"
+
+echo "== 5c. 邮箱黄金样例：逐条跑真实 000005（v4 → HEAD），校验与 Go / MySQL 回放同口径"
+GOLDEN_EMAIL_TABLE="backend/pkg/strutil/testdata/email_normalization_golden.tsv"
+[ -f "$GOLDEN_EMAIL_TABLE" ] || fail "缺少黄金样例表 $GOLDEN_EMAIL_TABLE"
+if [ -n "$(tail -c 1 "$GOLDEN_EMAIL_TABLE")" ]; then
+  fail "黄金样例表末行缺少换行：bash 的 read 会静默跳过最后一条样例"
+fi
+
+# 000005 是邮箱清洗版本；每轮从空库 up 到它的前一版（4）再 up，清洗才会真实执行。
+# 不复用 DB_UPGRADE：force 只改版本号，000005 建的对象仍留在库里，而 000006 的
+# CREATE TABLE 不是幂等的，从 4 在存量 schema 上重放到 HEAD 会撞 already exists。
+EMAIL_FORCE_VERSION=4
+cat >"$TMP_BASE/insert_golden_email.sql" <<'SQL'
+INSERT INTO users (id, email) VALUES (:'id', :'in');
+SQL
+
+EMAIL_CASES=0
+while IFS=$'\t' read -r raw_in raw_want; do
+  case "$raw_in" in
+    ''|'#'*) continue ;;
+  esac
+  [ -n "${raw_want:-}" ] || fail "黄金样例缺少 expected 列：$raw_in"
+  EMAIL_CASES=$((EMAIL_CASES + 1))
+
+  in=$(decode_golden "$raw_in")
+  want=$(decode_golden "$raw_want")
+  [ "$in" = "(empty)" ] && in=""
+  [ "$want" = "(empty)" ] && want=""
+
+  "${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB_EMAIL" >/dev/null
+  "${PSQL[@]}" -d postgres -c "CREATE DATABASE $DB_EMAIL" >/dev/null
+  migrate -path "$HEAD_MIGRATIONS" -database "$(url "$DB_EMAIL")" goto "$EMAIL_FORCE_VERSION" >/dev/null
+  "${PSQL[@]}" -d "$DB_EMAIL" -v id="$GOLDEN_ID" -v in="$in" -f "$TMP_BASE/insert_golden_email.sql" >/dev/null
+  migrate -path "$HEAD_MIGRATIONS" -database "$(url "$DB_EMAIL")" up >/dev/null
+
+  got=$("${PSQL[@]}" -d "$DB_EMAIL" -c "SELECT email FROM users WHERE id = '$GOLDEN_ID'")
+  [ "$got" = "$want" ] \
+    || fail "邮箱黄金样例 $(printf '%q' "$in") 清洗后 = $(printf '%q' "$got")，期望 $(printf '%q' "$want")"
+done <"$GOLDEN_EMAIL_TABLE"
+[ "$EMAIL_CASES" -gt 0 ] || fail "黄金样例表为空：$GOLDEN_EMAIL_TABLE"
+
+echo "== 5d. 邮箱撞号预检脚本与黄金表同口径"
+# 思路同 5b：每条样例插两行（原始值不同、按正确口径归一化后相同），断言脚本输出的
+# 归一化列等于黄金表期望。000005 建 lower(email) 唯一索引后这种两行插入会被索引直接
+# 拦下，所以每轮新建库只 up 到 4——即脚本的真实使用场景「存量库还没跑 000005」。
+SCRIPT_EMAIL_CASES=0
+while IFS=$'\t' read -r raw_in raw_want; do
+  case "$raw_in" in
+    ''|'#'*) continue ;;
+  esac
+  [ -n "${raw_want:-}" ] || fail "黄金样例缺少 expected 列：$raw_in"
+  SCRIPT_EMAIL_CASES=$((SCRIPT_EMAIL_CASES + 1))
+
+  in=$(decode_golden "$raw_in")
+  want=$(decode_golden "$raw_want")
+  [ "$in" = "(empty)" ] && in=""
+  [ "$want" = "(empty)" ] && want=""
+
+  #   - 期望非空：第二行 = 期望值 + 空格（btrim 后仍是期望值）
+  #   - 期望为空：第二行 = 一个空格（btrim 后同样为空串）
+  if [ -n "$want" ]; then
+    second="${want} "
+  else
+    second=" "
+  fi
+  # UNIQUE(email) 不允许两行完全相同；极端情况下补一个空格保证两个原始值不同。
+  [ "$second" = "$in" ] && second="${second} "
+
+  "${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB_EMAIL" >/dev/null
+  "${PSQL[@]}" -d postgres -c "CREATE DATABASE $DB_EMAIL" >/dev/null
+  migrate -path "$HEAD_MIGRATIONS" -database "$(url "$DB_EMAIL")" goto "$EMAIL_FORCE_VERSION" >/dev/null
+  "${PSQL[@]}" -d "$DB_EMAIL" -v id="$GOLDEN_ID" -v in="$in" -f "$TMP_BASE/insert_golden_email.sql" >/dev/null
+  "${PSQL[@]}" -d "$DB_EMAIL" -v id="$GOLDEN_ID_ALT" -v in="$second" -f "$TMP_BASE/insert_golden_email.sql" >/dev/null
+
+  out=$("${PSQL[@]}" -d "$DB_EMAIL" -F '|' -f scripts/check_email_collisions.sql)
+  [ -n "$out" ] \
+    || fail "撞号预检脚本没有把 $(printf '%q' "$in") 与 $(printf '%q' "$second") 判为同一邮箱：归一化结果不是期望的 $(printf '%q' "$want")"
+  got=$(printf '%s\n' "$out" | head -1 | cut -d'|' -f1)
+  [ "$got" = "$want" ] \
+    || fail "撞号预检脚本对 $(printf '%q' "$in") 归一化为 $(printf '%q' "$got")，期望 $(printf '%q' "$want")：脚本与黄金表口径已漂移"
+done <"$GOLDEN_EMAIL_TABLE"
+[ "$SCRIPT_EMAIL_CASES" -gt 0 ] || fail "撞号预检脚本一致性检查没有样例"
 
 echo "== 6. 撞号预检：脚本能报出冲突组，000007 会中止"
 migrate -path "$HEAD_MIGRATIONS" -database "$(url "$DB_COLLISION")" up >/dev/null

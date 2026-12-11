@@ -3,6 +3,9 @@
 -- 口径与 000005_identity_canonical.up.sql、服务层 strutil.NormalizeEmail 一致：
 --   lower(btrim(email))
 --
+-- 口径由 backend/pkg/strutil/testdata/email_normalization_golden.tsv 锁定：
+-- migration_upgrade_test.sh 的 5d 会用同一批样例断言本脚本与 Go / 000005 结果一致。
+--
 -- 用法（存在存量库时必须先跑）：
 --   psql "$DATABASE_URL" -f scripts/check_email_collisions.sql
 --

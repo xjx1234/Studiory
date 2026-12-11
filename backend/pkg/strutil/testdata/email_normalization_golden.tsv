@@ -16,7 +16,8 @@
 # 消费方：
 #   - backend/pkg/strutil/strutil_test.go TestNormalizeEmailGoldenTable
 #   - backend/internal/repo/conformance/mysqlharness/migrations_test.go 000003 升级回放
-# 新增样例必须同时经以上两处验证。
+#   - scripts/migration_upgrade_test.sh 5c/5d（PG 000005 升级回放 + 撞号预检脚本口径）
+# 新增样例必须同时经以上全部消费方验证。
 Alice@Example.com	alice@example.com
 ALICE@EXAMPLE.COM	alice@example.com
 alice@example.com	alice@example.com
