@@ -36,7 +36,7 @@ func (h *UserProfileHandler) GetProfile(c *gin.Context) {
 
 	profile, e := h.svc.GetProfile(c.Request.Context(), userID)
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 
@@ -64,7 +64,7 @@ func (h *UserProfileHandler) UpdateProfile(c *gin.Context) {
 		Avatar:   req.Avatar,
 	})
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 
@@ -88,7 +88,7 @@ func (h *UserProfileHandler) ChangePassword(c *gin.Context) {
 		NewPassword: req.NewPassword,
 	})
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 

@@ -29,6 +29,12 @@ func domainErrcode(err error) *errcode.Error {
 		return errcode.ErrValidation
 	case domainerr.CodeUnauthenticated:
 		return errcode.ErrUnauthorized
+	case domainerr.CodeInvalidCredentials:
+		return errcode.ErrInvalidCredentials
+	case domainerr.CodeWrongPassword:
+		return errcode.ErrWrongPassword
+	case domainerr.CodeSamePassword:
+		return errcode.ErrSamePassword
 	case domainerr.CodeForbidden:
 		return errcode.ErrForbidden
 	case domainerr.CodeNotFound:

@@ -91,9 +91,9 @@ func (f *fakeAuthService) Logout(ctx context.Context, refreshToken string) *errc
 // ── fakeUserService ───────────────────────────────────────────────────────────
 
 type fakeUserService struct {
-	getProfileFn     func(ctx context.Context, userID string) (*userservice.ProfileResult, *errcode.Error)
-	updateProfileFn  func(ctx context.Context, userID string, in *userservice.UpdateProfileInput) (*userservice.ProfileResult, *errcode.Error)
-	changePasswordFn func(ctx context.Context, userID string, in *userservice.ChangePasswordInput) (bool, *errcode.Error)
+	getProfileFn     func(ctx context.Context, userID string) (*userservice.ProfileResult, error)
+	updateProfileFn  func(ctx context.Context, userID string, in *userservice.UpdateProfileInput) (*userservice.ProfileResult, error)
+	changePasswordFn func(ctx context.Context, userID string, in *userservice.ChangePasswordInput) (bool, error)
 }
 
 var _ userservice.Service = (*fakeUserService)(nil)
@@ -102,14 +102,14 @@ func defaultProfile(userID string) *userservice.ProfileResult {
 	return &userservice.ProfileResult{ID: userID, Nickname: "tester", Role: "user"}
 }
 
-func (f *fakeUserService) GetProfile(ctx context.Context, userID string) (*userservice.ProfileResult, *errcode.Error) {
+func (f *fakeUserService) GetProfile(ctx context.Context, userID string) (*userservice.ProfileResult, error) {
 	if f.getProfileFn != nil {
 		return f.getProfileFn(ctx, userID)
 	}
 	return defaultProfile(userID), nil
 }
 
-func (f *fakeUserService) UpdateProfile(ctx context.Context, userID string, in *userservice.UpdateProfileInput) (*userservice.ProfileResult, *errcode.Error) {
+func (f *fakeUserService) UpdateProfile(ctx context.Context, userID string, in *userservice.UpdateProfileInput) (*userservice.ProfileResult, error) {
 	if f.updateProfileFn != nil {
 		return f.updateProfileFn(ctx, userID, in)
 	}
@@ -123,7 +123,7 @@ func (f *fakeUserService) UpdateProfile(ctx context.Context, userID string, in *
 	return p, nil
 }
 
-func (f *fakeUserService) ChangePassword(ctx context.Context, userID string, in *userservice.ChangePasswordInput) (bool, *errcode.Error) {
+func (f *fakeUserService) ChangePassword(ctx context.Context, userID string, in *userservice.ChangePasswordInput) (bool, error) {
 	if f.changePasswordFn != nil {
 		return f.changePasswordFn(ctx, userID, in)
 	}

@@ -9,8 +9,8 @@ import (
 	"backend/internal/auth"
 	"backend/internal/repo"
 	baseservice "backend/internal/service"
+	"backend/internal/service/domainerr"
 	"backend/internal/session"
-	"backend/pkg/errcode"
 
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -40,12 +40,15 @@ type ChangePasswordInput struct {
 }
 
 // Service 定义用户模块业务入口（profile 相关）。
+//
+// 错误一律返回 domainerr（Code + cause），不感知 HTTP 状态码与 i18n；
+// 映射集中在 internal/http/errors.go（ADR 0004）。
 type Service interface {
-	GetProfile(ctx context.Context, userID string) (*ProfileResult, *errcode.Error)
-	UpdateProfile(ctx context.Context, userID string, in *UpdateProfileInput) (*ProfileResult, *errcode.Error)
+	GetProfile(ctx context.Context, userID string) (*ProfileResult, error)
+	UpdateProfile(ctx context.Context, userID string, in *UpdateProfileInput) (*ProfileResult, error)
 	// ChangePassword 修改密码。返回的 bool 表示「旧会话与 access token 是否已成功吊销」：
 	// 密码本身已落库，因此 Redis 异常时仍返回成功，但调用方需要据此提示用户/运维。
-	ChangePassword(ctx context.Context, userID string, in *ChangePasswordInput) (bool, *errcode.Error)
+	ChangePassword(ctx context.Context, userID string, in *ChangePasswordInput) (bool, error)
 }
 
 type userServiceImpl struct {
@@ -91,40 +94,40 @@ func WithRevokeSupport(rdb redis.UniversalClient, keyPrefix string, accessTTL ti
 	}
 }
 
-func (s *userServiceImpl) GetProfile(ctx context.Context, userID string) (*ProfileResult, *errcode.Error) {
-	id, e := baseservice.ParseUUID(userID)
-	if e != nil {
-		return nil, e
+func (s *userServiceImpl) GetProfile(ctx context.Context, userID string) (*ProfileResult, error) {
+	id, err := baseservice.ParseUUIDError(userID)
+	if err != nil {
+		return nil, err
 	}
 
 	user, err := s.users.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrNotFound
+			return nil, domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)
 		}
 		s.LogInternal(ctx, "GetProfile lookup user", err, baseservice.UserIDField(userID))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "get profile", err)
 	}
 
 	return toProfileResult(user), nil
 }
 
-func (s *userServiceImpl) UpdateProfile(ctx context.Context, userID string, in *UpdateProfileInput) (*ProfileResult, *errcode.Error) {
-	id, e := baseservice.ParseUUID(userID)
-	if e != nil {
-		return nil, e
+func (s *userServiceImpl) UpdateProfile(ctx context.Context, userID string, in *UpdateProfileInput) (*ProfileResult, error) {
+	id, err := baseservice.ParseUUIDError(userID)
+	if err != nil {
+		return nil, err
 	}
 	if in == nil {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "nil profile input")
 	}
 
 	user, err := s.users.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrNotFound
+			return nil, domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)
 		}
 		s.LogInternal(ctx, "UpdateProfile lookup user", err, baseservice.UserIDField(userID))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "update profile: lookup user", err)
 	}
 
 	nickname := user.Nickname
@@ -139,53 +142,53 @@ func (s *userServiceImpl) UpdateProfile(ctx context.Context, userID string, in *
 	updated, err := s.users.UpdateProfile(ctx, id, nickname, avatar)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrNotFound
+			return nil, domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)
 		}
 		s.LogInternal(ctx, "UpdateProfile update user", err, baseservice.UserIDField(userID))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "update profile: update user", err)
 	}
 	return toProfileResult(updated), nil
 }
 
-func (s *userServiceImpl) ChangePassword(ctx context.Context, userID string, in *ChangePasswordInput) (bool, *errcode.Error) {
+func (s *userServiceImpl) ChangePassword(ctx context.Context, userID string, in *ChangePasswordInput) (bool, error) {
 	if in == nil || in.OldPassword == "" || in.NewPassword == "" {
-		return false, errcode.ErrBadRequest
+		return false, domainerr.New(domainerr.CodeInvalidArgument, "old and new password are required")
 	}
 
-	id, e := baseservice.ParseUUID(userID)
-	if e != nil {
-		return false, e
+	id, err := baseservice.ParseUUIDError(userID)
+	if err != nil {
+		return false, err
 	}
 
 	user, err := s.users.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return false, errcode.ErrNotFound
+			return false, domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)
 		}
 		s.LogInternal(ctx, "ChangePassword lookup user", err, baseservice.UserIDField(userID))
-		return false, errcode.ErrInternal
+		return false, domainerr.Wrap(domainerr.CodeInternal, "change password: lookup user", err)
 	}
 
 	if user.PasswordHash == nil || *user.PasswordHash == "" {
-		return false, errcode.ErrInvalidCredentials
+		return false, domainerr.New(domainerr.CodeInvalidCredentials, "password login not available: no password set")
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(in.OldPassword)); err != nil {
-		return false, errcode.ErrWrongPassword
+		return false, domainerr.Wrap(domainerr.CodeWrongPassword, "old password mismatch", err)
 	}
 
 	if in.NewPassword == in.OldPassword {
-		return false, errcode.ErrSamePassword
+		return false, domainerr.New(domainerr.CodeSamePassword, "new password equals old password")
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.NewPassword), auth.PasswordHashCost)
 	if err != nil {
 		s.LogInternal(ctx, "ChangePassword hash new password", err, baseservice.UserIDField(userID))
-		return false, errcode.ErrInternal
+		return false, domainerr.Wrap(domainerr.CodeInternal, "change password: hash new password", err)
 	}
 
 	if _, err := s.users.UpdatePassword(ctx, id, string(hash)); err != nil {
 		s.LogInternal(ctx, "ChangePassword update password", err, baseservice.UserIDField(userID))
-		return false, errcode.ErrInternal
+		return false, domainerr.Wrap(domainerr.CodeInternal, "change password: update password", err)
 	}
 
 	// 改密后吊销该用户所有会话与旧 access token。

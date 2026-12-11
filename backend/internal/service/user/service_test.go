@@ -9,8 +9,8 @@ import (
 
 	"backend/internal/repo"
 	"backend/internal/session"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
@@ -86,8 +86,8 @@ func TestUpdateProfile_InvalidUserID(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
 	_, e := svc.UpdateProfile(context.Background(), "not-a-uuid", &UpdateProfileInput{Nickname: "x"})
-	if e == nil || e.Code != errcode.ErrBadRequest.Code {
-		t.Fatalf("expected ErrBadRequest, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
 }
 
@@ -98,8 +98,8 @@ func TestUpdateProfile_NilInput(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.UpdateProfile(context.Background(), id.String(), nil)
-	if e == nil || e.Code != errcode.ErrBadRequest.Code {
-		t.Fatalf("expected ErrBadRequest, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
 }
 
@@ -107,8 +107,8 @@ func TestUpdateProfile_UserNotFound(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
 	_, e := svc.UpdateProfile(context.Background(), uuid.New().String(), &UpdateProfileInput{Nickname: "x"})
-	if e == nil || e.Code != errcode.ErrNotFound.Code {
-		t.Fatalf("expected ErrNotFound, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
+		t.Fatalf("expected not_found, got %+v", e)
 	}
 }
 
@@ -118,8 +118,8 @@ func TestUpdateProfile_LookupInternalError(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.UpdateProfile(context.Background(), uuid.New().String(), &UpdateProfileInput{Nickname: "x"})
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal, got %+v", e)
 	}
 }
 
@@ -131,8 +131,8 @@ func TestUpdateProfile_UpdateInternalError(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Nickname: "x"})
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal, got %+v", e)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestUpdateProfile_UpdateReturnsNotFound(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Nickname: "x"})
-	if e == nil || e.Code != errcode.ErrNotFound.Code {
-		t.Fatalf("expected ErrNotFound, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
+		t.Fatalf("expected not_found, got %+v", e)
 	}
 }
 
@@ -169,8 +169,8 @@ func TestGetProfile_InvalidUserID(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
 	_, e := svc.GetProfile(context.Background(), "not-a-uuid")
-	if e == nil || e.Code != errcode.ErrBadRequest.Code {
-		t.Fatalf("expected ErrBadRequest, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
 }
 
@@ -178,8 +178,8 @@ func TestGetProfile_NotFound(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
 	_, e := svc.GetProfile(context.Background(), uuid.New().String())
-	if e == nil || e.Code != errcode.ErrNotFound.Code {
-		t.Fatalf("expected ErrNotFound, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
+		t.Fatalf("expected not_found, got %+v", e)
 	}
 }
 
@@ -189,8 +189,8 @@ func TestGetProfile_InternalError(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.GetProfile(context.Background(), uuid.New().String())
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal, got %+v", e)
 	}
 }
 
@@ -239,8 +239,8 @@ func TestChangePassword_NilOrEmptyInput(t *testing.T) {
 	}
 	for _, in := range cases {
 		_, e := svc.ChangePassword(context.Background(), id.String(), in)
-		if e == nil || e.Code != errcode.ErrBadRequest.Code {
-			t.Errorf("input=%+v: expected ErrBadRequest, got %+v", in, e)
+		if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+			t.Errorf("input=%+v: expected invalid_argument, got %+v", in, e)
 		}
 	}
 }
@@ -249,8 +249,8 @@ func TestChangePassword_InvalidUserID(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
 	_, e := svc.ChangePassword(context.Background(), "not-a-uuid", &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
-	if e == nil || e.Code != errcode.ErrBadRequest.Code {
-		t.Fatalf("expected ErrBadRequest, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
 }
 
@@ -258,8 +258,8 @@ func TestChangePassword_UserNotFound(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
 	_, e := svc.ChangePassword(context.Background(), uuid.New().String(), &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
-	if e == nil || e.Code != errcode.ErrNotFound.Code {
-		t.Fatalf("expected ErrNotFound, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
+		t.Fatalf("expected not_found, got %+v", e)
 	}
 }
 
@@ -269,8 +269,8 @@ func TestChangePassword_LookupInternalError(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.ChangePassword(context.Background(), uuid.New().String(), &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal, got %+v", e)
 	}
 }
 
@@ -282,8 +282,8 @@ func TestChangePassword_NoPasswordHashSet(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
-	if e == nil || e.Code != errcode.ErrInvalidCredentials.Code {
-		t.Fatalf("expected ErrInvalidCredentials, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
+		t.Fatalf("expected invalid_credentials, got %+v", e)
 	}
 }
 
@@ -295,8 +295,8 @@ func TestChangePassword_EmptyPasswordHashSet(t *testing.T) {
 	svc := New(fakeRepo)
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
-	if e == nil || e.Code != errcode.ErrInvalidCredentials.Code {
-		t.Fatalf("expected ErrInvalidCredentials, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
+		t.Fatalf("expected invalid_credentials, got %+v", e)
 	}
 }
 
@@ -311,8 +311,8 @@ func TestChangePassword_WrongOldPassword(t *testing.T) {
 		OldPassword: "WrongOld1",
 		NewPassword: "NewPass456",
 	})
-	if e == nil || e.Code != errcode.ErrWrongPassword.Code {
-		t.Fatalf("expected ErrWrongPassword, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeWrongPassword) {
+		t.Fatalf("expected wrong_password, got %+v", e)
 	}
 }
 
@@ -327,8 +327,8 @@ func TestChangePassword_SamePassword(t *testing.T) {
 		OldPassword: "SamePass123",
 		NewPassword: "SamePass123",
 	})
-	if e == nil || e.Code != errcode.ErrSamePassword.Code {
-		t.Fatalf("expected ErrSamePassword, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeSamePassword) {
+		t.Fatalf("expected same_password, got %+v", e)
 	}
 }
 
@@ -344,8 +344,8 @@ func TestChangePassword_UpdateInternalError(t *testing.T) {
 		OldPassword: "OldPass123",
 		NewPassword: "NewPass456",
 	})
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal, got %+v", e)
 	}
 }
 

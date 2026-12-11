@@ -333,8 +333,8 @@ func TestChangePassword_WeakNewPassword(t *testing.T) {
 
 func TestChangePassword_WrongOldPassword(t *testing.T) {
 	r, ts := newTestServer(t)
-	ts.user.changePasswordFn = func(context.Context, string, *userservice.ChangePasswordInput) (bool, *errcode.Error) {
-		return false, errcode.ErrWrongPassword
+	ts.user.changePasswordFn = func(context.Context, string, *userservice.ChangePasswordInput) (bool, error) {
+		return false, domainerr.New(domainerr.CodeWrongPassword, "old password mismatch")
 	}
 	w, body := doJSON(t, r, http.MethodPatch, "/api/v1/user/password", gin.H{
 		"old_password": "wrong",
@@ -346,7 +346,7 @@ func TestChangePassword_WrongOldPassword(t *testing.T) {
 func TestChangePassword_ReportsSessionRevocation(t *testing.T) {
 	for _, revoked := range []bool{true, false} {
 		r, ts := newTestServer(t)
-		ts.user.changePasswordFn = func(context.Context, string, *userservice.ChangePasswordInput) (bool, *errcode.Error) {
+		ts.user.changePasswordFn = func(context.Context, string, *userservice.ChangePasswordInput) (bool, error) {
 			return revoked, nil
 		}
 		w, body := doJSON(t, r, http.MethodPatch, "/api/v1/user/password", gin.H{

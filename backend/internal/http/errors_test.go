@@ -13,15 +13,18 @@ import (
 // internal/http/errors.go 里配映射，或在下面漏登记期望值，这条测试就会失败。
 func TestDomainErrcodeMapping(t *testing.T) {
 	want := map[domainerr.Code]*errcode.Error{
-		domainerr.CodeInvalidArgument: errcode.ErrBadRequest,
-		domainerr.CodeValidation:      errcode.ErrValidation,
-		domainerr.CodeUnauthenticated: errcode.ErrUnauthorized,
-		domainerr.CodeForbidden:       errcode.ErrForbidden,
-		domainerr.CodeNotFound:        errcode.ErrNotFound,
-		domainerr.CodeAlreadyExists:   errcode.ErrAlreadyExists,
-		domainerr.CodeTooManyRequests: errcode.ErrTooManyRequests,
-		domainerr.CodeUnavailable:     errcode.ErrServiceUnavailable,
-		domainerr.CodeInternal:        errcode.ErrInternal,
+		domainerr.CodeInvalidArgument:    errcode.ErrBadRequest,
+		domainerr.CodeValidation:         errcode.ErrValidation,
+		domainerr.CodeUnauthenticated:    errcode.ErrUnauthorized,
+		domainerr.CodeInvalidCredentials: errcode.ErrInvalidCredentials,
+		domainerr.CodeWrongPassword:      errcode.ErrWrongPassword,
+		domainerr.CodeSamePassword:       errcode.ErrSamePassword,
+		domainerr.CodeForbidden:          errcode.ErrForbidden,
+		domainerr.CodeNotFound:           errcode.ErrNotFound,
+		domainerr.CodeAlreadyExists:      errcode.ErrAlreadyExists,
+		domainerr.CodeTooManyRequests:    errcode.ErrTooManyRequests,
+		domainerr.CodeUnavailable:        errcode.ErrServiceUnavailable,
+		domainerr.CodeInternal:           errcode.ErrInternal,
 	}
 
 	covered := make(map[domainerr.Code]bool, len(want))

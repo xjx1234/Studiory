@@ -21,6 +21,13 @@ const (
 	CodeInvalidArgument Code = "invalid_argument"
 	CodeValidation      Code = "validation"
 	CodeUnauthenticated Code = "unauthenticated"
+
+	// 账号/凭据语义（ADR 0004）：与对外 wire 错误一一对应。
+	// 两个「同一业务码、不同文案」的历史变体也按领域条件命名，不复用通用码。
+	CodeInvalidCredentials Code = "invalid_credentials"
+	CodeWrongPassword      Code = "wrong_password"
+	CodeSamePassword       Code = "same_password"
+
 	CodeForbidden       Code = "forbidden"
 	CodeNotFound        Code = "not_found"
 	CodeAlreadyExists   Code = "already_exists"
@@ -37,6 +44,9 @@ var AllCodes = []Code{
 	CodeInvalidArgument,
 	CodeValidation,
 	CodeUnauthenticated,
+	CodeInvalidCredentials,
+	CodeWrongPassword,
+	CodeSamePassword,
 	CodeForbidden,
 	CodeNotFound,
 	CodeAlreadyExists,
