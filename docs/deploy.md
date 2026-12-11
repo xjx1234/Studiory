@@ -88,6 +88,7 @@ make run
 | `OAUTH_APPLE_CLIENT_ID` | 启用 apple 登录时必填 |
 | `OAUTH_WECHAT_APP_ID` | 启用 wechat 登录时必填 |
 | `METRICS_TOKEN` | `METRICS_ENABLED=true` 时必填（`/metrics` bearer token） |
+| `TRACING_*` | 可选；启用后 `TRACING_ENDPOINT`/`TRACING_SERVICE_NAME` 必填，`TRACING_SAMPLE_RATIO` 须在 `(0,1]`；内网明文 collector（`TRACING_INSECURE=true`）启动打 Warn，详见 [tracing.md](tracing.md) |
 | `AUTH_REDIS_FAIL_OPEN` | 生产默认 `false`（安全优先）；可用性优先可设为 `true` |
 | `CORS_ALLOW_ORIGINS` | 至少配置一个来源；`CORS_ALLOW_CREDENTIALS=true` 时不能包含 `*` |
 | `REDIS_KEY_PREFIX` | 不能为空，不能含冒号或空白 |
@@ -507,7 +508,7 @@ kubectl apply -f deploy/k8s/service-monitor.yaml
 
 | 来源 | 文件 | 存放内容 | 更新方式 |
 |------|------|----------|----------|
-| **ConfigMap** | [`configmap.yaml`](../deploy/k8s/configmap.yaml) | 非敏感配置：`APP_ENV`、`LOG_FORMAT`、`CORS_ALLOW_ORIGINS`、`RATE_LIMIT_*`、`SERVER_TRUSTED_PROXIES` 等 | `kubectl apply -f` |
+| **ConfigMap** | [`configmap.yaml`](../deploy/k8s/configmap.yaml) | 非敏感配置：`APP_ENV`、`LOG_FORMAT`、`CORS_ALLOW_ORIGINS`、`RATE_LIMIT_*`、`SERVER_TRUSTED_PROXIES`、`TRACING_*` 等 | `kubectl apply -f` |
 | **Secret** | [`secret.example.yaml`](../deploy/k8s/secret.example.yaml) | 敏感信息：`DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`METRICS_TOKEN`、`OAUTH_*` 等 | 复制为 `secret.yaml` 编辑后 apply |
 
 ```bash

@@ -130,6 +130,7 @@ backend/migrations/<next>_orders.down.sql
 - Redis pool：`redis.pool_size`
 - Redis key 前缀：`redis.key_prefix`
 - 日志：`log.level`、`log.format`（字段规范见 [logging.md](logging.md)）
+- 分布式追踪：`tracing.*`（traces-only，见 [tracing.md](tracing.md) 与 [ADR 0005](adr/0005-otel-tracing.md)）
 - 限流：`rate_limit.per_minute`（IP）、`rate_limit.user_per_minute`（已鉴权 user_id）、`rate_limit.auth_per_minute`（登录/注册按 IP，独立桶）
 - CORS：`cors.allow_origins`、`cors.allow_credentials`
 - Auth 固定验证码：`auth.mock_code_enabled`
@@ -236,7 +237,10 @@ Redis 键说明见 [redis-keys.md](redis-keys.md) 第 2、7 节。
 
 ## 中间件顺序
 
-`RequestID` → `Metrics` → `SecurityHeaders` → `I18n` → `Zap` → `Recovery` → `Safe` → `Timeout` → `CORS` → `RateLimit(IP)` → 路由级 `Auth` → `RateLimit(user_id)` → `RequireRole`。
+`RequestID` → `Tracing(可选)` → `Metrics` → `SecurityHeaders` → `I18n` → `Zap` → `Recovery` → `Safe` → `Timeout` → `CORS` → `RateLimit(IP)` → 路由级 `Auth` → `RateLimit(user_id)` → `RequireRole`。
+
+`Tracing` 只在 `tracing.enabled=true` 时挂载，位置紧跟 `RequestID`：span 必须先于访问日志与业务中间件建立，
+日志才能从 ctx 读到 `trace_id`/`span_id`（见 [tracing.md](tracing.md)）。
 
 `Timeout`（`app.request_timeout`，默认 5s）为每个请求挂上 ctx 超时：ctx 透传到 pgx / go-redis，阻塞查询会随超时退出；
 `resp.Fail` 在 ctx 已超时时统一改写为 503，避免把“依赖超时”误报成 500。它位于访问日志之内、业务中间件之外，

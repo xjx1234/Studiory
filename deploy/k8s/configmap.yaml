@@ -59,6 +59,15 @@ data:
   # Metrics：/metrics 需要 Bearer token，对应 Secret 里的 METRICS_TOKEN
   METRICS_ENABLED: "true"
 
+  # 分布式追踪（可选，默认关闭）。开启前确认 OTLP/HTTP collector 可达；
+  # endpoint 支持 host:port（由 insecure 决定 TLS）或完整 URL（scheme 决定 TLS）。
+  # 语义、采样与安全约束见 docs/tracing.md 与 docs/adr/0005-otel-tracing.md。
+  TRACING_ENABLED: "false"
+  # TRACING_SERVICE_NAME: "studiory-api"
+  # TRACING_ENDPOINT: "otel-collector.observability.svc:4318"
+  # TRACING_INSECURE: "true"
+  # TRACING_SAMPLE_RATIO: "0.1"
+
   # CORS（按实际前端域名修改，敏感度低但非默认值）
   CORS_ALLOW_ORIGINS: "https://your-frontend.example.com"
   CORS_ALLOW_CREDENTIALS: "true"

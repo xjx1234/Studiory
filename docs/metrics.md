@@ -3,6 +3,9 @@
 应用在 `/metrics` 暴露 Prometheus 文本格式指标。应用只输出**原始指标**（计数器 / 直方图 / Gauge），
 QPS、P99、错误率等由 Prometheus / Grafana 用 PromQL 派生。
 
+分布式追踪与本指标并行存在（traces-only）：本服务**不通过 OTel 导出 metrics/logs**，
+详见 [tracing.md](tracing.md)。
+
 ## 开关与安全
 
 由 `metrics.enabled` 控制（环境变量 `METRICS_ENABLED`），默认 `true`。

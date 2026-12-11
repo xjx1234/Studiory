@@ -20,6 +20,8 @@ log:
 |------|------|------|------|
 | `request_id` | string | `gin-contrib/requestid` | 单次 HTTP 请求唯一 ID；响应 JSON 与 `X-Request-Id` 头一致 |
 | `user_id` | string | JWT `uid` / Auth 中间件 | 已鉴权请求的用户 UUID；未登录请求省略 |
+| `trace_id` | string | OTel span context | 启用追踪时出现：一次分布式调用的追踪 ID（未采样也有） |
+| `span_id` | string | OTel span context | 启用追踪时出现：当前 span 的 ID |
 | `method` | string | ginzap | HTTP 方法 |
 | `path` | string | ginzap | 请求路径（不含 query） |
 | `status` | int | ginzap | HTTP 状态码 |
@@ -33,18 +35,22 @@ log:
 2. **JSON 响应体**的 `request_id` 与访问日志中的 `request_id` 相同（见 `pkg/resp`）。
 3. **已鉴权路由**（`/api/v1/user/*`、`/api/v1/admin/*`）的访问日志自动附带 `user_id`。
 4. **未鉴权路由**（`/api/v1/auth/*`、`/health` 等）仅有 `request_id`，不含 `user_id`。
+5. **启用追踪**（`TRACING_ENABLED=true`）后，访问日志与 service 日志都附带
+   `trace_id`/`span_id`；即使该 trace 未被采样（不导出 span），`trace_id` 仍会出现在日志中。
 
 ## HTTP 访问日志
 
 由 `gin-contrib/zap` 中间件输出，每条请求一行，在 handler 执行完毕后记录。
 
-实现：`internal/http/middleware/access_log_fields.go` 通过 `GinzapWithConfig.Context` 注入 `request_id` / `user_id`。
+实现：`internal/http/middleware/access_log_fields.go` 通过 `GinzapWithConfig.Context` 注入
+`request_id` / `user_id` / `trace_id` / `span_id`。
 
 ## service 层内部错误日志
 
 `service.LogSupport.LogInternal(ctx, op, err, fields...)` 会从 `ctx` 取 `request_id`（由
 `middleware.RequestID` 注入，键定义在 `pkg/reqid`）并作为结构化字段输出，因此同一次请求的
 「HTTP 访问日志」与「DB/Redis 内部错误日志」可以用同一个 `request_id` 串起来。
+启用追踪时，`LogInternal` 还会从 ctx 的 span 追加 `trace_id`/`span_id`。
 ctx 中没有 request_id（如后台任务、单元测试）时该字段自动省略。
 
 开发环境（console）示例：
@@ -87,9 +93,10 @@ s.LogInternal("ChangePassword update password", err,
 | 能力 | 文档 |
 |------|------|
 | Prometheus 指标 | [metrics.md](metrics.md) |
-| 分布式追踪（OpenTelemetry） | 尚未接入，后续 trace_id 可与 `request_id` 并存 |
+| 分布式追踪（OpenTelemetry） | [tracing.md](tracing.md)：trace_id/span_id 与 request_id 并存 |
 
-排障建议：先用响应中的 `request_id` 在日志系统检索完整请求链，再按 `user_id` 查看该用户近期行为。
+排障建议：先用响应中的 `request_id` 在日志系统检索完整请求链，再按 `user_id` 查看该用户近期行为；
+启用追踪时可用同一 `trace_id` 在追踪后端查看 HTTP→DB→Redis 的耗时分解。
 
 ## 涉及文件
 
