@@ -33,7 +33,7 @@ T2-8 重估结论（记于 ADR 0002 修订）：bunstore 侧机制成本低—�
 
 2. **before/after 在事务内锁后读取（修复 stale-before 竞态）**
    - `UserRepo.UpdateRole`/`UpdateStatus` 返回值改为 `(*repo.UserChange, error)`（`UserChange{Before, After *repo.User}`）；before 在管理锁之后、更新之前读取，after 沿用统一写路径的 Exec 后回查（ADR 0002 决策 3）。
-   - 仓储内锁序（唯一全局顺序）：(1) `lockActiveAdminIDs` 按 id 锁定全部 active admin；(2) 目标行不在批次锁集合内时，按 id `SELECT ... FOR UPDATE` 锁定后读 before；(3) 更新 → 回查 after。目标是 active admin 时第 (2) 步免锁（批次锁已覆盖该行）。
+   - 仓储内锁序（唯一全局顺序）：(1) `lockActiveAdminIDs` 按 id 锁定全部 active admin；(2) 按 id 对目标行 `SELECT ... FOR UPDATE` 锁定后读 before；(3) 更新 → 回查 after。目标是 active admin 时，第 (2) 步是同事务内的可重入加锁（该行已在批次锁内，不新增等待）——实现统一走 FOR UPDATE，不做「是否已在集合内」的分支，语义等价且少一条路径。
    - 为什么 before 不能由 service 读：service 的任何预读都发生在批次锁之前，竞态原样保留；若改为 service 先锁目标行再调仓储，锁序变成「目标行 → 批次锁」，交叉管理操作（管理员 A 改 B、B 改 A）各持对方目标行再等批次锁，PG 无重试兜底，40P01 直接 500。锁序只能收在仓储内部、批次锁在前；批次锁之后目标行再加锁是安全的——现有其他写路径（资料/密码/OAuth 绑定）都只锁单行且从不持有批次锁，不与本锁序成环。
    - service 删除事务外 `GetByID` 预读；404 由锁内读取的 `ErrNotFound` 决定，错误码不变。`ErrLastAdmin` 守卫语义不变：先锁全量防止并发出现第二个 active admin，再判目标是否最后一个。
    - no-op 更新（值未变化）仍产生 before==after 的审计记录，与现状一致。
