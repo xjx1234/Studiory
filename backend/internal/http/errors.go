@@ -35,12 +35,16 @@ func domainErrcode(err error) *errcode.Error {
 		return errcode.ErrWrongPassword
 	case domainerr.CodeSamePassword:
 		return errcode.ErrSamePassword
+	case domainerr.CodeCannotModifySelf:
+		return errcode.ErrCannotModifySelf
 	case domainerr.CodeForbidden:
 		return errcode.ErrForbidden
 	case domainerr.CodeNotFound:
 		return errcode.ErrNotFound
 	case domainerr.CodeAlreadyExists:
 		return errcode.ErrAlreadyExists
+	case domainerr.CodeLastAdmin:
+		return errcode.ErrLastAdmin
 	case domainerr.CodeTooManyRequests:
 		return errcode.ErrTooManyRequests
 	case domainerr.CodeUnavailable:

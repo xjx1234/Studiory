@@ -40,7 +40,7 @@ func (h *AdminUserHandler) List(c *gin.Context) {
 
 	list, e := h.svc.ListUsers(c.Request.Context(), in, page)
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 	resp.OK(c, list)
@@ -55,7 +55,7 @@ func (h *AdminUserHandler) Get(c *gin.Context) {
 
 	item, e := h.svc.GetUser(c.Request.Context(), param.ID)
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 	resp.OK(c, item)
@@ -80,7 +80,7 @@ func (h *AdminUserHandler) UpdateRole(c *gin.Context) {
 
 	item, e := h.svc.UpdateRole(c.Request.Context(), actingUserID, param.ID, req.Role)
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 	resp.OK(c, item)
@@ -105,7 +105,7 @@ func (h *AdminUserHandler) SetStatus(c *gin.Context) {
 
 	item, e := h.svc.SetStatus(c.Request.Context(), actingUserID, param.ID, req.Status)
 	if e != nil {
-		resp.Fail(c, e)
+		failDomain(c, e)
 		return
 	}
 	resp.OK(c, item)

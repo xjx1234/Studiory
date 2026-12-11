@@ -11,8 +11,8 @@ import (
 
 	"backend/internal/repo"
 	baseservice "backend/internal/service"
+	"backend/internal/service/domainerr"
 	"backend/internal/session"
-	"backend/pkg/errcode"
 	"backend/pkg/pagination"
 
 	"github.com/google/uuid"
@@ -60,11 +60,14 @@ type ListInput struct {
 }
 
 // Service 定义后台用户管理业务入口。
+//
+// 错误一律返回 domainerr（Code + cause），不感知 HTTP 状态码与 i18n；
+// 映射集中在 internal/http/errors.go（ADR 0004）。
 type Service interface {
-	ListUsers(ctx context.Context, in ListInput, page pagination.Query) (pagination.List[UserItem], *errcode.Error)
-	GetUser(ctx context.Context, userID string) (*UserItem, *errcode.Error)
-	UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*UserItem, *errcode.Error)
-	SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*UserItem, *errcode.Error)
+	ListUsers(ctx context.Context, in ListInput, page pagination.Query) (pagination.List[UserItem], error)
+	GetUser(ctx context.Context, userID string) (*UserItem, error)
+	UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*UserItem, error)
+	SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*UserItem, error)
 }
 
 // AuditObserver 记录审计写入失败，用于指标与告警（由 metrics 包实现）。
@@ -133,17 +136,17 @@ func WithRevokeSupport(rdb redis.UniversalClient, keyPrefix string, accessTTL ti
 	}
 }
 
-func (s *adminServiceImpl) ListUsers(ctx context.Context, in ListInput, page pagination.Query) (pagination.List[UserItem], *errcode.Error) {
+func (s *adminServiceImpl) ListUsers(ctx context.Context, in ListInput, page pagination.Query) (pagination.List[UserItem], error) {
 	var empty pagination.List[UserItem]
 
 	if in.Status != "" && !isValidStatus(in.Status) {
-		return empty, errcode.ErrBadRequest
+		return empty, domainerr.New(domainerr.CodeInvalidArgument, "invalid status filter")
 	}
 
 	total, err := s.users.Count(ctx, in.Keyword, in.Status)
 	if err != nil {
 		s.LogInternal(ctx, "ListUsers count", err)
-		return empty, errcode.ErrInternal
+		return empty, domainerr.Wrap(domainerr.CodeInternal, "list users: count", err)
 	}
 
 	rows, err := s.users.List(ctx, &repo.ListUsersParams{
@@ -154,7 +157,7 @@ func (s *adminServiceImpl) ListUsers(ctx context.Context, in ListInput, page pag
 	})
 	if err != nil {
 		s.LogInternal(ctx, "ListUsers list", err)
-		return empty, errcode.ErrInternal
+		return empty, domainerr.Wrap(domainerr.CodeInternal, "list users", err)
 	}
 
 	items := make([]UserItem, 0, len(rows))
@@ -164,47 +167,47 @@ func (s *adminServiceImpl) ListUsers(ctx context.Context, in ListInput, page pag
 	return pagination.NewList(items, page, total), nil
 }
 
-func (s *adminServiceImpl) GetUser(ctx context.Context, userID string) (*UserItem, *errcode.Error) {
-	id, e := baseservice.ParseUUID(userID)
-	if e != nil {
-		return nil, e
+func (s *adminServiceImpl) GetUser(ctx context.Context, userID string) (*UserItem, error) {
+	id, err := baseservice.ParseUUIDError(userID)
+	if err != nil {
+		return nil, err
 	}
 
 	user, err := s.users.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errcode.ErrNotFound
+			return nil, domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)
 		}
 		s.LogInternal(ctx, "GetUser lookup", err, baseservice.UserIDField(userID))
-		return nil, errcode.ErrInternal
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "get user", err)
 	}
 
 	item := toUserItem(user)
 	return &item, nil
 }
 
-func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*UserItem, *errcode.Error) {
+func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*UserItem, error) {
 	if !isValidRole(role) {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "invalid role")
 	}
-	id, e := baseservice.ParseUUID(targetUserID)
-	if e != nil {
-		return nil, e
+	id, err := baseservice.ParseUUIDError(targetUserID)
+	if err != nil {
+		return nil, err
 	}
 	// 不允许管理员修改自己的角色，避免自我降权后失去管理入口。
 	// 使用 EqualFold 防止 UUID 大小写差异绕过保护。
 	if strings.EqualFold(actingUserID, targetUserID) {
-		return nil, errcode.ErrCannotModifySelf
+		return nil, domainerr.New(domainerr.CodeCannotModifySelf, "cannot change own role")
 	}
-	actorID, e := s.parseActor(ctx, actingUserID)
-	if e != nil {
-		return nil, e
+	actorID, err := s.parseActor(ctx, actingUserID)
+	if err != nil {
+		return nil, err
 	}
 
 	// 变更与审计同事务（ADR 0003）：审计写失败即回滚，接口返回 500。
 	// before 来自事务内锁定读，不再有事务外预读被并发改走的窗口。
 	var change *repo.UserChange
-	err := s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
+	err = s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
 		c, err := users.UpdateRole(ctx, id, role)
 		if err != nil {
 			return err
@@ -234,27 +237,27 @@ func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetU
 	return &item, nil
 }
 
-func (s *adminServiceImpl) SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*UserItem, *errcode.Error) {
+func (s *adminServiceImpl) SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*UserItem, error) {
 	if !isValidStatus(status) {
-		return nil, errcode.ErrBadRequest
+		return nil, domainerr.New(domainerr.CodeInvalidArgument, "invalid status")
 	}
-	id, e := baseservice.ParseUUID(targetUserID)
-	if e != nil {
-		return nil, e
+	id, err := baseservice.ParseUUIDError(targetUserID)
+	if err != nil {
+		return nil, err
 	}
 	// 不允许管理员禁用自己，避免把自己锁在系统外。
 	// 使用 EqualFold 防止 UUID 大小写差异绕过保护。
 	if strings.EqualFold(actingUserID, targetUserID) && status == repo.StatusDisabled {
-		return nil, errcode.ErrCannotModifySelf
+		return nil, domainerr.New(domainerr.CodeCannotModifySelf, "cannot disable own account")
 	}
-	actorID, e := s.parseActor(ctx, actingUserID)
-	if e != nil {
-		return nil, e
+	actorID, err := s.parseActor(ctx, actingUserID)
+	if err != nil {
+		return nil, err
 	}
 
 	// 变更与审计同事务（ADR 0003），语义与 UpdateRole 一致。
 	var change *repo.UserChange
-	err := s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
+	err = s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
 		c, err := users.UpdateStatus(ctx, id, status)
 		if err != nil {
 			return err
@@ -309,14 +312,14 @@ func (s *adminServiceImpl) revokeAccessTokens(ctx context.Context, userID string
 
 // parseActor 在开启事务前解析操作者 ID：审计不允许出现 operator 缺失的变更，
 // 解析失败直接拒绝操作（不写审计、不动业务数据）。
-func (s *adminServiceImpl) parseActor(ctx context.Context, actingUserID string) (uuid.UUID, *errcode.Error) {
+func (s *adminServiceImpl) parseActor(ctx context.Context, actingUserID string) (uuid.UUID, error) {
 	actorID, err := uuid.Parse(baseservice.CanonicalUserID(actingUserID))
 	if err != nil {
 		s.observeAuditWriteFailed(auditFailInvalidActor)
 		s.LogInternal(ctx, "invalid actor id", err,
 			baseservice.ActorUserIDField(actingUserID),
 		)
-		return uuid.Nil, errcode.ErrInternal
+		return uuid.Nil, domainerr.Wrap(domainerr.CodeInternal, "invalid actor id", err)
 	}
 	return actorID, nil
 }
@@ -350,26 +353,26 @@ func writeAudit(ctx context.Context, audit repo.AdminAuditRepo, actorID, targetI
 // mapTxError 把事务执行错误映射为对外错误码。
 // ErrNotFound/ErrLastAdmin 是业务拒绝，不上报审计失败指标；
 // errAuditWrite 表示审计失败已回滚变更（fail-closed），上报一次 create_failed 并返回 500。
-func (s *adminServiceImpl) mapTxError(ctx context.Context, op string, err error, targetUserID, actingUserID string) *errcode.Error {
+func (s *adminServiceImpl) mapTxError(ctx context.Context, op string, err error, targetUserID, actingUserID string) error {
 	switch {
 	case errors.Is(err, repo.ErrNotFound):
-		return errcode.ErrNotFound
+		return domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)
 	case errors.Is(err, repo.ErrLastAdmin):
 		// 守卫在仓储层事务内完成：锁定全部 active admin 后再检查/更新。
-		return errcode.ErrLastAdmin
+		return domainerr.Wrap(domainerr.CodeLastAdmin, "last active admin", err)
 	case errors.Is(err, errAuditWrite):
 		s.observeAuditWriteFailed(auditFailCreate)
 		s.LogInternal(ctx, op+": audit write failed, change rolled back", err,
 			baseservice.UserIDField(targetUserID),
 			baseservice.ActorUserIDField(actingUserID),
 		)
-		return errcode.ErrInternal
+		return domainerr.Wrap(domainerr.CodeInternal, op+": audit write failed", err)
 	}
 	s.LogInternal(ctx, op, err,
 		baseservice.UserIDField(targetUserID),
 		baseservice.ActorUserIDField(actingUserID),
 	)
-	return errcode.ErrInternal
+	return domainerr.Wrap(domainerr.CodeInternal, op, err)
 }
 
 // observeAuditWriteFailed 上报审计失败指标；metrics 关闭时 observer 为 nil。

@@ -9,8 +9,8 @@ import (
 
 	"backend/internal/repo"
 	"backend/internal/session"
+	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
-	"backend/pkg/errcode"
 	"backend/pkg/pagination"
 
 	"github.com/alicebob/miniredis/v2"
@@ -120,16 +120,16 @@ func TestListUsers_StatusFilter(t *testing.T) {
 func TestListUsers_InvalidStatus(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 	_, e := svc.ListUsers(context.Background(), ListInput{Status: "bogus"}, page(1, 20))
-	if e == nil || e.Code != errcode.ErrBadRequest.Code {
-		t.Fatalf("expected ErrBadRequest, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
 }
 
 func TestGetUser_NotFound(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 	_, e := svc.GetUser(context.Background(), uuid.New().String())
-	if e == nil || e.Code != errcode.ErrNotFound.Code {
-		t.Fatalf("expected ErrNotFound, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
+		t.Fatalf("expected not_found, got %+v", e)
 	}
 }
 
@@ -156,8 +156,8 @@ func TestUpdateRole_Success(t *testing.T) {
 func TestUpdateRole_InvalidRole(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 	_, e := svc.UpdateRole(context.Background(), uuid.New().String(), uuid.New().String(), "superuser")
-	if e == nil || e.Code != errcode.ErrBadRequest.Code {
-		t.Fatalf("expected ErrBadRequest, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
 }
 
@@ -167,8 +167,8 @@ func TestUpdateRole_CannotModifySelf(t *testing.T) {
 	svc := New(r)
 
 	_, e := svc.UpdateRole(context.Background(), self.ID.String(), self.ID.String(), repo.RoleUser)
-	if e == nil || e.Code != errcode.ErrCannotModifySelf.Code {
-		t.Fatalf("expected ErrCannotModifySelf, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeCannotModifySelf) {
+		t.Fatalf("expected cannot_modify_self, got %+v", e)
 	}
 }
 
@@ -180,8 +180,8 @@ func TestUpdateRole_NoRunnerFailsLoud(t *testing.T) {
 	svc := New(r)
 
 	_, e := svc.UpdateRole(context.Background(), uuid.New().String(), target.ID.String(), repo.RoleAdmin)
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal, got %+v", e)
 	}
 	if target.Role != repo.RoleUser {
 		t.Fatal("role changed despite missing tx runner")
@@ -298,8 +298,8 @@ func TestSetStatus_CannotDisableSelf(t *testing.T) {
 	svc := New(r)
 
 	_, e := svc.SetStatus(context.Background(), self.ID.String(), self.ID.String(), repo.StatusDisabled)
-	if e == nil || e.Code != errcode.ErrCannotModifySelf.Code {
-		t.Fatalf("expected ErrCannotModifySelf, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeCannotModifySelf) {
+		t.Fatalf("expected cannot_modify_self, got %+v", e)
 	}
 }
 
@@ -323,8 +323,8 @@ func TestUpdateRole_RejectsDemotingLastAdmin(t *testing.T) {
 	svc, runner, _ := newSvc(r, WithAuditObserver(obs))
 
 	_, e := svc.UpdateRole(context.Background(), uuid.New().String(), admin.ID.String(), repo.RoleUser)
-	if e == nil || e.Code != errcode.ErrLastAdmin.Code {
-		t.Fatalf("expected ErrLastAdmin, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeLastAdmin) {
+		t.Fatalf("expected last_admin, got %+v", e)
 	}
 	if admin.Role != repo.RoleAdmin {
 		t.Fatal("role was changed despite the guard")
@@ -360,8 +360,8 @@ func TestSetStatus_RejectsDisablingLastAdmin(t *testing.T) {
 	svc, _, _ := newSvc(r)
 
 	_, e := svc.SetStatus(context.Background(), uuid.New().String(), admin.ID.String(), repo.StatusDisabled)
-	if e == nil || e.Code != errcode.ErrLastAdmin.Code {
-		t.Fatalf("expected ErrLastAdmin, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeLastAdmin) {
+		t.Fatalf("expected last_admin, got %+v", e)
 	}
 	if admin.Status != repo.StatusActive {
 		t.Fatal("status was changed despite the guard")
@@ -434,8 +434,8 @@ func TestSetStatus_AuditFailureRollsBack(t *testing.T) {
 	audit.Err = errors.New("audit db is down")
 
 	_, e := svc.SetStatus(context.Background(), operator.ID.String(), target.ID.String(), repo.StatusDisabled)
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal (fail-closed), got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal (fail-closed), got %+v", e)
 	}
 	if got := r.Users[target.ID].Status; got != repo.StatusActive {
 		t.Fatalf("status after rollback = %q, want active", got)
@@ -493,8 +493,8 @@ func TestUpdateRole_InvalidActorRejectedBeforeTx(t *testing.T) {
 	svc, runner, audit := newSvc(r, WithAuditObserver(obs), WithRevokeSupport(rdb, "test", time.Hour))
 
 	_, e := svc.UpdateRole(context.Background(), "not-a-uuid", target.ID.String(), repo.RoleAdmin)
-	if e == nil || e.Code != errcode.ErrInternal.Code {
-		t.Fatalf("expected ErrInternal, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal, got %+v", e)
 	}
 	if runner.Calls != 0 {
 		t.Fatalf("tx calls = %d, want 0 (rejected before tx)", runner.Calls)
@@ -521,8 +521,8 @@ func TestUpdateRole_TargetNotFoundNoAuditMetric(t *testing.T) {
 	svc, runner, audit := newSvc(r, WithAuditObserver(obs))
 
 	_, e := svc.UpdateRole(context.Background(), uuid.New().String(), uuid.New().String(), repo.RoleAdmin)
-	if e == nil || e.Code != errcode.ErrNotFound.Code {
-		t.Fatalf("expected ErrNotFound, got %+v", e)
+	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
+		t.Fatalf("expected not_found, got %+v", e)
 	}
 	if runner.Calls != 1 {
 		t.Fatalf("tx calls = %d, want 1 (404 decided inside tx)", runner.Calls)

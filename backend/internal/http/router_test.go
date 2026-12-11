@@ -447,8 +447,8 @@ func TestAdminListUsers_AsUserForbidden(t *testing.T) {
 
 func TestAdminGetUser_NotFound(t *testing.T) {
 	r, ts := newTestServer(t)
-	ts.admin.getFn = func(context.Context, string) (*adminservice.UserItem, *errcode.Error) {
-		return nil, errcode.ErrNotFound
+	ts.admin.getFn = func(context.Context, string) (*adminservice.UserItem, error) {
+		return nil, domainerr.New(domainerr.CodeNotFound, "user not found")
 	}
 	w, body := doJSON(t, r, http.MethodGet,
 		"/api/v1/admin/users/11111111-1111-1111-1111-111111111111", nil, authHeaders(repo.RoleAdmin)...)
@@ -489,9 +489,9 @@ func TestAdminSetStatus_InvalidStatus(t *testing.T) {
 
 func TestAdminSetStatus_CannotDisableSelf(t *testing.T) {
 	r, ts := newTestServer(t)
-	ts.admin.setStatusFn = func(_ context.Context, acting, target, status string) (*adminservice.UserItem, *errcode.Error) {
+	ts.admin.setStatusFn = func(_ context.Context, acting, target, status string) (*adminservice.UserItem, error) {
 		if acting == target && status == repo.StatusDisabled {
-			return nil, errcode.ErrCannotModifySelf
+			return nil, domainerr.New(domainerr.CodeCannotModifySelf, "cannot disable own account")
 		}
 		return &adminservice.UserItem{ID: target, Status: status}, nil
 	}

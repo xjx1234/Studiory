@@ -27,10 +27,12 @@ const (
 	CodeInvalidCredentials Code = "invalid_credentials"
 	CodeWrongPassword      Code = "wrong_password"
 	CodeSamePassword       Code = "same_password"
+	CodeCannotModifySelf   Code = "cannot_modify_self"
 
 	CodeForbidden       Code = "forbidden"
 	CodeNotFound        Code = "not_found"
 	CodeAlreadyExists   Code = "already_exists"
+	CodeLastAdmin       Code = "last_admin"
 	CodeTooManyRequests Code = "too_many_requests"
 	CodeUnavailable     Code = "unavailable"
 	CodeInternal        Code = "internal"
@@ -47,9 +49,11 @@ var AllCodes = []Code{
 	CodeInvalidCredentials,
 	CodeWrongPassword,
 	CodeSamePassword,
+	CodeCannotModifySelf,
 	CodeForbidden,
 	CodeNotFound,
 	CodeAlreadyExists,
+	CodeLastAdmin,
 	CodeTooManyRequests,
 	CodeUnavailable,
 	CodeInternal,

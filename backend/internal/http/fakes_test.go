@@ -133,36 +133,36 @@ func (f *fakeUserService) ChangePassword(ctx context.Context, userID string, in 
 // ── fakeAdminService ──────────────────────────────────────────────────────────
 
 type fakeAdminService struct {
-	listFn       func(ctx context.Context, in adminservice.ListInput, page pagination.Query) (pagination.List[adminservice.UserItem], *errcode.Error)
-	getFn        func(ctx context.Context, userID string) (*adminservice.UserItem, *errcode.Error)
-	updateRoleFn func(ctx context.Context, actingUserID, targetUserID, role string) (*adminservice.UserItem, *errcode.Error)
-	setStatusFn  func(ctx context.Context, actingUserID, targetUserID, status string) (*adminservice.UserItem, *errcode.Error)
+	listFn       func(ctx context.Context, in adminservice.ListInput, page pagination.Query) (pagination.List[adminservice.UserItem], error)
+	getFn        func(ctx context.Context, userID string) (*adminservice.UserItem, error)
+	updateRoleFn func(ctx context.Context, actingUserID, targetUserID, role string) (*adminservice.UserItem, error)
+	setStatusFn  func(ctx context.Context, actingUserID, targetUserID, status string) (*adminservice.UserItem, error)
 }
 
 var _ adminservice.Service = (*fakeAdminService)(nil)
 
-func (f *fakeAdminService) ListUsers(ctx context.Context, in adminservice.ListInput, page pagination.Query) (pagination.List[adminservice.UserItem], *errcode.Error) {
+func (f *fakeAdminService) ListUsers(ctx context.Context, in adminservice.ListInput, page pagination.Query) (pagination.List[adminservice.UserItem], error) {
 	if f.listFn != nil {
 		return f.listFn(ctx, in, page)
 	}
 	return pagination.List[adminservice.UserItem]{Items: []adminservice.UserItem{}, Total: 0}, nil
 }
 
-func (f *fakeAdminService) GetUser(ctx context.Context, userID string) (*adminservice.UserItem, *errcode.Error) {
+func (f *fakeAdminService) GetUser(ctx context.Context, userID string) (*adminservice.UserItem, error) {
 	if f.getFn != nil {
 		return f.getFn(ctx, userID)
 	}
 	return &adminservice.UserItem{ID: userID, Nickname: "tester", Role: "user", Status: "active"}, nil
 }
 
-func (f *fakeAdminService) UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*adminservice.UserItem, *errcode.Error) {
+func (f *fakeAdminService) UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*adminservice.UserItem, error) {
 	if f.updateRoleFn != nil {
 		return f.updateRoleFn(ctx, actingUserID, targetUserID, role)
 	}
 	return &adminservice.UserItem{ID: targetUserID, Role: role, Status: "active"}, nil
 }
 
-func (f *fakeAdminService) SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*adminservice.UserItem, *errcode.Error) {
+func (f *fakeAdminService) SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*adminservice.UserItem, error) {
 	if f.setStatusFn != nil {
 		return f.setStatusFn(ctx, actingUserID, targetUserID, status)
 	}
