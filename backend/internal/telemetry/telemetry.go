@@ -13,8 +13,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	"github.com/redis/go-redis/v9"
-	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/extra/bunotel"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
@@ -22,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.39.0"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
@@ -131,13 +130,13 @@ func (t *Telemetry) HTTPMiddleware() gin.HandlerFunc {
 	)
 }
 
-// DBQueryHook 返回 bun 的 QueryHook，PG 与 MySQL 共用这一埋点；关闭时返回 nil。
-func (t *Telemetry) DBQueryHook() bun.QueryHook {
+// TracerProvider 返回已安装的 provider；关闭时返回 nil。
+// bun 埋点由 internal/repo/factory 基于该 provider 构造（bun 引用只允许在 repo 层）。
+func (t *Telemetry) TracerProvider() trace.TracerProvider {
 	if !t.Enabled() {
 		return nil
 	}
-	// 默认 WithFormattedQueries(false)：只记录占位符 SQL，不记录实参。
-	return bunotel.NewQueryHook(bunotel.WithTracerProvider(t.provider))
+	return t.provider
 }
 
 // InstrumentRedis 给已创建的 Redis 客户端挂 tracing hook；关闭时 no-op。

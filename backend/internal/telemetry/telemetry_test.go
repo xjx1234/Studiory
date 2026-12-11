@@ -89,8 +89,8 @@ func TestDisabledIsNoop(t *testing.T) {
 	if tel.HTTPMiddleware() != nil {
 		t.Error("HTTPMiddleware() != nil when disabled")
 	}
-	if tel.DBQueryHook() != nil {
-		t.Error("DBQueryHook() != nil when disabled")
+	if tel.TracerProvider() != nil {
+		t.Error("TracerProvider() != nil when disabled")
 	}
 	if err := tel.InstrumentRedis(nil); err != nil {
 		t.Errorf("InstrumentRedis(nil) = %v, want nil", err)
