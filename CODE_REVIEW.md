@@ -308,7 +308,7 @@
 ### G. 工程化
 - CI 增加：`go vet` 全量、每包覆盖率报告、`gofumpt`（可选）、`openapi` 客户端生成漂移检查。
 - 用 `oapi-codegen` 从 `docs/api/openapi.yaml` 生成请求/响应类型，替换手写 DTO，进一步消除手写 tag 维护（字段级 schema 契约已于 2026-12-15 补齐：请求 DTO 与 requestBody schema 核对属性名/required/enum 集合/类型/长度约束、响应类型与 data schema 递归核对并覆盖全部操作，见 §7.4 工程化项现状；生成 DTO 仍未做）。
-- `make new-module NAME=order` 脚手架（**已完成 2026-12-15**）：`scripts/new_module.py` 生成迁移/声明、repo 接口与 bunstore 实现、service、handler、OpenAPI 契约用例、conformance、E2E 并完成全部接线；预检拒绝非法名/保留名/Go 关键字/冲突表名，落盘后跑 gofmt/build/test/vet 自检，端到端行为由 `backend/internal/scaffold` 在临时副本上验证。
+- `make new-module NAME=order` 脚手架（**已完成 2026-12-15**）：`scripts/new_module.py` 生成迁移/声明、repo 接口与 bunstore 实现、service、handler、OpenAPI 契约用例、conformance、E2E 并完成全部接线；预检拒绝非法名/保留名/Go 关键字/冲突表名，落盘后跑 gofmt/build/test/vet 自检，端到端行为由 `backend/internal/scaffold` 在临时副本上验证（提交 `616776d` + `afe8724` + `b4da1b0`；CI run `49473257460` 六 job 与 Migrations run `49473257489` 三 job 全绿）。
 
 ---
 
@@ -392,7 +392,7 @@
 
 **已落地证据**：MySQL 迁移已覆盖手机号/邮箱清洗、`(role,status)` 索引、身份列 collation 与 provider 预检；升级回放测试与 `dbparity` 结构/行为对比已进 CI；`DB_DRIVER` 已进 `docs/env-vars.md`、`backend/.env.example` 与 `docs/deploy.md`。
 
-**剩余治理项**（不阻塞决策）：README 仍只描述 PG，缺「选择数据库」章节；MySQL 语句超时未实现（P1-5 遗留）；sqlc 仍为 PG-only，按四步计划在最后一步删除。
+**剩余治理项**：已全部收口——README 已新增「选择数据库（`DB_DRIVER`）」章节并写明 MySQL 正式支持；MySQL 语句超时由 T3-6 实现并加集成断言；sqlc 与 `repo/pg` 于 T2-6 删除（见 `docs/db-migration-todos.md`）。
 
 #### P1-2 手机号归一化三份口径已收口（2026-12-11）
 
@@ -414,7 +414,7 @@
 | P2-12 **已定界（T4-3，接受现状）** | bunstore 实现不变：`applyUserFilters` 仍是 `%kw%`（PG `ILIKE` / MySQL ci `LIKE`），列表 + `COUNT(*)` 各一次顺序扫描，`LIMIT/OFFSET` 分页。T4-3：`pkg/pagination` 增 `MaxPage=10000` 显式钳制（最深 OFFSET ≈ 百万行，只防跑飞、不解决线性变慢），OpenAPI 两个列表端点的 `page` 补 `maximum: 10000`；`docs/examples/admin-user-management.md` 新增「规模边界与增长路径」——成本模型、EXPLAIN ANALYZE 实测方法与三步增长路径（前缀匹配 + 表达式索引 → `(created_at, id)` keyset → pg_trgm/FULLTEXT） | 前后通配无法走 B-tree，数据量上来列表页变全表扫；深分页线性变慢 | 已按「明确列表规模上限 + 增长路径」收口；搜索/分页结构调整属业务决策，不在脚手架默认路径 |
 | P2-13 **已修复（T4-3，删除预留键）** | 选择「从配置与文档移除」而非实现 code→token：配置字段、`oauth.wechat.app_secret` 绑定与 `OAUTH_WECHAT_APP_SECRET` 映射、`base.yaml`/`production.yaml`/`local.yaml.example`/`.env.example`/k8s `secret.example.yaml`、`docs/oauth.md`/`docs/env-vars.md` 全部移除；`docs/oauth.md` 明示 Wechat Provider 仅支持 `access_token + open_id`，接入 code 换 token 需自行实现并新增配置键。`config/envdocs_test.go` 的绑定-文档双向比对随删随绿 | 配置项暗示「已支持 code 换 token」，生产填了也不生效 | 已按「移除该键」收口，无遗留（微信登录实际走 `access_token + open_id` 不变） |
 
-工程化项现状（首轮 G 节，简述）：OpenAPI schema 级契约已补齐（2026-12-15，提交 `cca70b0` + 文档 `88607f9`，CI run `49466432180` 六 job 全绿：请求 DTO 与 requestBody 属性/required/enum/类型/长度约束核对、响应类型与 data schema 递归核对、全部操作覆盖对账与文档结构自检；同步修正 openapi.yaml 中 `UpdateTodoReq.done` 误标必填、`code` 长度、send-code 400 schema 等漂移，health/ready/admin ping/改密响应改用具名结构体、wire 不变）；CI 覆盖率门槛已从 50% 提到 55%（见 N-12）；`make new-module` 脚手架未做。
+工程化项现状（首轮 G 节，简述）：OpenAPI schema 级契约已补齐（2026-12-15，提交 `cca70b0` + 文档 `88607f9`，CI run `49466432180` 六 job 全绿：请求 DTO 与 requestBody 属性/required/enum/类型/长度约束核对、响应类型与 data schema 递归核对、全部操作覆盖对账与文档结构自检；同步修正 openapi.yaml 中 `UpdateTodoReq.done` 误标必填、`code` 长度、send-code 400 schema 等漂移，health/ready/admin ping/改密响应改用具名结构体、wire 不变）；CI 覆盖率门槛已从 50% 提到 55%（见 N-12）；`make new-module` 脚手架已完成（2026-12-15，提交 `616776d` + `afe8724` + `b4da1b0`，CI run `49473257460` 六 job 与 Migrations run `49473257489` 三 job 全绿：生成迁移/声明、repo/bunstore、service、handler、OpenAPI 用例、conformance、E2E 并自动接线，预检拒绝非法名/保留名/Go 关键字/冲突表名，`backend/internal/scaffold` 在临时副本验证生成成功、非法输入不改仓库与重复生成拒绝）；oapi-codegen 生成 DTO 仍未做。
 
 ### 7.5 本轮新增发现（P2）
 
@@ -443,3 +443,4 @@
 ## 附：本次未能验证的部分
 - 未执行编译、单测、race、lint、govulncheck、集成/E2E（环境无 `go` 命令）。若需要，可在安装 Go 1.26 后执行 `make cover`、`make lint`、`make test-integration` 复核。
 - 未做运行时压测与真实 PG/MySQL 行为对比；P1-2 的 MySQL 大小写行为基于 DDL 排序规则推断，建议用一条集成测试固化（`insert a@x.com` 后 `get A@x.com`）。
+  - 现状注记（2026-12-15）：MySQL 身份大小写已由共享 conformance [users.go](backend/internal/repo/conformance/users.go) 的 `testUserEmailCaseInsensitiveUnique`（小写写入后大写重复创建返回 `ErrAlreadyExists`、大写查询命中）与 [engine_details_test.go](backend/internal/repo/conformance/mysqlharness/engine_details_test.go) 的 `TestIdentityCaseSensitivity`（`open_id`/`provider`/`password_hash` 区分大小写）固化；运行时压测仍未做。
