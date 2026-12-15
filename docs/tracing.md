@@ -28,7 +28,8 @@
 
 - **endpoint 两种写法**：`host:port` 时由 `insecure` 决定是否明文；
   `http(s)` URL（如 `https://collector:4318`）时由 scheme 决定 TLS。
-  URL 省略路径时自动补 `/v1/traces`，显式路径原样保留。
+  URL 省略路径时自动补 `/v1/traces`，显式路径原样保留；`host:port` 支持 IPv6 zone
+  （如 `[fe80::1%en0]:4318`，全量 URL 写法需写成 `%25`）。
 - **启动校验**：开启后 endpoint/service_name 不能为空，`sample_ratio` 必须落在
   `(0, 1]`（拒绝 0 与 NaN，避免「开了但永远不产生数据」的静默配置）；
   endpoint 格式非法（非 `host:port` 且无 scheme、非 `http(s)` scheme、缺少主机名、
@@ -58,7 +59,8 @@
 ## 失败语义
 
 - **启动**：endpoint 非法或导出器构造失败 → 启动失败（fail fast）。
-  生产环境 `tracing.insecure=true` 且使用 `host:port` 时打 Warn。
+  生产环境最终导出走明文 `http`（`host:port` 且 `insecure=true`，或 URL scheme 为
+  `http`）时启动打 Warn。
 - **运行**：导出失败由全局 OTel error handler 转成 zap Warn，批处理丢弃该批，
   不阻塞请求；需要对导出失败配置日志告警。
 - **关闭**：HTTP Server 停止后用 5s 预算刷出在途 span，失败只记 Warn，不改变退出码。

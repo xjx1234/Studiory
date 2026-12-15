@@ -107,12 +107,13 @@ tracing:
 
 `endpoint` 支持两种写法：`host:port`（TLS 由 `insecure` 决定）与 `http(s)` URL
 （scheme 决定 TLS）。URL 省略路径时补 `/v1/traces`（pinned `otlptracehttp` 对空路径
-按 `/` 发送），显式路径原样保留；非法 `host:port`、非 `http(s)` scheme、缺少主机名、
+按 `/` 发送），显式路径原样保留；`host:port` 支持 IPv6 zone（如 `[fe80::1%en0]:4318`，
+经 URL 编码为 `%25`）；非法 `host:port`、非 `http(s)` scheme、缺少主机名、
 端口越界、携带 userinfo/query/fragment 等由 `internal/telemetry` 的解析器在
 导出器创建阶段返回 error → 启动失败。不依赖 `otlptracehttp.WithEndpointURL` 兜底解析：
 它对非法 URL 只记全局错误并保留默认 endpoint，会让配置错误静默漂移到 `localhost:4318`。
-`insecure=true` 且 `APP_ENV=production` 时启动打 **Warn**（内网 collector
-明文是常见部署，不 fail fast）。OTLP header 认证走导出器标准 env
+生产环境最终导出 scheme 为 `http`（`host:port` 且 `insecure=true`，或 URL scheme 为
+`http`）时启动打 **Warn**（内网 collector 明文是常见部署，不 fail fast）。OTLP header 认证走导出器标准 env
 （如 `OTEL_EXPORTER_OTLP_HEADERS`），该 env 由 SDK 内部读取，
 **不在** `envBindings` 契约与 envdocs 门禁内，文档单列说明。
 
