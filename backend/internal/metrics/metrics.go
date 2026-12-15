@@ -36,6 +36,8 @@ type Metrics struct {
 	rateLimitFallbackTotal *prometheus.CounterVec
 
 	auditWriteFailedTotal *prometheus.CounterVec
+
+	refreshReplayTotal *prometheus.CounterVec
 }
 
 // New 创建 Metrics，注册 Go runtime / process 默认采集器与 HTTP 指标。
@@ -81,8 +83,13 @@ func New() *Metrics {
 			Name: "admin_audit_write_failed_total",
 			Help: "后台管理审计写入失败次数（按原因）。reason 取值：invalid_actor（操作者 ID 解析失败，审计被跳过）/ create_failed（审计入库失败）。非 0 表示存在「业务变更已生效但无审计记录」的操作，需按日志补录。",
 		}, []string{"reason"}),
+
+		refreshReplayTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "auth_refresh_replay_total",
+			Help: "Refresh Token 重放检测次数（按处置结果）。result 取值：revoked（已吊销该会话，refresh/access 立即失效）/ revoke_failed（吊销失败，会话可能在 TTL 内继续有效，需人工排查）/ no_session（token 无 sid 或未启用会话存储，仅拒绝本次刷新）。",
+		}, []string{"result"}),
 	}
-	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal, m.auditWriteFailedTotal)
+	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal, m.auditWriteFailedTotal, m.refreshReplayTotal)
 	return m
 }
 
@@ -105,6 +112,11 @@ func (m *Metrics) ObserveCodeCleanup(channel, result string) {
 // ObserveAuditWriteFailed 记录一次审计写入失败（实现 adminservice.AuditObserver）。
 func (m *Metrics) ObserveAuditWriteFailed(reason string) {
 	m.auditWriteFailedTotal.WithLabelValues(reason).Inc()
+}
+
+// ObserveRefreshReplay 记录一次 refresh token 重放处置（实现 authservice.RefreshReplayObserver）。
+func (m *Metrics) ObserveRefreshReplay(result string) {
+	m.refreshReplayTotal.WithLabelValues(result).Inc()
 }
 
 // Registerer 返回底层注册表，供注册自定义 Collector（SQL 连接池 / Redis）。

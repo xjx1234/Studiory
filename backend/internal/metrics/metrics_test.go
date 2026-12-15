@@ -134,6 +134,23 @@ func TestObserveAuditWriteFailed(t *testing.T) {
 	}
 }
 
+func TestObserveRefreshReplay(t *testing.T) {
+	m := New()
+	m.ObserveRefreshReplay("revoked")
+	m.ObserveRefreshReplay("revoke_failed")
+	r := newTestRouter(m)
+
+	body := scrape(t, r)
+	for _, want := range []string{
+		`auth_refresh_replay_total{result="revoked"} 1`,
+		`auth_refresh_replay_total{result="revoke_failed"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing refresh replay counter.\nwant substring: %s\nbody:\n%s", want, body)
+		}
+	}
+}
+
 func TestRedisCollector(t *testing.T) {
 	mr, err := miniredis.Run()
 	if err != nil {

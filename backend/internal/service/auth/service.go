@@ -45,6 +45,13 @@ type CodeSendObserver interface {
 	ObserveCodeCleanup(channel, result string)
 }
 
+// RefreshReplayObserver 记录 refresh token 重放检测的处置结果（由 metrics 包实现）。
+// result 取值：revoked（已吊销整族会话）/ revoke_failed（吊销失败，会话可能续存，需人工排查）/
+// no_session（token 无 sid 或未启用会话存储，仅拒绝本次刷新）。
+type RefreshReplayObserver interface {
+	ObserveRefreshReplay(result string)
+}
+
 // AuthServiceImpl 持有 repo 与 redis，实现业务逻辑。
 type AuthServiceImpl struct {
 	baseservice.LogSupport
@@ -68,7 +75,12 @@ type AuthServiceImpl struct {
 	// codeDailyLimitPerTarget / codeDailyLimitPerIP 是滚动 24 小时配额；<=0 表示关闭。
 	codeDailyLimitPerTarget int
 	codeDailyLimitPerIP     int
-	codeObserver            CodeSendObserver
+	// codeMaxAttempts 是单个验证码允许的错误次数；达到后验证码作废，需重新下发。
+	// <=0 表示关闭该维度（仅建议测试/本地）。
+	codeMaxAttempts int
+	codeObserver    CodeSendObserver
+	// replayObserver 记录 refresh token 重放处置结果；nil 时静默跳过。
+	replayObserver RefreshReplayObserver
 
 	// requireCodeForPasswordRegister 密码注册是否必须带一次性验证码（证明手机号/邮箱归属）。
 	// 默认 true；关闭只适合无公网注册入口的开发/内网部署，production 由配置校验强制为 true。
@@ -97,6 +109,7 @@ func New(users repo.UserRepo, cache CacheStore, opts ...Option) Service {
 		failOpen:              true, // 默认 fail-open（可用性优先）
 
 		requireCodeForPasswordRegister: true, // 默认要求验证码，安全优先
+		codeMaxAttempts:                3,    // 单码错误 3 次即作废
 
 		loginFailureFloor: loginFailureFloorDefault,
 		loginNow:          time.Now,
@@ -174,10 +187,25 @@ func WithCodeQuota(perTarget, perIP int) Option {
 	}
 }
 
+// WithCodeMaxAttempts 设置单个验证码允许的错误尝试次数（key 维度）。
+// 达到上限后验证码立即作废、必须重新下发；<=0 关闭该限制（仅建议测试/本地）。
+func WithCodeMaxAttempts(attempts int) Option {
+	return func(s *AuthServiceImpl) {
+		s.codeMaxAttempts = attempts
+	}
+}
+
 // WithCodeSendObserver 注入下发结果观察者（指标）。
 func WithCodeSendObserver(observer CodeSendObserver) Option {
 	return func(s *AuthServiceImpl) {
 		s.codeObserver = observer
+	}
+}
+
+// WithRefreshReplayObserver 注入刷新令牌重放观察者（指标）。
+func WithRefreshReplayObserver(observer RefreshReplayObserver) Option {
+	return func(s *AuthServiceImpl) {
+		s.replayObserver = observer
 	}
 }
 

@@ -31,7 +31,19 @@ const (
 	cleanupResultOK    = "ok"
 	cleanupResultError = "error"
 
-	// verifyCodeLua 原子校验验证码：匹配则删除并返回 1；key 不存在返回 -1；不匹配返回 0。
+	// storeCodeLua 原子写入验证码并重置尝试计数：新码与旧计数必须同生共死，
+	// 否则旧码累计的失败次数会让新码第一次输错就被判超限。
+	// KEYS: 1=验证码键 2=尝试计数键；ARGV: 1=验证码 2=TTL(ms)
+	storeCodeLua = `
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+redis.call('DEL', KEYS[2])
+return 1
+`
+
+	// verifyCodeLua 原子校验验证码：匹配则删除验证码与尝试计数并返回 1；
+	// key 不存在返回 -1；不匹配时累加尝试次数，达到上限（ARGV[2]）则作废验证码并返回 -2。
+	// KEYS: 1=验证码键 2=尝试计数键
+	// ARGV: 1=请求提交的验证码 2=最大尝试次数（<=0 关闭）3=计数 TTL(ms)
 	verifyCodeLua = `
 local val = redis.call('GET', KEYS[1])
 if not val then
@@ -39,7 +51,19 @@ if not val then
 end
 if val == ARGV[1] then
     redis.call('DEL', KEYS[1])
+    redis.call('DEL', KEYS[2])
     return 1
+end
+local max = tonumber(ARGV[2])
+if max and max > 0 then
+    local attempts = redis.call('INCR', KEYS[2])
+    if attempts == 1 then
+        redis.call('PEXPIRE', KEYS[2], ARGV[3])
+    end
+    if attempts >= max then
+        redis.call('DEL', KEYS[1])
+        return -2
+    end
 end
 return 0
 `
@@ -184,7 +208,9 @@ func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, client
 	}
 
 	key := s.codeRedisKey(codeType, target)
-	if err := s.cache.Set(ctx, key, code, codeExpiry); err != nil {
+	attemptKey := s.codeAttemptKey(codeType, target)
+	if _, err := s.cache.Eval(ctx, storeCodeLua, []string{key, attemptKey},
+		code, int64(codeExpiry/time.Millisecond)); err != nil {
 		s.observeCodeSend(codeType, codeOutcomeStorageError)
 		s.LogInternal(ctx, "SendCode set code", err,
 			zap.String("code_type", codeType),
@@ -205,8 +231,8 @@ func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, client
 				zap.String("code_type", codeType),
 				baseservice.TargetField(target),
 			)
-			// 下发失败：回滚冷却与验证码，便于用户重试
-			s.rollbackCodeKeys(ctx, codeType, target, "dispatch", cooldownKey, key)
+			// 下发失败：回滚冷却、验证码与尝试计数，便于用户重试
+			s.rollbackCodeKeys(ctx, codeType, target, "dispatch", cooldownKey, key, attemptKey)
 			return domainerr.Wrap(domainerr.CodeInternal, "send code: dispatch", err)
 		}
 	}
@@ -311,7 +337,9 @@ func (s *AuthServiceImpl) verifyCode(ctx context.Context, codeType, target, code
 		return false, domainerr.Wrap(domainerr.CodeInternal, "verify code: cache unavailable", errCacheUnavailable)
 	}
 	key := s.codeRedisKey(codeType, target)
-	result, err := s.cache.Eval(ctx, verifyCodeLua, []string{key}, code)
+	attemptKey := s.codeAttemptKey(codeType, target)
+	result, err := s.cache.Eval(ctx, verifyCodeLua, []string{key, attemptKey},
+		code, int64(s.codeMaxAttempts), int64(codeExpiry/time.Millisecond))
 	if err != nil {
 		s.LogInternal(ctx, "verifyCode redis eval", err,
 			zap.String("code_type", codeType),
@@ -335,6 +363,10 @@ func (s *AuthServiceImpl) verifyCode(ctx context.Context, codeType, target, code
 		return true, nil
 	case -1:
 		return s.allowMockCodeFallback && code == MockVerificationCode, nil
+	case -2:
+		// 超过单码尝试上限：验证码已作废。对外仍是「验证码错误」，不额外泄露状态；
+		// 重新下发会重置尝试计数（见 SendCode）。
+		return false, nil
 	default:
 		return false, nil
 	}
@@ -346,6 +378,12 @@ func (s *AuthServiceImpl) codeRedisKey(codeType, target string) string {
 
 func (s *AuthServiceImpl) codeCooldownKey(codeType, target string) string {
 	return fmt.Sprintf("%s:%s:cooldown:%s", s.codePrefix, codeType, canonicalTarget(codeType, target))
+}
+
+// codeAttemptKey 是「单个验证码」的错误尝试计数器：下发新码时重置，
+// 校验成功或达到上限时清理；TTL 与验证码一致，不会长期占用内存。
+func (s *AuthServiceImpl) codeAttemptKey(codeType, target string) string {
+	return fmt.Sprintf("%s:%s:attempt:%s", s.codePrefix, codeType, canonicalTarget(codeType, target))
 }
 
 // codeQuotaKey 是「按目标」的 24 小时下发计数器。

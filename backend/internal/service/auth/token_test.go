@@ -114,6 +114,41 @@ func TestRefresh_ReplayRejected(t *testing.T) {
 	}
 }
 
+// TestRefresh_ReplayWithoutSessionStore 验证未注入会话存储（或 token 无 sid）时
+// 重放仍被拒绝，但处置结果记为 no_session（没有可吊销的家族）。
+func TestRefresh_ReplayWithoutSessionStore(t *testing.T) {
+	_, rdb := newTestRDB(t)
+	users := testutil.NewFakeUserRepo()
+	issuer := testTokenIssuer()
+	obs := &recordReplayObserver{}
+
+	svc := New(users, NewRedisCacheStore(rdb),
+		WithTokenIssuer(issuer),
+		WithRefreshReplayObserver(obs),
+	)
+
+	uid := uuid.New()
+	phone := "13700000009"
+	users.Users[uid] = &repo.User{
+		ID: uid, Phone: &phone, Nickname: "no-session-user",
+		Role: repo.RoleUser, Status: repo.StatusActive,
+	}
+	pair, err := issuer.IssueTokenPair(uid.String(), repo.RoleUser, "sess-1")
+	if err != nil {
+		t.Fatalf("issue token pair: %v", err)
+	}
+
+	if _, e := svc.Refresh(context.Background(), pair.RefreshToken); e != nil {
+		t.Fatalf("first refresh: %+v", e)
+	}
+	if _, e := svc.Refresh(context.Background(), pair.RefreshToken); !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
+		t.Fatalf("expected invalid token on replay, got %+v", e)
+	}
+	if len(obs.results) != 1 || obs.results[0] != "no_session" {
+		t.Fatalf("replay results = %v, want [no_session]", obs.results)
+	}
+}
+
 // TestLogout_Success 验证登出后该 refresh token 无法再刷新。
 func TestLogout_Success(t *testing.T) {
 	svc, _, refreshToken := tokenTestSvc(t)

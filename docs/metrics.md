@@ -92,6 +92,30 @@ request_id、操作者与目标）定位审计库故障，恢复后由调用方�
 `invalid_actor` 表示上游传入了无法解析的操作者 ID（`invalid actor id` 日志），需回溯调用链，
 正常经 JWT 中间件的请求不会出现。
 
+### 刷新令牌重放（auth）
+
+| 指标 | 类型 | label | 说明 |
+|------|------|-------|------|
+| `auth_refresh_replay_total` | counter | `result` | refresh token 重放检测次数（按处置结果） |
+
+- `result`：`revoked`（已吊销整族会话，refresh/access 立即失效）/ `revoke_failed`（吊销失败，
+  会话可能在 TTL 内继续有效，需人工排查）/ `no_session`（token 无 `sid` 或未启用会话存储，
+  仅拒绝本次刷新）。
+- 重放判定基于原子 `SET NX` 黑名单（见 [session.md](session.md)），**并发重复刷新落败的一方
+  也会计入**，客户端应串行化刷新。
+- 只在 `metrics.enabled=true` 时装配；关闭指标时 observer 为 nil，业务逻辑不受影响。
+
+告警示例（重放增长通常意味着凭证泄露或客户端并发刷新 bug）：
+
+```yaml
+- alert: AuthRefreshReplay
+  expr: sum by (result) (increase(auth_refresh_replay_total[10m])) > 0
+  for: 5m
+  annotations:
+    summary: "检测到 refresh token 重放（{{ $labels.result }}）"
+    description: "凭证可能泄露或客户端并发刷新；revoked 表示会话已被吊销，revoke_failed 需立即排查 Redis 与会话状态"
+```
+
 ### SQL 连接池（database/sql，两种驱动均为 bun 单池）
 
 | 指标 | 类型 | 说明 |
@@ -161,6 +185,9 @@ sum by (scope) (increase(rate_limit_store_fallback_total[1h])) > 0
 
 # 审计写入失败：非 0 表示管理操作被拒绝/回滚（fail-closed），排查审计库与非法操作者 ID
 sum by (reason) (increase(admin_audit_write_failed_total[10m])) > 0
+
+# refresh token 重放：revoked 通常意味着凭证泄露/并发刷新；revoke_failed 需立即处置
+sum by (result) (increase(auth_refresh_replay_total[10m])) > 0
 ```
 
 > 配额按**请求**计数，下发失败不退还（滚动 24h 窗口，见 [code-sender.md](code-sender.md)）。

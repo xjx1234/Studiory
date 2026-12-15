@@ -301,7 +301,7 @@
 1. 邮箱/手机号 canonical 化 + PG `lower(email)` 唯一索引（P1-2）；
 2. 管理员"最后一人"保护 + 审计表（P2-4）；
 3. **已修复（2026-11-27）** 登录响应时间恒定化：原先"用户不存在"走 `recordLoginFail` 后立即返回，比密码校验分支少一次 bcrypt（实测 cost 10 约 45–100ms），存在**时序侧信道**可用于枚举账号；现在三条失败分支（账号不存在 / 账号无密码 / 密码错误）都经 `verifyPassword` 比较一次，无 hash 的两支用与 `bcryptCost` 同 cost 的 `dummyPasswordHash` 补齐计算量（[login.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/auth/login.go#L35-L67)、[register.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/auth/register.go#L17-L50)、[login_timing_test.go](file:///Users/pxiong/Code/personal/Studiory/backend/internal/service/auth/login_timing_test.go)）。
-4. 验证码尝试次数：当前只有账号级锁定（5 次/10 分钟），建议再按 `code_key` 维度限制（同一验证码最多错 3 次即作废）。
+4. **已修复（2026-12-15）** 验证码尝试次数按 `code_key` 维度限制：原先只比较并在成功后删除，失败仅靠账号级 5 次/10 分钟锁定，挡不住「对大量号码各试几次」的撒网式枚举。现在 `verifyCodeLua` 原子累加失败次数，默认 3 次即作废验证码（`auth.code_max_attempts` 配置化，`<=0` 关闭，production 要求 > 0）；`SendCode` 用 `storeCodeLua` 写码时原子重置计数；`docs/redis-keys.md`、`docs/code-sender.md`、`docs/env-vars.md` 与单测同步（错 3 次正确码也失效、成功/下发时清理计数）。
 
 > 第 3 点曾值得单独说明：代码注释里写了"防止通过响应时间枚举账号"，但实际只做了"失败也计数"，没有做等时处理——这是**注释与实现不一致**，属于会误导后续维护者的隐患。现已用 dummy bcrypt 兑现该注释，误导性注释也一并改写。
 
@@ -323,7 +323,7 @@
 6. **已修复**：修正"防响应时间枚举"的实现——`verifyPassword` 对无 hash 的分支也执行一次 dummy bcrypt（见 F.3），不再只是删注释。
 
 ### 阶段 1：2–4 周，语义与可观测性
-1. 会话模型定稿（绝对/滑动）+ refresh rotation 家族检测 + 测试矩阵。
+1. 会话模型定稿（绝对/滑动）+ refresh rotation 家族检测 + 测试矩阵。**重放检测已完成（2026-12-15）**：严格轮换，重放（含并发落败方）吊销整族会话并计入 `auth_refresh_replay_total{result}`；会话为绝对过期（见 `docs/session.md`）。剩余可选：并发刷新的 grace 窗口、更多多设备矩阵用例。
 2. access TTL 降到 30 分钟，文档同步。
 3. OTel 全链路 + service 日志带 `request_id`。
 4. `/ready` 并发检查；K8s 安全上下文补齐。

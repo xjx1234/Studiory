@@ -91,6 +91,22 @@ func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*au
 		return nil, domainerr.Wrap(domainerr.CodeInternal, "refresh: blacklist old token", err)
 	}
 	if !ok {
+		// 重放：同一 refresh token 第二次出现（或并发刷新中落败的一方）。
+		// 严格轮换语义下，不再信任该会话：吊销整族（session 键一删，Access 中间件的
+		// CheckAccess 会立即拒绝该会话的 access token，无需等 30 分钟自然过期），
+		// 让攻击者与合法用户都必须重新登录。
+		// 代价是并发重复刷新（如客户端多标签页同时刷新）会踢掉会话——客户端应串行化刷新；
+		// 若将来需要容忍，应在本分支加短 grace 窗口返回同一次签发结果，而不是放宽吊销。
+		result := "no_session"
+		if sessionID != "" && s.sessions != nil {
+			if revokeErr := s.sessions.Revoke(ctx, claims.UserID, sessionID); revokeErr != nil {
+				s.LogInternal(ctx, "Refresh revoke replayed session", revokeErr, baseservice.UserIDField(claims.UserID))
+				result = "revoke_failed"
+			} else {
+				result = "revoked"
+			}
+		}
+		s.observeRefreshReplay(result)
 		return nil, domainerr.New(domainerr.CodeInvalidToken, "refresh token replay")
 	}
 
@@ -175,4 +191,11 @@ func (s *AuthServiceImpl) issueResult(ctx context.Context, user *repo.User) (*au
 func (s *AuthServiceImpl) blacklistKey(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return fmt.Sprintf("%s:blacklist:refresh:%x", s.codePrefix, h)
+}
+
+// observeRefreshReplay 上报一次重放处置结果；observer 未注入时静默跳过。
+func (s *AuthServiceImpl) observeRefreshReplay(result string) {
+	if s.replayObserver != nil {
+		s.replayObserver.ObserveRefreshReplay(result)
+	}
 }

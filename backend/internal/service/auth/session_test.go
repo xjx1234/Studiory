@@ -7,6 +7,7 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/repo"
+	"backend/internal/service/domainerr"
 	"backend/internal/session"
 	"backend/internal/testutil"
 
@@ -15,6 +16,13 @@ import (
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 )
+
+// recordReplayObserver 捕获 refresh token 重放处置结果，供断言使用。
+type recordReplayObserver struct{ results []string }
+
+func (o *recordReplayObserver) ObserveRefreshReplay(result string) {
+	o.results = append(o.results, result)
+}
 
 func authWithSessions(t *testing.T, multiDevice bool) (Service, *session.Store, *testutil.FakeUserRepo) {
 	t.Helper()
@@ -32,6 +40,64 @@ func authWithSessions(t *testing.T, multiDevice bool) (Service, *session.Store, 
 }
 
 func strPtr(s string) *string { return &s }
+
+// TestRefresh_ReplayRevokesSession 验证 refresh token 重放会吊销整族会话：
+// 旧 token 被拒、该会话的新 refresh token 与 access 会话同时失效、指标记为 revoked。
+// 注意：这里刻意用真实 session.Store（多设备模式）而不是 fake，验证的是吊销链路本身。
+func TestRefresh_ReplayRevokesSession(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	users := testutil.NewFakeUserRepo()
+	issuer := testTokenIssuer()
+	sess := session.NewStore(rdb, "test", true, time.Hour, true)
+	obs := &recordReplayObserver{}
+
+	svc := New(users, NewRedisCacheStore(rdb),
+		WithTokenIssuer(issuer),
+		WithSessionStore(sess),
+		WithRefreshReplayObserver(obs),
+	)
+	ctx := context.Background()
+	uid := seedPasswordUser(t, users, "13800138012", "password")
+
+	login, e := svc.Login(ctx, &auth.LoginRequest{
+		GrantType: auth.GrantTypePassword,
+		Phone:     "13800138012",
+		Password:  "password",
+	})
+	if e != nil {
+		t.Fatalf("login: %+v", e)
+	}
+	claims, err := issuer.ParseAccessToken(login.Tokens.AccessToken)
+	if err != nil {
+		t.Fatalf("parse access token: %v", err)
+	}
+
+	pair1, e := svc.Refresh(ctx, login.Tokens.RefreshToken)
+	if e != nil {
+		t.Fatalf("first refresh: %+v", e)
+	}
+
+	// 重放旧 refresh token：拒绝本次刷新并吊销整族会话。
+	if _, e = svc.Refresh(ctx, login.Tokens.RefreshToken); !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
+		t.Fatalf("expected invalid token on replay, got %+v", e)
+	}
+	if len(obs.results) != 1 || obs.results[0] != "revoked" {
+		t.Fatalf("replay results = %v, want [revoked]", obs.results)
+	}
+
+	// 家族吊销后：第一次刷新拿到的新 token 也不能再用，access 会话同样失效。
+	if _, e = svc.Refresh(ctx, pair1.RefreshToken); !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
+		t.Fatalf("expected invalid token after family revoke, got %+v", e)
+	}
+	if sess.Validate(ctx, uid.String(), claims.SessionID) {
+		t.Fatal("session should be revoked after replay")
+	}
+	// 第二次失败先被 session 校验拦住，不应重复计一次重放。
+	if len(obs.results) != 1 {
+		t.Fatalf("unexpected additional replay results: %v", obs.results)
+	}
+}
 
 func seedPasswordUser(t *testing.T, users *testutil.FakeUserRepo, phone, password string) uuid.UUID {
 	t.Helper()

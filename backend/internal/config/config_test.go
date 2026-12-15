@@ -95,6 +95,7 @@ func TestValidateAccepts32ByteJWTSecretInProduction(t *testing.T) {
 		AuthRequireCodeForPasswordRegister: true,
 		AuthCodeDailyLimitPerTarget:        10,
 		AuthCodeDailyLimitPerIP:            100,
+		AuthCodeMaxAttempts:                3,
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -221,6 +222,8 @@ func prodBaseConfig() Config {
 		// 生产必须开启验证码下发配额（成本保护），默认值与 base.yaml 一致。
 		AuthCodeDailyLimitPerTarget: 10,
 		AuthCodeDailyLimitPerIP:     100,
+		// 生产必须开启单码尝试上限（防撒网式枚举），默认值与 base.yaml 一致。
+		AuthCodeMaxAttempts: 3,
 	}
 }
 
@@ -241,6 +244,16 @@ func TestValidateRejectsDisabledCodeQuotaInProduction(t *testing.T) {
 		if err := cfg.Validate(); err == nil {
 			t.Errorf("expected disabled %s to be rejected in production", tc.name)
 		}
+	}
+}
+
+// TestValidateRejectsDisabledCodeAttemptsInProduction 生产环境不允许关闭单码尝试上限：
+// 否则单个验证码在 5 分钟有效期内可被无限试错。
+func TestValidateRejectsDisabledCodeAttemptsInProduction(t *testing.T) {
+	cfg := prodBaseConfig()
+	cfg.AuthCodeMaxAttempts = 0
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected disabled code max attempts to be rejected in production")
 	}
 }
 

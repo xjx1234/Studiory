@@ -75,6 +75,9 @@ auth:
   # 按目标（手机号/邮箱）与按 IP 各计一次；<=0 关闭该维度，production 启动校验要求 > 0。
   code_daily_limit_per_target: 10
   code_daily_limit_per_ip: 100
+  # 单个验证码允许的错误尝试次数（按验证码键维度）；达到上限后验证码作废，需重新下发。
+  # <=0 关闭该限制（仅建议测试/本地），production 启动校验要求 > 0。
+  code_max_attempts: 3
 
 # 验证码下发（SMTP 邮件，可选）。host 为空则不启用，回退到 mock。
 # 短信运营商在 internal/app/app.go 的 buildCodeSender 中按需接入。

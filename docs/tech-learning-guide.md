@@ -533,30 +533,27 @@ func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*au
 
 ### 3.2 Session 管理（多设备 / 单设备）
 
-`internal/session/session.go` 实现两种模式：
+`internal/session/session.go` 实现两种模式；有效性判断统一只看 `session:{sid}` 键（value = canonical userID）：
 
-| 模式 | Redis 结构 | 新登录行为 | 登出行为 |
+| 模式 | Redis 索引 | 新登录行为 | 登出行为 |
 |------|-----------|-----------|---------|
-| 多设备 | `Set:{uid} → [sid1, sid2]` | 创建独立 session | 只吊销当前 |
-| 单设备 | `active:{uid} → sid` | 踢掉旧 session | 吊销当前 |
+| 多设备 | `sessions:uid:{uid}` Set（仅用于 `RevokeAll` 枚举） | 创建独立 session | 只吊销当前 |
+| 单设备 | `active_session:uid:{uid}` → sid | 踢掉旧 session | 吊销当前 |
 
 ```go
+// 唯一有效性判据：session:{sid} 存在且 value 与当前 userID 一致。
+// sessions:uid 集合只服务于 RevokeAll 枚举，不参与判断——避免「集合被续期 → 过期 sid 复活」。
 func (s *Store) Validate(ctx context.Context, userID, sessionID string) bool {
-    if s.multiDevice {
-        // 多设备：查 Set 中是否有该 session
-        ok, _ := s.rdb.SIsMember(ctx, s.userSessionsKey(userID), sessionID).Result()
-        if ok { return true }
-    } else {
-        // 单设备：查 active key 是否匹配
-        active, _ := s.rdb.Get(ctx, s.activeSessionKey(userID)).Result()
-        if active == sessionID { return true }
-    }
-
-    // 兜底：session 键本身仍存在也视为有效
     uid, err := s.rdb.Get(ctx, s.sessionKey(sessionID)).Result()
-    return err == nil && uid == userID
+    if err == nil { return uid == CanonicalUserID(userID) }
+    if errors.Is(err, redis.Nil) { return false }
+    return s.failOpen // Redis 故障按 auth.redis_fail_open 降级
 }
 ```
+
+refresh token 采用严格轮换：同一 token 二次刷新（含并发落败的一方）视为重放，吊销整族 `sid` 会话
+并计入 `auth_refresh_replay_total{result}`；`Auth` 中间件的 `CheckAccess` 会立即拒绝该会话的 access token。
+代价与 grace 窗口的取舍见 [session.md](session.md)。
 
 ### 3.3 暴力破解防护
 

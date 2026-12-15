@@ -139,6 +139,43 @@ func TestRefreshAndLogout(t *testing.T) {
 	}
 }
 
+// TestRefreshReplayRevokesSession 验证 refresh token 重放会吊销整族会话：
+// 旧 token 重放返回 401，且第一次刷新拿到的新 refresh/access token 立即失效。
+func TestRefreshReplayRevokesSession(t *testing.T) {
+	login := registerAndLogin(t, uniquePhone(), "Str0ng!Pass")
+
+	w, body := doJSON(t, http.MethodPost, "/api/v1/auth/refresh", map[string]any{
+		"refresh_token": login.Tokens.RefreshToken,
+	})
+	if w.Code != http.StatusOK || body.Code != 0 {
+		t.Fatalf("refresh: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
+	}
+	var refreshed tokenPair
+	if err := json.Unmarshal(body.Data, &refreshed); err != nil {
+		t.Fatalf("decode refresh: %v", err)
+	}
+
+	// 重放旧 refresh token：401，并触发整族吊销。
+	w, _ = doJSON(t, http.MethodPost, "/api/v1/auth/refresh", map[string]any{
+		"refresh_token": login.Tokens.RefreshToken,
+	})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("replay: http=%d want 401", w.Code)
+	}
+
+	// 家族吊销后：新 refresh token 与 access token 都不能再用。
+	w, _ = doJSON(t, http.MethodPost, "/api/v1/auth/refresh", map[string]any{
+		"refresh_token": refreshed.RefreshToken,
+	})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh after replay: http=%d want 401", w.Code)
+	}
+	w, _ = doJSON(t, http.MethodGet, "/api/v1/user/profile", nil, bearer(refreshed.AccessToken)...)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("access after replay: http=%d want 401", w.Code)
+	}
+}
+
 func TestAdminUsersFlow(t *testing.T) {
 	const adminPass = "Admin!Pass1"
 	adminPhone := uniquePhone()

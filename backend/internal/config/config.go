@@ -101,6 +101,10 @@ type Config struct {
 	// <=0 表示关闭该维度（便于本地/测试）；production 启动校验要求两者都 > 0。
 	AuthCodeDailyLimitPerTarget int
 	AuthCodeDailyLimitPerIP     int
+	// AuthCodeMaxAttempts 是单个验证码允许的错误尝试次数（按 code_key 维度）。
+	// 达到上限后验证码立即作废、必须重新下发；<=0 关闭（仅建议测试/本地），
+	// production 启动校验要求 > 0。
+	AuthCodeMaxAttempts int
 
 	// ── 验证码下发（SMTP 邮件，可选）────────────────────────────────────────
 	// SMTPHost 为空时不启用 SMTP Provider；短信服务商按需在 app 层接入。
@@ -206,6 +210,7 @@ func Load() (*Config, error) {
 		AuthCodeChannels:                   getStringSlice(v, "auth.code_channels"),
 		AuthCodeDailyLimitPerTarget:        v.GetInt("auth.code_daily_limit_per_target"),
 		AuthCodeDailyLimitPerIP:            v.GetInt("auth.code_daily_limit_per_ip"),
+		AuthCodeMaxAttempts:                v.GetInt("auth.code_max_attempts"),
 
 		SMTPHost:        v.GetString("smtp.host"),
 		SMTPPort:        v.GetInt("smtp.port"),
@@ -402,6 +407,9 @@ func (c *Config) Validate() error {
 		if c.AuthCodeDailyLimitPerIP <= 0 {
 			return errors.New("production 环境必须设置 auth.code_daily_limit_per_ip > 0（建议 100）")
 		}
+		if c.AuthCodeMaxAttempts <= 0 {
+			return errors.New("production 环境必须设置 auth.code_max_attempts > 0（建议 3）")
+		}
 		if c.OAuthDevMode {
 			return errors.New("production 环境不能启用 oauth.dev_mode")
 		}
@@ -582,6 +590,8 @@ func loadViper() (*viper.Viper, error) {
 	// 老配置目录没有这些 key 时也必须生效，否则升级后配额形同虚设。
 	v.SetDefault("auth.code_daily_limit_per_target", 10)
 	v.SetDefault("auth.code_daily_limit_per_ip", 100)
+	// 单码尝试上限：默认 3 次；老配置目录没有该 key 时也必须生效，避免升级后 < 旧行为。
+	v.SetDefault("auth.code_max_attempts", 3)
 
 	// SMTP 超时同理：老配置目录里没有这两个 key 时，缺省值必须与代码内默认一致，
 	// 否则升级后要么预算缺失、要么 SMTP 拿到 0 超时立刻打断读写。
@@ -669,6 +679,7 @@ var envBindings = map[string]string{
 	"auth.code_channels":                      "AUTH_CODE_CHANNELS",
 	"auth.code_daily_limit_per_target":        "AUTH_CODE_DAILY_LIMIT_PER_TARGET",
 	"auth.code_daily_limit_per_ip":            "AUTH_CODE_DAILY_LIMIT_PER_IP",
+	"auth.code_max_attempts":                  "AUTH_CODE_MAX_ATTEMPTS",
 	"smtp.host":                               "SMTP_HOST",
 	"smtp.port":                               "SMTP_PORT",
 	"smtp.username":                           "SMTP_USERNAME",

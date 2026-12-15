@@ -119,10 +119,11 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 
 	// 可观测：装配 Prometheus 指标（在 app 层注册 collector，保持 handler 不碰基础设施）。
 	var (
-		metricsMiddleware gin.HandlerFunc
-		metricsHandler    http.Handler
-		codeObserver      authservice.CodeSendObserver
-		auditObserver     adminservice.AuditObserver
+		metricsMiddleware     gin.HandlerFunc
+		metricsHandler        http.Handler
+		codeObserver          authservice.CodeSendObserver
+		refreshReplayObserver authservice.RefreshReplayObserver
+		auditObserver         adminservice.AuditObserver
 	)
 	var rateLimitObserver middleware.RateLimitFallbackObserver
 	if cfg.MetricsEnabled {
@@ -136,6 +137,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		metricsMiddleware = m.Middleware()
 		metricsHandler = m.Handler()
 		codeObserver = m
+		refreshReplayObserver = m
 		auditObserver = m
 		rateLimitObserver = m
 	}
@@ -169,7 +171,9 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		authservice.WithCodeSender(codeSender),
 		authservice.WithCodeChannels(codeChannels),
 		authservice.WithCodeQuota(cfg.AuthCodeDailyLimitPerTarget, cfg.AuthCodeDailyLimitPerIP),
+		authservice.WithCodeMaxAttempts(cfg.AuthCodeMaxAttempts),
 		authservice.WithCodeSendObserver(codeObserver),
+		authservice.WithRefreshReplayObserver(refreshReplayObserver),
 		authservice.WithOAuthDevMode(cfg.OAuthDevMode),
 		authservice.WithOAuthProviders(cfg.OAuthProviders),
 		authservice.WithOAuthVerifier(buildOAuthVerifier(cfg, logger)),

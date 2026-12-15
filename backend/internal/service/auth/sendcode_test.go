@@ -72,6 +72,121 @@ func TestVerifyCodeWithoutCacheReturnsInternal(t *testing.T) {
 	}
 }
 
+// verifyCodeSvc 构造只用于验证码校验的 service（可用 mock fallback 关闭、可控尝试上限）。
+func verifyCodeSvc(t *testing.T, rdb redis.UniversalClient, maxAttempts int) *AuthServiceImpl {
+	t.Helper()
+	svc, ok := New(testutil.NewFakeUserRepo(), NewRedisCacheStore(rdb),
+		WithTokenIssuer(testTokenIssuer()),
+		WithCodeMaxAttempts(maxAttempts),
+	).(*AuthServiceImpl)
+	if !ok {
+		t.Fatal("expected *AuthServiceImpl")
+	}
+	return svc
+}
+
+// TestVerifyCode_AttemptLimitBurnsCode 验证单个验证码错误达到上限后立即作废：
+// 之后即使输入正确码也不能通过，必须重新下发。
+func TestVerifyCode_AttemptLimitBurnsCode(t *testing.T) {
+	_, rdb := newTestRDB(t)
+	svc := verifyCodeSvc(t, rdb, 3)
+	ctx := context.Background()
+	codeKey := svc.codeRedisKey("sms", "13800138000")
+	attemptKey := svc.codeAttemptKey("sms", "13800138000")
+	if err := rdb.Set(ctx, codeKey, "654321", codeExpiry).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 前两次错误：验证码保留，尝试计数累加且有 TTL。
+	for i := 0; i < 2; i++ {
+		valid, e := svc.verifyCode(ctx, "sms", "13800138000", "000000")
+		if e != nil || valid {
+			t.Fatalf("attempt %d = (%v, %v), want (false, nil)", i+1, valid, e)
+		}
+	}
+	if n, _ := rdb.Exists(ctx, codeKey).Result(); n != 1 {
+		t.Fatal("code should survive before reaching the attempt limit")
+	}
+	ttl, ttlErr := rdb.TTL(ctx, attemptKey).Result()
+	if ttlErr != nil || ttl <= 0 {
+		t.Fatalf("attempt key TTL = %v (err %v), want > 0", ttl, ttlErr)
+	}
+
+	// 第三次错误：达到上限，验证码被删除，正确码也不能再用。
+	if valid, e := svc.verifyCode(ctx, "sms", "13800138000", "000000"); e != nil || valid {
+		t.Fatalf("third wrong attempt = (%v, %v), want (false, nil)", valid, e)
+	}
+	if n, _ := rdb.Exists(ctx, codeKey).Result(); n != 0 {
+		t.Fatal("code key should be removed after reaching max attempts")
+	}
+	if valid, e := svc.verifyCode(ctx, "sms", "13800138000", "654321"); e != nil || valid {
+		t.Fatalf("burned code verify = (%v, %v), want (false, nil)", valid, e)
+	}
+}
+
+// TestVerifyCode_SuccessClearsAttempts 验证校验成功后尝试计数被清理，不影响下一次下发。
+func TestVerifyCode_SuccessClearsAttempts(t *testing.T) {
+	_, rdb := newTestRDB(t)
+	svc := verifyCodeSvc(t, rdb, 3)
+	ctx := context.Background()
+	codeKey := svc.codeRedisKey("sms", "13800138001")
+	attemptKey := svc.codeAttemptKey("sms", "13800138001")
+	if err := rdb.Set(ctx, codeKey, "654321", codeExpiry).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if valid, e := svc.verifyCode(ctx, "sms", "13800138001", "000000"); e != nil || valid {
+		t.Fatalf("wrong attempt = (%v, %v), want (false, nil)", valid, e)
+	}
+	valid, e := svc.verifyCode(ctx, "sms", "13800138001", "654321")
+	if e != nil || !valid {
+		t.Fatalf("correct code = (%v, %v), want (true, nil)", valid, e)
+	}
+	if n, _ := rdb.Exists(ctx, attemptKey).Result(); n != 0 {
+		t.Fatal("attempt key should be cleared after successful verification")
+	}
+}
+
+// TestVerifyCode_AttemptLimitDisabled 验证 0 关闭限制：错误多次后正确码仍可通过。
+func TestVerifyCode_AttemptLimitDisabled(t *testing.T) {
+	_, rdb := newTestRDB(t)
+	svc := verifyCodeSvc(t, rdb, 0)
+	ctx := context.Background()
+	codeKey := svc.codeRedisKey("sms", "13800138002")
+	if err := rdb.Set(ctx, codeKey, "654321", codeExpiry).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 5; i++ {
+		if valid, e := svc.verifyCode(ctx, "sms", "13800138002", "000000"); e != nil || valid {
+			t.Fatalf("wrong attempt %d = (%v, %v), want (false, nil)", i+1, valid, e)
+		}
+	}
+	valid, e := svc.verifyCode(ctx, "sms", "13800138002", "654321")
+	if e != nil || !valid {
+		t.Fatalf("correct code with limit disabled = (%v, %v), want (true, nil)", valid, e)
+	}
+}
+
+// TestSendCode_ResetsAttempts 验证下发新码会重置旧的尝试计数，
+// 否则旧码累计的失败次数会让新码第一次输错就被判超限。
+func TestSendCode_ResetsAttempts(t *testing.T) {
+	_, rdb := newTestRDB(t)
+	svc := sendCodeSvc(t, rdb, &captureSender{}, true)
+	ctx := context.Background()
+	attemptKey := svc.codeAttemptKey("sms", "13800138003")
+	if err := rdb.Set(ctx, attemptKey, "3", codeExpiry).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if e := svc.SendCode(ctx, "sms", "13800138003", ""); e != nil {
+		t.Fatalf("SendCode error: %v", e)
+	}
+	if n, _ := rdb.Exists(ctx, attemptKey).Result(); n != 0 {
+		t.Fatal("SendCode should reset the attempt counter for the target")
+	}
+}
+
 // Redis 故障时验证码校验必须是 500，而不是 401：旧实现把 Eval 错误吞成 false，
 // 一次 Redis 抖动会表现为「所有人的验证码都错了」，监控上也看不到任何异常。
 func TestLoginWithCodeRedisFailureIsInternal(t *testing.T) {
