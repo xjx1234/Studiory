@@ -62,6 +62,30 @@ type SendCodeReq struct {
 	Target string `json:"target" binding:"required"`
 }
 
+// ResetPasswordReq 通过验证码重置密码；phone/email 二选一。
+type ResetPasswordReq struct {
+	Phone       string `json:"phone"        binding:"omitempty,phone_cn"`
+	Email       string `json:"email"        binding:"omitempty,email"`
+	Code        string `json:"code"         binding:"required,len=6"`
+	NewPassword string `json:"new_password" binding:"required,strong_password"`
+}
+
+// Validate 补齐「标识恰好一个」的跨字段规则；service 层有同样的兜底。
+func (r *ResetPasswordReq) Validate() error {
+	switch {
+	case r.Phone == "" && r.Email == "":
+		return errResetNeedsIdentifier
+	case r.Phone != "" && r.Email != "":
+		return errResetSingleIdentifier
+	}
+	return nil
+}
+
+var (
+	errResetNeedsIdentifier  = errors.New("reset password requires phone or email")
+	errResetSingleIdentifier = errors.New("reset password accepts either phone or email")
+)
+
 // Validate 按 type 校验 target 格式，防止 SMTP 头注入。
 //
 // 允许 "+86 138-0013-8000" 这类带分隔符的写法：判定用的是归一化后的形式，
@@ -199,6 +223,31 @@ func (h *AuthHandler) SendCode(c *gin.Context) {
 
 	// c.ClientIP() 已按 trusted_proxies 还原，作为按 IP 日配额的维度。
 	e := h.svc.SendCode(c.Request.Context(), req.Type, req.Target, c.ClientIP())
+	if e != nil {
+		failDomain(c, e)
+		return
+	}
+
+	resp.OK(c, nil)
+}
+
+// ResetPassword 通过验证码重置密码；成功后该用户全部会话与旧 access token 失效。
+func (h *AuthHandler) ResetPassword(c *gin.Context) {
+	var req ResetPasswordReq
+	if !request.Bind(c, &req) {
+		return
+	}
+	if err := req.Validate(); err != nil {
+		resp.Fail(c, errcode.ErrBadRequest)
+		return
+	}
+
+	e := h.svc.ResetPassword(c.Request.Context(), &authservice.ResetPasswordInput{
+		Phone:       req.Phone,
+		Email:       req.Email,
+		Code:        req.Code,
+		NewPassword: req.NewPassword,
+	})
 	if e != nil {
 		failDomain(c, e)
 		return

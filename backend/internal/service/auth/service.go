@@ -32,6 +32,8 @@ type Service interface {
 	Register(ctx context.Context, input *RegisterInput) (*auth.LoginResult, error)
 	// SendCode 下发验证码。clientIP 用于按 IP 的日配额；为空时跳过该维度（测试/本地调试）。
 	SendCode(ctx context.Context, codeType, target, clientIP string) error
+	// ResetPassword 通过一次性验证码重设密码，并吊销该用户全部会话与旧 access token。
+	ResetPassword(ctx context.Context, in *ResetPasswordInput) error
 	Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, error)
 	Logout(ctx context.Context, refreshToken string) error
 }

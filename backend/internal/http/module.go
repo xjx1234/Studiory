@@ -51,6 +51,7 @@ func (m AuthModule) Register(v1 *gin.RouterGroup) error {
 	g.POST("/register", m.AuthRateLimit, h.Register)
 	g.POST("/login", m.AuthRateLimit, h.Login)
 	g.POST("/send-code", h.SendCode)
+	g.POST("/reset-password", m.AuthRateLimit, h.ResetPassword)
 	g.POST("/refresh", h.Refresh)
 	g.POST("/logout", h.Logout)
 	return nil

@@ -622,3 +622,59 @@ func TestAuthModule_AppliesAuthRateLimit(t *testing.T) {
 		t.Fatal("send-code must not use the auth bucket")
 	}
 }
+
+// TestResetPasswordHandler 覆盖 handler 的两类边界：跨字段校验直接 400 且不触达 service；
+// service 错误码按既有映射落到 HTTP/业务码（验证码错误 400/10005、账号锁定 429/10010）。
+func TestResetPasswordHandler(t *testing.T) {
+	r, ts := newTestServer(t)
+
+	called := false
+	ts.auth.resetFn = func(context.Context, *authservice.ResetPasswordInput) error {
+		called = true
+		return nil
+	}
+	w, body := doJSON(t, r, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{
+		"phone": "13800138000", "email": "dev@example.com",
+		"code": "123456", "new_password": "Str0ng!Pass",
+	})
+	if w.Code != http.StatusBadRequest || body.Code != errcode.ErrBadRequest.Code {
+		t.Fatalf("both identifiers: http=%d code=%d want 400/%d", w.Code, body.Code, errcode.ErrBadRequest.Code)
+	}
+	if called {
+		t.Fatal("validation failure must not reach the service")
+	}
+
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   int
+	}{
+		{"invalid code", domainerr.New(domainerr.CodeInvalidCode, "mismatch"), http.StatusBadRequest, errcode.ErrInvalidCode.Code},
+		{"account locked", domainerr.New(domainerr.CodeAccountLocked, "locked"), http.StatusTooManyRequests, errcode.ErrAccountLocked.Code},
+	}
+	for _, tc := range cases {
+		ts.auth.resetFn = func(context.Context, *authservice.ResetPasswordInput) error { return tc.err }
+		w, body := doJSON(t, r, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{
+			"phone": "13800138000", "code": "123456", "new_password": "Str0ng!Pass",
+		})
+		if w.Code != tc.wantStatus || body.Code != tc.wantCode {
+			t.Errorf("%s: http=%d code=%d want %d/%d", tc.name, w.Code, body.Code, tc.wantStatus, tc.wantCode)
+		}
+	}
+
+	var got *authservice.ResetPasswordInput
+	ts.auth.resetFn = func(_ context.Context, in *authservice.ResetPasswordInput) error {
+		got = in
+		return nil
+	}
+	w, body = doJSON(t, r, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{
+		"phone": "13800138000", "code": "123456", "new_password": "Str0ng!Pass",
+	})
+	if w.Code != http.StatusOK || body.Code != 0 {
+		t.Fatalf("reset: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
+	}
+	if got == nil || got.Phone != "13800138000" || got.Code != "123456" || got.NewPassword != "Str0ng!Pass" {
+		t.Errorf("service input = %+v, want phone/code/new_password forwarded", got)
+	}
+}

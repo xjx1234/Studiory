@@ -72,6 +72,7 @@ refresh token 是**一次性凭证**：每次 `Refresh` 用 `SET NX` 原子地�
 | 登录 | `internal/service/auth/login.go` |
 | 刷新/登出 | `internal/service/auth/token.go` |
 | 改密 | `internal/service/user/service.go` |
+| 重置密码 | `internal/service/auth/reset.go` |
 | 禁用用户 | `internal/service/admin/service.go` |
 | 中间件 | `internal/http/middleware/auth.go` |
 | 装配 | `internal/app/app.go` |

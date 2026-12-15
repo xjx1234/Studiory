@@ -36,6 +36,7 @@ type fakeAuthService struct {
 	loginFn    func(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error)
 	registerFn func(ctx context.Context, in *authservice.RegisterInput) (*auth.LoginResult, error)
 	sendCodeFn func(ctx context.Context, codeType, target, clientIP string) error
+	resetFn    func(ctx context.Context, in *authservice.ResetPasswordInput) error
 	refreshFn  func(ctx context.Context, refreshToken string) (*auth.TokenPair, error)
 	logoutFn   func(ctx context.Context, refreshToken string) error
 }
@@ -66,6 +67,13 @@ func (f *fakeAuthService) Register(ctx context.Context, in *authservice.Register
 func (f *fakeAuthService) SendCode(ctx context.Context, codeType, target, clientIP string) error {
 	if f.sendCodeFn != nil {
 		return f.sendCodeFn(ctx, codeType, target, clientIP)
+	}
+	return nil
+}
+
+func (f *fakeAuthService) ResetPassword(ctx context.Context, in *authservice.ResetPasswordInput) error {
+	if f.resetFn != nil {
+		return f.resetFn(ctx, in)
 	}
 	return nil
 }

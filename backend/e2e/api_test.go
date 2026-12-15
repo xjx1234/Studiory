@@ -176,6 +176,55 @@ func TestRefreshReplayRevokesSession(t *testing.T) {
 	}
 }
 
+// TestResetPassword 验证「忘记密码」主路径：注册后凭验证码重置密码，
+// 旧密码与旧 token 立即失效，新密码可正常登录。
+func TestResetPassword(t *testing.T) {
+	phone := uniquePhone()
+	login := registerAndLogin(t, phone, "Str0ng!Pass")
+
+	// mock 模式下 Redis 无码时固定码 123456 直接通过，无需真的走 send-code。
+	w, body := doJSON(t, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{
+		"phone":        phone,
+		"code":         "123456",
+		"new_password": "NewPass123",
+	})
+	if w.Code != http.StatusOK || body.Code != 0 {
+		t.Fatalf("reset password: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
+	}
+
+	// 旧密码失效
+	w, _ = doJSON(t, http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"grant_type": "password",
+		"phone":      phone,
+		"password":   "Str0ng!Pass",
+	})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("login with old password: http=%d want 401", w.Code)
+	}
+
+	// 旧 access/refresh token 失效
+	w, _ = doJSON(t, http.MethodGet, "/api/v1/user/profile", nil, bearer(login.Tokens.AccessToken)...)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("old access token: http=%d want 401", w.Code)
+	}
+	w, _ = doJSON(t, http.MethodPost, "/api/v1/auth/refresh", map[string]any{
+		"refresh_token": login.Tokens.RefreshToken,
+	})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("old refresh token: http=%d want 401", w.Code)
+	}
+
+	// 新密码可登录
+	w, body = doJSON(t, http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"grant_type": "password",
+		"phone":      phone,
+		"password":   "NewPass123",
+	})
+	if w.Code != http.StatusOK || body.Code != 0 {
+		t.Fatalf("login with new password: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
+	}
+}
+
 func TestAdminUsersFlow(t *testing.T) {
 	const adminPass = "Admin!Pass1"
 	adminPhone := uniquePhone()

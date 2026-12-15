@@ -347,6 +347,30 @@ components:
         target:
           type: string
 
+    ResetPasswordReq:
+      type: object
+      required: [code, new_password]
+      description: |
+        通过一次性验证码重置密码。phone / email 二选一（同时提供或都不提供返回 20001）。
+        验证码通过 /api/v1/auth/send-code 下发，单码默认最多错 3 次即作废；校验成功即被消费。
+        重置成功后该用户全部会话与旧 access token 立即失效，需要重新登录。
+      properties:
+        phone:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 72
+          description: 新密码；至少含一个字母和一个数字（上限来自 bcrypt，超限返回 400）
+
     RefreshReq:
       type: object
       required: [refresh_token]
@@ -576,6 +600,53 @@ paths:
           description: >-
             请求预算耗尽（code 50002）：网关在 `app.send_code_request_timeout` 内没有返回。
             与 500 同样会清理冷却/验证码键，但配额仍已消耗。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+
+  /api/v1/auth/reset-password:
+    post:
+      tags: [auth]
+      description: >-
+        通过一次性验证码重置密码。验证码校验通过后立即消费；重置成功会吊销该用户全部会话、
+        写入 uid 级吊销时间戳，旧 access/refresh token 立即失效。
+        验证码错误计入账号级锁定（5 次/10 分钟），且单个验证码默认最多错 3 次即作废。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordReq'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '400':
+          description: >-
+            参数错误（code 20001），如 phone/email 未提供或同时提供、密码不符合强度要求；
+            或验证码错误/已作废（code 10005 err_invalid_code）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '404':
+          description: 该手机号/邮箱未注册（code 30001，message 为 err_user_not_found）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '429':
+          description: 账号因连续失败被临时锁定（code 10010 err_account_locked）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '500':
+          description: 内部错误（code 50001），如密码落库失败。
           content:
             application/json:
               schema:

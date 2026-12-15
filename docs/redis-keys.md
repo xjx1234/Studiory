@@ -38,7 +38,7 @@
 
 | 键格式 | 类型 | TTL | 说明 |
 |--------|------|-----|------|
-| `app:revoke:uid:{user_id}` | string（Unix 时间戳） | 与 Access Token 有效期一致 | 改密或禁用账号后，吊销该用户此前签发的 access token |
+| `app:revoke:uid:{user_id}` | string（Unix 时间戳） | 与 Access Token 有效期一致 | 改密、重置密码或禁用账号后，吊销该用户此前签发的 access token |
 
 - 写入当前时间戳；`Auth` 中间件校验 token 的 `iat` 是否早于该时间戳。
 - `{user_id}` 一律是 canonical UUID 字符串（小写 + 连字符）。写入方是管理员请求里的路径参数，读取方是 JWT `uid` claim，

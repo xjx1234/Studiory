@@ -107,6 +107,17 @@ func TestOpenAPISchemaMatchesHandlers(t *testing.T) {
 			dataNull: true,
 		},
 		{
+			name:        "reset-password",
+			method:      http.MethodPost,
+			template:    "/api/v1/auth/reset-password",
+			requestType: reflect.TypeOf(ResetPasswordReq{}),
+			payloads: []map[string]any{
+				{"phone": "13800138000", "code": "123456", "new_password": "Str0ng!Pass"},
+				{"email": "dev@example.com", "code": "123456", "new_password": "Str0ng!Pass"},
+			},
+			dataNull: true,
+		},
+		{
 			name:         "refresh",
 			method:       http.MethodPost,
 			template:     "/api/v1/auth/refresh",
