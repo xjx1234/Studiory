@@ -13,20 +13,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// newTestModules 用假 service 组装与生产一致的路由模块列表。
+// newTestModules 用 ts 中的假 service 组装与生产一致的路由模块列表。
 // 新增模块时这里同步追加一项，避免每个路由用例都重复拼装。
 func newTestModules(
-	authSvc authservice.Service,
-	userSvc userservice.Service,
-	todoSvc todoservice.Service,
-	adminSvc adminservice.Service,
+	ts *testServer,
 	auth, rateLimit gin.HandlerFunc,
 ) []Module {
 	return []Module{
-		AuthModule{Svc: authSvc, AuthRateLimit: rateLimit},
-		UserModule{Svc: userSvc, Auth: auth, RateLimit: rateLimit},
-		TodoModule{Svc: todoSvc, Auth: auth, RateLimit: rateLimit},
-		AdminModule{Svc: adminSvc, Auth: auth, RateLimit: rateLimit},
+		AuthModule{Svc: ts.auth, AuthRateLimit: rateLimit},
+		UserModule{Svc: ts.user, Auth: auth, RateLimit: rateLimit},
+		TodoModule{Svc: ts.todo, Auth: auth, RateLimit: rateLimit},
+		AdminModule{Svc: ts.admin, Auth: auth, RateLimit: rateLimit},
 	}
 }
 

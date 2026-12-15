@@ -27,10 +27,7 @@ func newRedisBackedTestRouter(t *testing.T, rdb *redis.Client) *gin.Engine {
 			RateLimitPerMinute: 1000,
 		},
 		RateLimitMiddleware: middleware.RateLimit(1000, rdb, "test"),
-		Modules: newTestModules(
-			&fakeAuthService{}, &fakeUserService{}, &fakeTodoService{}, &fakeAdminService{},
-			fakeAuthMiddleware, func(c *gin.Context) { c.Next() },
-		),
+		Modules:             newTestModules(newTestServices(), fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		ReadyChecks: []ReadyCheck{
 			{Name: "PostgreSQL", Check: func(context.Context) error { return nil }},
 			{Name: "Redis", Check: func(ctx context.Context) error { return rdb.Ping(ctx).Err() }},

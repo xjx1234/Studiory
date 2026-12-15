@@ -48,6 +48,17 @@ type testServer struct {
 	admin *fakeAdminService
 }
 
+// newTestServices 统一装配所有 fake service；新增业务模块时只需在这里加一项，
+// 路由用例通过 newTestModules 自动带上，不必逐个改写构造点。
+func newTestServices() *testServer {
+	return &testServer{
+		auth:  &fakeAuthService{},
+		user:  &fakeUserService{},
+		todo:  &fakeTodoService{},
+		admin: &fakeAdminService{},
+	}
+}
+
 // fakeAuthMiddleware 模拟鉴权：读取测试头 X-Test-UserID / X-Test-Role。
 // 缺少 userID 时返回 401，模拟未登录。
 func fakeAuthMiddleware(c *gin.Context) {
@@ -68,17 +79,12 @@ func fakeAuthMiddleware(c *gin.Context) {
 func newTestServer(t *testing.T) (*gin.Engine, *testServer) {
 	t.Helper()
 
-	ts := &testServer{
-		auth:  &fakeAuthService{},
-		user:  &fakeUserService{},
-		todo:  &fakeTodoService{},
-		admin: &fakeAdminService{},
-	}
+	ts := newTestServices()
 
 	deps := &Deps{
 		Cfg:                 &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}},
 		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(ts.auth, ts.user, ts.todo, ts.admin, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Modules:             newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		ReadyChecks: []ReadyCheck{
 			{Name: "noop", Check: func(context.Context) error { return nil }},
 		},
@@ -506,16 +512,11 @@ func TestAdminSetStatus_CannotDisableSelf(t *testing.T) {
 
 func newMetricsTestServer(t *testing.T, token string) *gin.Engine {
 	t.Helper()
-	ts := &testServer{
-		auth:  &fakeAuthService{},
-		user:  &fakeUserService{},
-		todo:  &fakeTodoService{},
-		admin: &fakeAdminService{},
-	}
+	ts := newTestServices()
 	deps := &Deps{
 		Cfg:                 &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}, MetricsToken: token},
 		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(ts.auth, ts.user, ts.todo, ts.admin, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Modules:             newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		MetricsHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("# metrics ok\n"))

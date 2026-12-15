@@ -92,10 +92,7 @@ func newTrustedProxiesDeps(proxies []string) *Deps {
 			RedisKeyPrefix:       "tp-test",
 		},
 		RateLimitMiddleware: middleware.RateLimit(1, nil, "tp-test"),
-		Modules: newTestModules(
-			&fakeAuthService{}, &fakeUserService{}, &fakeTodoService{}, &fakeAdminService{},
-			fakeAuthMiddleware, func(c *gin.Context) { c.Next() },
-		),
+		Modules:             newTestModules(newTestServices(), fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		ReadyChecks: []ReadyCheck{
 			{Name: "noop", Check: func(context.Context) error { return nil }},
 		},

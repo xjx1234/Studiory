@@ -17,12 +17,7 @@ import (
 func budgetDeps(t *testing.T, global, sendCode time.Duration) (*gin.Engine, *testServer) {
 	t.Helper()
 
-	ts := &testServer{
-		auth:  &fakeAuthService{},
-		user:  &fakeUserService{},
-		todo:  &fakeTodoService{},
-		admin: &fakeAdminService{},
-	}
+	ts := newTestServices()
 	deps := &Deps{
 		Cfg: &config.Config{
 			AppEnv:                       "test",
@@ -31,7 +26,7 @@ func budgetDeps(t *testing.T, global, sendCode time.Duration) (*gin.Engine, *tes
 			ServerSendCodeRequestTimeout: sendCode,
 		},
 		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(ts.auth, ts.user, ts.todo, ts.admin, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Modules:             newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		ReadyChecks: []ReadyCheck{
 			{Name: "noop", Check: func(context.Context) error { return nil }},
 		},
