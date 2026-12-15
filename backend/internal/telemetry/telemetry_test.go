@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // keepSpansExporter 保留 InMemoryExporter 的 span：后者在 Shutdown 时会清空存储，
@@ -175,6 +176,9 @@ func TestEndpointURL(t *testing.T) {
 		{"host port insecure", "collector:4318", true, "http://collector:4318/v1/traces", false},
 		{"host port tls", "collector:4318", false, "https://collector:4318/v1/traces", false},
 		{"ipv6 host port", "[::1]:4318", true, "http://[::1]:4318/v1/traces", false},
+		{"ipv6 host port with zone", "[fe80::1%en0]:4318", true, "http://[fe80::1%25en0]:4318/v1/traces", false},
+		{"ipv6 host port with zone tls", "[fe80::1%en0]:4318", false, "https://[fe80::1%25en0]:4318/v1/traces", false},
+		{"url ipv6 with zone", "https://[fe80::1%25en0]:4318", true, "https://[fe80::1%25en0]:4318/v1/traces", false},
 		{"url without path gets default", "https://collector:4318", true, "https://collector:4318/v1/traces", false},
 		{"url explicit path preserved", "http://collector:4318/custom/traces", false, "http://collector:4318/custom/traces", false},
 		{"url root path preserved", "http://collector:4318/", false, "http://collector:4318/", false},
@@ -283,6 +287,51 @@ func TestSetupURLWithoutPathPostsToDefaultTracesPath(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no OTLP export request received after Shutdown")
+	}
+}
+
+func TestSetupWarnsOnPlaintextInProduction(t *testing.T) {
+	cases := []struct {
+		name        string
+		environment string
+		endpoint    string
+		insecure    bool
+		wantWarn    bool
+	}{
+		{"host port insecure in production", "production", "collector:4318", true, true},
+		{"host port tls in production", "production", "collector:4318", false, false},
+		{"http url in production", "production", "http://collector:4318", false, true},
+		{"https url in production", "production", "https://collector:4318", true, false},
+		{"http url outside production", "development", "http://collector:4318", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			preserveGlobals(t)
+			core, logs := observer.New(zap.WarnLevel)
+			exp := &keepSpansExporter{mem: tracetest.NewInMemoryExporter()}
+			tel, err := setup(context.Background(), Options{
+				Enabled:     true,
+				ServiceName: "test-svc",
+				Environment: tc.environment,
+				Endpoint:    tc.endpoint,
+				Insecure:    tc.insecure,
+				SampleRatio: 1,
+				Logger:      zap.New(core),
+			}, exp)
+			if err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+			gotWarn := false
+			for _, entry := range logs.All() {
+				if strings.Contains(entry.Message, "明文 HTTP") {
+					gotWarn = true
+				}
+			}
+			if gotWarn != tc.wantWarn {
+				t.Errorf("plaintext warn = %v, want %v (logs: %v)", gotWarn, tc.wantWarn, logs.All())
+			}
+		})
 	}
 }
 

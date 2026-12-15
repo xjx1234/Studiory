@@ -70,14 +70,17 @@ func setup(ctx context.Context, opts Options, exporter sdktrace.SpanExporter) (*
 	if opts.Logger == nil {
 		opts.Logger = zap.NewNop()
 	}
+	endpoint, err := endpointURL(opts.Endpoint, opts.Insecure)
+	if err != nil {
+		return nil, err
+	}
 	if exporter == nil {
-		var err error
-		exporter, err = newExporter(ctx, opts)
+		exporter, err = newExporter(ctx, endpoint)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if opts.Insecure && opts.Environment == "production" && !strings.Contains(opts.Endpoint, "://") {
+	if endpoint.Scheme == "http" && opts.Environment == "production" {
 		opts.Logger.Warn("OTLP trace 导出使用明文 HTTP，生产环境建议 TLS 或内网 collector",
 			zap.String("endpoint", opts.Endpoint))
 	}
@@ -104,12 +107,8 @@ func setup(ctx context.Context, opts Options, exporter sdktrace.SpanExporter) (*
 	return &Telemetry{provider: tp, propagator: prop, serviceName: opts.ServiceName}, nil
 }
 
-func newExporter(ctx context.Context, opts Options) (sdktrace.SpanExporter, error) {
-	u, err := endpointURL(opts.Endpoint, opts.Insecure)
-	if err != nil {
-		return nil, err
-	}
-	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(u.String()))
+func newExporter(ctx context.Context, endpoint *url.URL) (sdktrace.SpanExporter, error) {
+	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint.String()))
 	if err != nil {
 		return nil, fmt.Errorf("创建 OTLP/HTTP trace 导出器: %w", err)
 	}
@@ -146,12 +145,14 @@ func endpointURL(raw string, insecure bool) (*url.URL, error) {
 			scheme = "http"
 		}
 		hostPort := net.JoinHostPort(host, port)
-		u, err := url.Parse(scheme + "://" + hostPort + defaultTracesPath)
-		if err != nil {
-			return nil, fmt.Errorf("tracing.endpoint %q 主机格式无效: %w", raw, err)
-		}
-		// host 含 "/"、"@" 等字符时 url.Parse 会把 hostPort 拆错位，必须逐段核对。
-		if u.Host != hostPort || u.User != nil || u.Path != defaultTracesPath || u.RawQuery != "" || u.Fragment != "" {
+		// 直接构造 URL 而不拼接字符串再 url.Parse：URL.Host 中 IPv6 zone 的 "%" 是
+		// 未编码形式，url.Parse 会把 "://[fe80::1%25en0]:4318" 解码成 "[fe80::1%en0]:4318"
+		// 与拼接值不等而误拒，裸 "%en0" 则直接 invalid URL escape；URL.String() 负责编码为 %25。
+		u := &url.URL{Scheme: scheme, Host: hostPort, Path: defaultTracesPath}
+		// 回解析校验 host 合法性：含空白、"/"、"@"、"?"、"#" 等字符的 host 会被
+		// URL.String() 转义成 URL 不允许的 percent-escape，url.Parse 拒绝。
+		if reparsed, err := url.Parse(u.String()); err != nil ||
+			reparsed.Host != u.Host || reparsed.Path != defaultTracesPath {
 			return nil, fmt.Errorf("tracing.endpoint %q 主机格式无效", raw)
 		}
 		return u, nil
