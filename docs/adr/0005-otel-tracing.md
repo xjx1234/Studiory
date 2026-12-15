@@ -24,14 +24,20 @@ P2-3（[CODE_REVIEW](../../CODE_REVIEW.md)）：服务没有分布式追踪。�
 
 | 依赖 | 选用版本 | 已验证约束 |
 |---|---|---|
-| `go.opentelemetry.io/otel` | v1.41.0 | 已是 indirect，升级为 direct |
-| `go.opentelemetry.io/otel/sdk` | v1.41.0 | 与 core 同版本发布 |
-| `.../exporters/otlp/otlptrace/otlptracehttp` | v1.41.0 | `New(ctx, WithEndpoint/WithEndpointURL/WithInsecure)`，无导出器 env 直读被我们覆盖时仍透传 headers 等标准 env |
+| `go.opentelemetry.io/otel` | v1.47.0 | 已是 indirect，升级为 direct；2026-12-15 从 v1.41.0 安全升级（GO-2026-6974 等） |
+| `go.opentelemetry.io/otel/sdk` | v1.47.0 | 与 core 同版本发布 |
+| `.../exporters/otlp/otlptrace/otlptracehttp` | v1.47.0 | `New(ctx, WithEndpoint/WithEndpointURL/WithInsecure)`，无导出器 env 直读被我们覆盖时仍透传 headers 等标准 env |
 | `.../contrib/instrumentation/github.com/gin-gonic/gin/otelgin` | v0.63.0 | go.mod 要求 gin **v1.10.1**、otel ≥ v1.38.0；v0.64.x 要求 gin v1.11.0 |
 | `github.com/uptrace/bun/extra/bunotel` | v1.3.0 | 与 bun v1.3.0 配套，要求 otel ≥ v1.40.0 |
 | `github.com/redis/go-redis/extra/redisotel/v9` | v9.7.3 | 与 go-redis v9.7.3 精确配套，要求 otel ≥ v1.22.0 |
 
 仓库现状 pin：gin v1.10.0、bun v1.3.0、go-redis v9.7.3。
+
+安全升级（2026-12-15）：首次 CI push 的 govulncheck 标出 otel v1.41.0
+（GO-2026-6974 / GO-2026-6505 / GO-2026-4985）与传递依赖 grpc v1.79.1
+（GO-2026-6348 / GO-2026-6061）。按各条 `Fixed in` 升级：otel 全家桶 → v1.47.0、
+grpc → v1.83.2（otlptrace v1.47.0 要求的 ≥ v1.83.2）；otelgin/bunotel/redisotel
+版本不变，单测与 lint 两模式仍绿。
 
 关键机制（读 pin 源码确认，不是推测）：
 
