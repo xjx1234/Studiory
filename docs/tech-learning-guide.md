@@ -829,7 +829,9 @@ Setup Go 之后连 `${{ env.GOTOOLCHAIN }}` 都取到 `local`，workflow 级 `en
 
 ### 5.2 OpenAPI 契约校验
 
-`internal/openapi/` 包实现"路由 vs 文档"双向对比：
+契约测试分两层，均在 `make openapi-check`（CI `backend` job）中执行。
+
+**第一层：路由 ↔ 文档操作集**，`internal/openapi/` 包实现"路由 vs 文档"双向对比：
 
 ```go
 // 从 openapi.yaml 提取操作列表
@@ -854,6 +856,14 @@ if len(onlyRouter) > 0 {
 }
 ```
 
+**第二层：字段级 schema 契约**（`internal/http/openapi_schema_test.go`）：
+
+- `TestOpenAPIDocumentStructure`：文档结构自检——每个响应都声明 `application/json` schema 且包在 `UnifiedResponse` 信封（`$ref` 或 `allOf` 的 data 分支），`requestBody` 必填且带 JSON schema，路径模板 `{param}` 都有必填 `string` 路径参数声明，`UnifiedResponse` 字段与 `resp.Response` 对齐。
+- `TestOpenAPISchemaMatchesHandlers`：按操作用例表逐条核对——
+  - **请求**：requestBody schema 与 handler 绑定的 DTO（`json` / `binding` tag）双向比对属性名、`required` ↔ `binding:"required"`、`oneof=` ↔ `enum`（集合相等）与字段类型映射；`binding` 中的 `min=`/`max=`/`len=` 必须在 `minLength`/`maxLength` 上一致。每条样例 payload 先过 schema 校验，再打到真实路由（fake service），断言 HTTP 200 + `code=0` 且响应 JSON 满足文档 schema。
+  - **响应**：200 响应的 `data` schema 与 handler 返回的 Go 类型递归比对（属性名、非 `omitempty` 字段 ↔ `required`、类型、数组元素）；`data: null` 的端点显式断言，且 schema 不得声明 data 结构。
+  - **覆盖对账**：文档中的每个操作必须出现在用例表，表里也不能有文档外的操作。
+
 CI 中作为 `backend` job 的一个步骤运行：
 
 ```yaml
@@ -861,7 +871,7 @@ CI 中作为 `backend` job 的一个步骤运行：
   run: go test -run 'Test(OpenAPI|LoadDocument)' ./internal/openapi/... ./internal/http/...
 ```
 
-**效果**：任何新增/删除接口如果忘了同步 `openapi.yaml`，CI 直接失败。
+**效果**：新增/删除接口忘了同步 `openapi.yaml`；改了 DTO 的 `json` tag、`binding` 规则或响应结构而文档没跟上；响应字段加了却没进 schema——CI 直接失败。
 
 ---
 
@@ -1242,7 +1252,7 @@ func TestCreate_Success(t *testing.T) {
 
 ### 步骤 8：文档同步
 
-更新 `docs/api/openapi.yaml`，添加 `/api/v1/user/orders` 路径定义。CI 会自动校验。
+更新 `docs/api/openapi.yaml`，添加 `/api/v1/user/orders` 路径与 schema 定义。CI 会自动校验（缺失或字段不一致都会红）。
 
 > **日常开发工作流**：`make compose-up` 起 PG+Redis → `make migrate-up` 建表 → `make run` 启动 API → 改代码自动重启。提交前执行 `make lint && make test && make openapi-check` 确保 CI 能过。
 
@@ -1264,7 +1274,7 @@ func TestCreate_Success(t *testing.T) {
 | **装饰器** | `zap.Field` helpers（UserIDField 等） | 空值自动省略，避免无效日志 |
 | **构建时注入** | `buildinfo` + ldflags | 编译时注入版本，运行时无额外开销 |
 | **配置分层** | base → env → local → 环境变量 | 不同环境共享配置，敏感值不提交 |
-| **契约测试** | `openapi` 包 | 代码与文档双向校验，防止漂移 |
+| **契约测试** | `internal/openapi/` + `internal/http/openapi_schema_test.go` | 路由/操作集 + 字段级 schema 双向校验，防止漂移 |
 | **分层测试** | unit → repo → handler → E2E | 从快到慢，从隔离到全链路 |
 
 ---
@@ -1293,7 +1303,7 @@ func TestCreate_Success(t *testing.T) {
 | Service 日志基础 | `internal/service/logging.go` |
 | 指标采集 | `internal/metrics/metrics.go` |
 | testcontainers 工具 | `internal/testutil/integration/containers.go` |
-| OpenAPI 契约校验 | `internal/openapi/contract.go` |
+| OpenAPI 契约校验 | `internal/openapi/contract.go`、`internal/http/openapi_schema_test.go` |
 | E2E 测试 | `e2e/api_test.go` |
 | CI 流水线 | `.github/workflows/ci.yml` |
 | Dockerfile | `backend/Dockerfile` |

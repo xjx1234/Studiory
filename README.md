@@ -181,7 +181,7 @@ MySQL 已知限制：
 - 结构化日志：[docs/logging.md](docs/logging.md)
 - 指标：[docs/metrics.md](docs/metrics.md)
 - 分布式追踪：[docs/tracing.md](docs/tracing.md)
-- OpenAPI：`docs/api/openapi.yaml`（CI 会校验文档合法性并与路由契约对比，见 `make openapi-check`）
+- OpenAPI：`docs/api/openapi.yaml`（CI 会校验文档合法性、路由操作集与字段级 schema 契约，见 `make openapi-check`）
 - 错误码：`docs/api/errcode.md`
 - 环境变量参考：[docs/env-vars.md](docs/env-vars.md)
 - 新增 SQL 方言：[docs/add-dialect.md](docs/add-dialect.md)
