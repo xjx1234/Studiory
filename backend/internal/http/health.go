@@ -26,15 +26,30 @@ type readyCheckResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// healthData 是 /health 的响应数据。
+type healthData struct {
+	Status    string `json:"status"`
+	Service   string `json:"service"`
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuildTime string `json:"build_time"`
+}
+
+// readyData 是 /ready 的响应数据（503 时 status 为 unready，checks 仍逐项返回）。
+type readyData struct {
+	Status string             `json:"status"`
+	Checks []readyCheckResult `json:"checks"`
+}
+
 func registerHealthRoutes(r *gin.Engine, deps *Deps) {
 	r.GET("/health", func(c *gin.Context) {
 		info := buildinfo.Current()
-		resp.OK(c, gin.H{
-			"status":     "ok",
-			"service":    "api",
-			"version":    info.Version,
-			"commit":     info.Commit,
-			"build_time": info.BuildTime,
+		resp.OK(c, healthData{
+			Status:    "ok",
+			Service:   "api",
+			Version:   info.Version,
+			Commit:    info.Commit,
+			BuildTime: info.BuildTime,
 		})
 	})
 
@@ -56,12 +71,12 @@ func registerHealthRoutes(r *gin.Engine, deps *Deps) {
 		}
 		wg.Wait()
 
-		payload := gin.H{"status": "ready", "checks": results}
+		payload := readyData{Status: "ready", Checks: results}
 		for _, result := range results {
 			if result.OK {
 				continue
 			}
-			payload["status"] = "unready"
+			payload.Status = "unready"
 			resp.FailWithData(c, errcode.ErrServiceUnavailable, payload)
 			return
 		}

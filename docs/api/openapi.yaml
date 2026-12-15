@@ -40,8 +40,63 @@ components:
           type: string
           nullable: true
 
+    HealthData:
+      type: object
+      required: [status, service, version, commit, build_time]
+      properties:
+        status:
+          type: string
+          example: ok
+        service:
+          type: string
+          example: api
+        version:
+          type: string
+        commit:
+          type: string
+        build_time:
+          type: string
+
+    ReadyData:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, unready]
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReadyCheckItem'
+
+    ReadyCheckItem:
+      type: object
+      required: [name, ok, latency_ms]
+      properties:
+        name:
+          type: string
+        ok:
+          type: boolean
+        latency_ms:
+          type: integer
+          format: int64
+        error:
+          type: string
+          description: 失败时的通用原因（成功时省略）
+
+    AdminPingData:
+      type: object
+      required: [status, scope]
+      properties:
+        status:
+          type: string
+        scope:
+          type: string
+          enum: [admin]
+
     TokenPair:
       type: object
+      required: [access_token, refresh_token, expires_in]
       properties:
         access_token:
           type: string
@@ -53,6 +108,7 @@ components:
 
     LoginResult:
       type: object
+      required: [tokens, user]
       properties:
         tokens:
           $ref: '#/components/schemas/TokenPair'
@@ -61,6 +117,7 @@ components:
 
     UserInfo:
       type: object
+      required: [id, nickname, avatar, role]
       properties:
         id:
           type: string
@@ -73,6 +130,7 @@ components:
 
     UserProfile:
       type: object
+      required: [id, nickname, avatar, role]
       properties:
         id:
           type: string
@@ -91,6 +149,7 @@ components:
 
     AdminUser:
       type: object
+      required: [id, nickname, avatar, role, status, created_at, updated_at]
       properties:
         id:
           type: string
@@ -123,6 +182,7 @@ components:
 
     AdminUserListData:
       type: object
+      required: [items, page, page_size, total]
       properties:
         items:
           type: array
@@ -156,6 +216,7 @@ components:
 
     TodoItem:
       type: object
+      required: [id, title, done, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -172,6 +233,7 @@ components:
 
     TodoListData:
       type: object
+      required: [items, page, page_size, total]
       properties:
         items:
           type: array
@@ -219,6 +281,8 @@ components:
           type: string
           nullable: true
           description: 一次性验证码（/api/v1/auth/send-code 下发）；password、code 两种 grant 均必填
+          minLength: 6
+          maxLength: 6
         password:
           type: string
           nullable: true
@@ -228,6 +292,7 @@ components:
         nickname:
           type: string
           nullable: true
+          maxLength: 30
 
     LoginReq:
       type: object
@@ -251,6 +316,8 @@ components:
         code:
           type: string
           nullable: true
+          minLength: 6
+          maxLength: 6
         provider:
           type: string
           enum: [wechat, apple, google]
@@ -326,7 +393,7 @@ components:
 
     UpdateTodoReq:
       type: object
-      required: [title, done]
+      required: [title]
       properties:
         title:
           type: string
@@ -334,6 +401,7 @@ components:
           maxLength: 200
         done:
           type: boolean
+          description: 省略时按 false 处理
 
 paths:
   /health:
@@ -345,7 +413,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UnifiedResponse'
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/HealthData'
 
   /ready:
     get:
@@ -356,7 +429,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UnifiedResponse'
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReadyData'
 
   /api/v1/auth/register:
     post:
@@ -470,6 +548,10 @@ paths:
             参数错误（code 20001）。包括 type 不是 sms/email、target 与 type 不匹配，或该渠道在当前部署中未启用
             （例如只配置了 SMTP、未接入短信 Provider 时请求 sms，返回本地化提示「该验证码渠道暂不可用」，
             而不是运行期 500）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
         '429':
           description: >-
             触发限流（code 20003）：60 秒内重复请求同一目标；或超过滚动 24 小时配额
@@ -746,7 +828,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UnifiedResponse'
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminPingData'
 
   /api/v1/admin/users:
     get:

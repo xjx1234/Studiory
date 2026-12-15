@@ -100,6 +100,11 @@ func (m TodoModule) Register(v1 *gin.RouterGroup) error {
 	return nil
 }
 
+type adminPingData struct {
+	Status string `json:"status"`
+	Scope  string `json:"scope"`
+}
+
 // AdminModule 注册 /admin（后台用户管理，需登录 + admin 角色 + 用户级限流）。
 type AdminModule struct {
 	Svc       adminservice.Service
@@ -116,7 +121,7 @@ func (m AdminModule) Register(v1 *gin.RouterGroup) error {
 	h := NewAdminUserHandler(m.Svc)
 	rg := v1.Group("/admin", m.Auth, m.RateLimit, middleware.RequireRole(repo.RoleAdmin))
 	rg.GET("/ping", func(c *gin.Context) {
-		resp.OK(c, gin.H{"status": "ok", "scope": repo.RoleAdmin})
+		resp.OK(c, adminPingData{Status: "ok", Scope: repo.RoleAdmin})
 	})
 	users := rg.Group("/users")
 	users.GET("", h.List)
