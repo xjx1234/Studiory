@@ -185,10 +185,10 @@ traces-only 接入（HTTP/DB/Redis + 日志关联），语义与验证方法见 
 | 变量 | 默认值 | 必填 | 说明 |
 |------|--------|------|------|
 | `TRACING_ENABLED` | `false` | 否 | 启用分布式追踪；关闭时不创建 provider、无额外 goroutine |
-| `TRACING_SERVICE_NAME` | `studiory-api` | 开启时必填 | 追踪后端的服务名（`service.name`）；空值启动失败 |
-| `TRACING_ENDPOINT` | `localhost:4318` | 开启时必填 | OTLP/HTTP collector：`host:port` 或完整 URL（完整 URL 的 scheme 决定是否 TLS） |
+| `TRACING_SERVICE_NAME` | `studiory-api` | 否 | 追踪后端的服务名（`service.name`）；开启时不能为空（空值启动失败） |
+| `TRACING_ENDPOINT` | `localhost:4318` | 否 | OTLP/HTTP collector：`host:port` 或完整 URL（URL 的 scheme 决定是否 TLS；省略路径自动补 `/v1/traces`）；开启时校验格式，非法值启动失败 |
 | `TRACING_INSECURE` | `true` | 否 | 仅 `host:port` 形式生效：`true` 走明文 HTTP；生产建议 TLS 或内网 collector（启动打 Warn） |
-| `TRACING_SAMPLE_RATIO` | `1.0` | 开启时必填 | 入口采样率，必须 `(0, 1]`；`ParentBased(TraceIDRatioBased)`，生产按流量与成本下调 |
+| `TRACING_SAMPLE_RATIO` | `1.0` | 否 | 入口采样率；开启时必须 `(0, 1]`，拒绝 0 与 NaN（启动失败）；`ParentBased(TraceIDRatioBased)`，生产按流量与成本下调 |
 
 ---
 

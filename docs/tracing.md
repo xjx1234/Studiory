@@ -27,9 +27,12 @@
 | `tracing.sample_ratio` | `TRACING_SAMPLE_RATIO` | `1.0` | 入口采样率，必须落在 `(0, 1]` |
 
 - **endpoint 两种写法**：`host:port` 时由 `insecure` 决定是否明文；
-  完整 URL（如 `https://collector:4318`）时由 scheme 决定 TLS。
-- **启动校验**：开启后 endpoint/service_name 不能为空，`sample_ratio` 不允许 0
-  （拒绝「开了但永远不产生数据」的静默配置）。
+  `http(s)` URL（如 `https://collector:4318`）时由 scheme 决定 TLS。
+  URL 省略路径时自动补 `/v1/traces`，显式路径原样保留。
+- **启动校验**：开启后 endpoint/service_name 不能为空，`sample_ratio` 必须落在
+  `(0, 1]`（拒绝 0 与 NaN，避免「开了但永远不产生数据」的静默配置）；
+  endpoint 格式非法（非 `host:port` 且无 scheme、非 `http(s)` scheme、缺少主机名、
+  端口越界、携带 userinfo/query/fragment 等）在装配阶段直接启动失败。
 - **collector 认证**：导出器仍读取标准环境变量（如 `OTEL_EXPORTER_OTLP_HEADERS`、
   `OTEL_EXPORTER_OTLP_TIMEOUT`）。这些变量由 OTel SDK 内部读取，
   **不在**本项目的 `envBindings` 契约与 envdocs 门禁内。

@@ -119,9 +119,9 @@ metrics:
 tracing:
   enabled: false             # 默认关闭：不创建 TracerProvider，无额外 goroutine
   service_name: studiory-api
-  endpoint: "localhost:4318" # host:port 或完整 URL（URL 的 scheme 决定 TLS）
+  endpoint: "localhost:4318" # host:port 或完整 URL（URL 的 scheme 决定 TLS；省略路径补 /v1/traces）
   insecure: true             # 仅 host:port 形式生效；生产可用内网明文 collector
-  sample_ratio: 1.0          # ParentBased(TraceIDRatioBased)，取值 (0, 1]
+  sample_ratio: 1.0          # ParentBased(TraceIDRatioBased)，取值 (0, 1]（拒绝 0/NaN）
 
 cors:
   allow_origins:
