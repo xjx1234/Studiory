@@ -7,6 +7,9 @@ package telemetry
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,7 +27,10 @@ import (
 	"go.uber.org/zap"
 )
 
-const serviceNamespace = "studiory"
+const (
+	serviceNamespace  = "studiory"
+	defaultTracesPath = "/v1/traces"
+)
 
 // Options 是追踪装配参数，字段与 config.Tracing* 一一对应。
 type Options struct {
@@ -33,6 +39,7 @@ type Options struct {
 	ServiceVersion string
 	Environment    string
 	// Endpoint 支持 host:port（TLS 由 Insecure 决定）或完整 URL（scheme 决定 TLS）。
+	// URL 省略路径时补 /v1/traces，显式路径原样保留；非法值由 Setup 返回 error。
 	Endpoint    string
 	Insecure    bool
 	SampleRatio float64
@@ -98,20 +105,83 @@ func setup(ctx context.Context, opts Options, exporter sdktrace.SpanExporter) (*
 }
 
 func newExporter(ctx context.Context, opts Options) (sdktrace.SpanExporter, error) {
-	var expOpts []otlptracehttp.Option
-	if strings.Contains(opts.Endpoint, "://") {
-		expOpts = append(expOpts, otlptracehttp.WithEndpointURL(opts.Endpoint))
-	} else {
-		expOpts = append(expOpts, otlptracehttp.WithEndpoint(opts.Endpoint))
-		if opts.Insecure {
-			expOpts = append(expOpts, otlptracehttp.WithInsecure())
-		}
+	u, err := endpointURL(opts.Endpoint, opts.Insecure)
+	if err != nil {
+		return nil, err
 	}
-	exporter, err := otlptracehttp.New(ctx, expOpts...)
+	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(u.String()))
 	if err != nil {
 		return nil, fmt.Errorf("创建 OTLP/HTTP trace 导出器: %w", err)
 	}
 	return exporter, nil
+}
+
+// endpointURL 校验并归一化 tracing.endpoint，统一返回完整 URL：
+//   - host:port：scheme 由 insecure 决定，路径补 /v1/traces；
+//   - http(s) URL：scheme 决定 TLS；禁止 userinfo/query/fragment；
+//     省略路径时补 /v1/traces（pinned otlptracehttp v1.47 对空路径按 "/" 发送，
+//     与文档示例 https://collector:4318 的预期不符），显式路径原样保留。
+//
+// 不依赖 otlptracehttp.WithEndpointURL 兜底解析：它对非法 URL 只记全局错误并保留
+// 默认 endpoint，会让配置错误静默漂移到 localhost:4318。
+func endpointURL(raw string, insecure bool) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("tracing.endpoint 不能为空")
+	}
+	if !strings.Contains(raw, "://") {
+		host, port, err := net.SplitHostPort(raw)
+		if err != nil {
+			return nil, fmt.Errorf("tracing.endpoint %q 必须是 host:port 或完整 http(s) URL: %w", raw, err)
+		}
+		if host == "" {
+			return nil, fmt.Errorf("tracing.endpoint %q 缺少主机名", raw)
+		}
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("tracing.endpoint %q 的端口必须在 1-65535", raw)
+		}
+		scheme := "https"
+		if insecure {
+			scheme = "http"
+		}
+		hostPort := net.JoinHostPort(host, port)
+		u, err := url.Parse(scheme + "://" + hostPort + defaultTracesPath)
+		if err != nil {
+			return nil, fmt.Errorf("tracing.endpoint %q 主机格式无效: %w", raw, err)
+		}
+		// host 含 "/"、"@" 等字符时 url.Parse 会把 hostPort 拆错位，必须逐段核对。
+		if u.Host != hostPort || u.User != nil || u.Path != defaultTracesPath || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("tracing.endpoint %q 主机格式无效", raw)
+		}
+		return u, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("tracing.endpoint %q 不是合法 URL: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("tracing.endpoint %q 的 scheme 只能是 http 或 https", raw)
+	}
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("tracing.endpoint %q 缺少主机名", raw)
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("tracing.endpoint %q 的端口必须在 1-65535", raw)
+		}
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("tracing.endpoint %q 不允许携带用户信息（认证请用 OTEL_EXPORTER_OTLP_HEADERS）", raw)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, fmt.Errorf("tracing.endpoint %q 不允许携带查询串或片段", raw)
+	}
+	if u.Path == "" {
+		u.Path = defaultTracesPath
+	}
+	return u, nil
 }
 
 // Enabled 报告追踪是否处于启用态；nil 接收者安全。

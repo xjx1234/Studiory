@@ -164,6 +164,128 @@ func TestShutdownFlushesAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestEndpointURL(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		insecure bool
+		want     string
+		wantErr  bool
+	}{
+		{"host port insecure", "collector:4318", true, "http://collector:4318/v1/traces", false},
+		{"host port tls", "collector:4318", false, "https://collector:4318/v1/traces", false},
+		{"ipv6 host port", "[::1]:4318", true, "http://[::1]:4318/v1/traces", false},
+		{"url without path gets default", "https://collector:4318", true, "https://collector:4318/v1/traces", false},
+		{"url explicit path preserved", "http://collector:4318/custom/traces", false, "http://collector:4318/custom/traces", false},
+		{"url root path preserved", "http://collector:4318/", false, "http://collector:4318/", false},
+		{"empty", "", true, "", true},
+		{"whitespace", "   ", true, "", true},
+		{"missing port", "collector", true, "", true},
+		{"non-numeric port", "collector:abc", true, "", true},
+		{"port zero", "collector:0", true, "", true},
+		{"port too large", "collector:70000", true, "", true},
+		{"empty host", ":4318", true, "", true},
+		{"host containing slash", "foo/bar:4318", true, "", true},
+		{"host containing at", "u@host:4318", true, "", true},
+		{"scheme only", "http://", true, "", true},
+		{"url missing host", "http://:4318", true, "", true},
+		{"unsupported scheme", "ftp://collector:4318", true, "", true},
+		{"url non-numeric port", "http://collector:abc", true, "", true},
+		{"url port zero", "http://collector:0", true, "", true},
+		{"url port too large", "http://collector:70000", true, "", true},
+		{"url userinfo", "http://user:pw@collector:4318", true, "", true},
+		{"url query", "http://collector:4318?token=x", true, "", true},
+		{"url fragment", "http://collector:4318/#frag", true, "", true},
+	}
+
+	for _, tc := range cases {
+		u, err := endpointURL(tc.raw, tc.insecure)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("%s: endpointURL(%q) = %q, want error", tc.name, tc.raw, u.String())
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: endpointURL(%q) error = %v", tc.name, tc.raw, err)
+			continue
+		}
+		if got := u.String(); got != tc.want {
+			t.Errorf("%s: endpointURL(%q) = %q, want %q", tc.name, tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestSetupRejectsInvalidEndpoint(t *testing.T) {
+	preserveGlobals(t)
+	for _, endpoint := range []string{"", "collector", "ftp://collector:4318", "http://user:pw@collector:4318", "http://collector:4318?x=1"} {
+		tel, err := Setup(context.Background(), Options{
+			Enabled:     true,
+			ServiceName: "test-svc",
+			Endpoint:    endpoint,
+			Insecure:    true,
+			SampleRatio: 1,
+			Logger:      zap.NewNop(),
+		})
+		if err == nil {
+			t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+			t.Errorf("Setup(endpoint=%q) succeeded, want error", endpoint)
+		}
+	}
+}
+
+// TestSetupURLWithoutPathPostsToDefaultTracesPath 锁定真实导出器行为：
+// otlptracehttp v1.47 对空路径按 "/" 发送，配置 URL 省略路径时必须补 /v1/traces。
+func TestSetupURLWithoutPathPostsToDefaultTracesPath(t *testing.T) {
+	preserveGlobals(t)
+	paths := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case paths <- r.URL.Path:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tel, err := Setup(context.Background(), Options{
+		Enabled:        true,
+		ServiceName:    "test-svc",
+		ServiceVersion: "test",
+		Environment:    "test",
+		Endpoint:       srv.URL, // httptest URL 不带路径
+		Insecure:       true,
+		SampleRatio:    1,
+		Logger:         zap.NewNop(),
+	})
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(tel.HTTPMiddleware())
+	router.GET("/ping", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ping", nil))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := tel.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	select {
+	case got := <-paths:
+		if got != defaultTracesPath {
+			t.Errorf("export path = %q, want %q", got, defaultTracesPath)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no OTLP export request received after Shutdown")
+	}
+}
+
 func TestInstrumentRedisDoesNotRecordStatements(t *testing.T) {
 	tel, exp := newTestTelemetry(t)
 	mr := miniredis.RunT(t)

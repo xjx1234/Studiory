@@ -461,7 +461,9 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(c.TracingServiceName) == "" {
 			return errors.New("tracing.enabled=true 时 tracing.service_name 不能为空")
 		}
-		if c.TracingSampleRatio <= 0 || c.TracingSampleRatio > 1 {
+		// 取反写法连带拒绝 NaN：NaN 使两侧比较都为 false，原写法会被绕过
+		// （viper 经 strconv.ParseFloat 解析环境变量 "NaN" 不报错）。
+		if !(c.TracingSampleRatio > 0 && c.TracingSampleRatio <= 1) {
 			return errors.New("tracing.sample_ratio 必须在 (0, 1] 区间（开启追踪时不允许 0）")
 		}
 	}

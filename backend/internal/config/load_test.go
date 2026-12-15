@@ -1,8 +1,10 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -335,6 +337,46 @@ func TestLoad_InvalidYAMLFailsFast(t *testing.T) {
 			t.Fatal("Load() should fail on invalid local.yaml, got nil error")
 		}
 	})
+}
+
+func TestLoad_TracingSampleRatioNaNRejectedByValidate(t *testing.T) {
+	t.Setenv("CONFIG_PATH", t.TempDir())
+
+	setEnvs(t, map[string]string{
+		"APP_ENV":                    "development",
+		"SERVER_ADDR":                ":8080",
+		"SERVER_READ_HEADER_TIMEOUT": "5s",
+		"SERVER_READ_TIMEOUT":        "15s",
+		"SERVER_WRITE_TIMEOUT":       "30s",
+		"SERVER_IDLE_TIMEOUT":        "120s",
+		"SERVER_REQUEST_TIMEOUT":     "5s",
+		"DATABASE_URL":               "postgres://postgres:password@localhost:5432/app?sslmode=disable",
+		"REDIS_URL":                  "redis://localhost:6379/0",
+		"REDIS_KEY_PREFIX":           "app",
+		"REDIS_READ_TIMEOUT":         "3s",
+		"REDIS_WRITE_TIMEOUT":        "3s",
+		"JWT_SECRET":                 "dev-secret-change-in-production",
+		"JWT_ACCESS_TTL":             "30m",
+		"JWT_REFRESH_TTL":            "168h",
+		"RATE_LIMIT_PER_MINUTE":      "60",
+		"CORS_ALLOW_ORIGINS":         "https://example.com",
+		"TRACING_ENABLED":            "true",
+		"TRACING_SERVICE_NAME":       "studiory-api",
+		"TRACING_ENDPOINT":           "collector:4318",
+		"TRACING_SAMPLE_RATIO":       "NaN",
+	})
+
+	cfg := mustLoad(t)
+	if !math.IsNaN(cfg.TracingSampleRatio) {
+		t.Fatalf("TracingSampleRatio = %v, want NaN（环境变量字符串应由 ParseFloat 解析为 NaN）", cfg.TracingSampleRatio)
+	}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("Validate() should reject NaN tracing.sample_ratio")
+	}
+	if !strings.Contains(err.Error(), "tracing.sample_ratio") {
+		t.Fatalf("Validate() error = %v, want mention of tracing.sample_ratio", err)
+	}
 }
 
 func writeYAML(t *testing.T, dir, filename, content string) {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -489,6 +490,8 @@ func TestValidateTracing(t *testing.T) {
 		{"enabled zero ratio", func(c *Config) { valid(c); c.TracingSampleRatio = 0 }, true},
 		{"enabled negative ratio", func(c *Config) { valid(c); c.TracingSampleRatio = -0.1 }, true},
 		{"enabled ratio above one", func(c *Config) { valid(c); c.TracingSampleRatio = 1.01 }, true},
+		{"enabled NaN ratio", func(c *Config) { valid(c); c.TracingSampleRatio = math.NaN() }, true},
+		{"enabled +Inf ratio", func(c *Config) { valid(c); c.TracingSampleRatio = math.Inf(1) }, true},
 	}
 
 	for _, tc := range cases {
