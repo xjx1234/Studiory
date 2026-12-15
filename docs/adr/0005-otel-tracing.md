@@ -209,6 +209,8 @@ service 日志、指标与 handler 都能从 request context 拿到 span。
 | 4 补丁 | `50dc2e6` | 补齐 `8d4672a` 遗漏的 `telemetry.go`/`telemetry_test.go`（该提交单独不可编译，未 amend）并下沉 bun 埋点到 factory 层，telemetry 仅暴露 `TracerProvider()` |
 | 5 | `00fc31e` | `docs/tracing.md` 与 logging/metrics/architecture/deploy/configmap/README 交叉引用 |
 | 依赖安全升级 | `a068d7e` | 首次 push（`00fc31e`）vuln job 失败：govulncheck 命中 otel v1.41.0 与传递依赖 grpc v1.79.1，升至 otel v1.47.0 / grpc v1.83.2 并同步上方快照表 |
+| 复核修复 | `0295afe` | endpoint 格式校验下沉到 `internal/telemetry` 解析器（非法值 `Setup` 返回 error → 启动失败，不再依赖 `WithEndpointURL` 静默兜底）；URL 省略路径补 `/v1/traces`；采样率校验取反写法拒绝 NaN |
+| 复核修复 | `00382c7` | ADR gin pin 改为以 `backend/go.mod` 为准（实施时升至 v1.10.1）；`docs/env-vars.md` 的「开启时必填」改为「否」；tracing/env 文档与 `base.yaml`/`.env.example` 注释同步 endpoint/NaN 语义 |
 
 验证：CI run `49455286386`（head `a068d7e`）六 job 全绿——vuln、backend、lint、
 integration、E2E (MySQL)、Docker image；Migrations 因无迁移路径改动未触发。本地
@@ -217,6 +219,11 @@ integration、E2E (MySQL)、Docker image；Migrations 因无迁移路径改动�
 `application/x-protobuf`，`Shutdown` flush 后收到 span 名），验证后已删除。
 `app.New` 开启追踪的全链路冒烟本地无 Docker/redis-server 未执行，开启态亦未新增
 CI e2e（与上文测试门禁一致）。
+
+复核修复验证（2026-12-15）：`0295afe` 新增 `TestEndpointURL`、`TestSetupRejectsInvalidEndpoint`、
+`TestSetupURLWithoutPathPostsToDefaultTracesPath`（真实导出器路径断言）与 NaN 环境变量加载用例；
+与 `00382c7` 推送后 CI run `49459076356`（head `00382c7`）六 job 全绿
+（vuln、backend、lint、integration、E2E (MySQL)、Docker image；Migrations 未触发）。
 
 ## 后果
 
