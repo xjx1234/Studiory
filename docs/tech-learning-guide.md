@@ -13,7 +13,7 @@
 5. [CI 流水线与契约校验](#5-ci-流水线与契约校验)
 6. [容器化部署](#6-容器化部署)
 7. [可观测性](#7-可观测性)
-8. [实战：新增一个业务模块](#8-实战新增一个业务模块)
+8. [实战：新增业务模块（make new-module）](#8-实战新增业务模块make-new-module)
 9. [设计模式速查](#9-设计模式速查)
 
 ---
@@ -27,10 +27,17 @@ main.go
   └── internal/app/app.go          ← 应用容器（装配一切）
         ├── internal/http/          ← Handler 层（路由 + 请求解析 + 响应）
         ├── internal/service/       ← 业务逻辑层（auth / user / admin / todo）
+        │     └── domainerr/        ← 领域错误码（HTTP 无关）
         ├── internal/repo/          ← 数据访问接口层
-        │     └── internal/repo/bunstore/ ← 数据访问实现层（bun + 方言策略接缝）
-        ├── internal/store/         ← 基础设施连接（PostgreSQL pool、Redis client）
-        └── pkg/                    ← 公共工具包（errcode / resp / validator / i18n）
+        │     ├── bunstore/         ← 唯一实现（bun + 方言策略接缝）
+        │     └── conformance/      ← 双引擎共享 conformance 套件
+        ├── internal/store/         ← 基础设施连接（PG/MySQL pool、Redis client）
+        ├── internal/telemetry/     ← OpenTelemetry 装配（provider / 导出器 / no-op 关闭态）
+        ├── internal/metrics/       ← Prometheus 指标
+        ├── internal/config/        ← 配置加载 + 启动校验
+        ├── internal/scaffold/      ← 脚手架端到端回归（测试专用）
+        ├── e2e/                    ← 真实容器全链路测试
+        └── pkg/                    ← 公共工具包（errcode / resp / validator / i18n / pagination）
 ```
 
 **原则**：每一层只依赖直接下层，绝不跳层调用。Handler 不直接碰 Repo，Service 不知道 HTTP 请求的存在。
@@ -70,14 +77,21 @@ type Module interface {
 
 ```go
 func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, error) {
-    // 1. 连接基础设施：DB 由仓储工厂按 DB_DRIVER 装配
-    opened, err := storagefactory.Open(ctx, ..., logger)
-    rdb := store.NewRedis(ctx, cfg.RedisURL, ...)
+    // 1. 初始化追踪：未启用时 no-op；endpoint/采样率非法直接启动失败
+    tel, err := telemetry.Setup(ctx, telemetry.Options{ /* service/env/endpoint/ratio */ })
 
-    // 2. 取 Repo 层（pg/mysql 具体实现由工厂选择）
+    // 2. 连接基础设施：DB 由仓储工厂按 DB_DRIVER 装配（两种驱动共用 bunstore）
+    opened, err := storagefactory.Open(ctx, storagefactory.Options{
+        Driver: cfg.DBDriver, DatabaseURL: cfg.DatabaseURL,
+        TracerProvider: tel.TracerProvider(), // SQL span 由 bun otel hook 产出
+        // ... 连接池参数
+    }, logger)
+    rdb := store.NewRedis(ctx, cfg.RedisURL, /* ... */)
+
+    // 3. 取 Repo 层（bunstore 的方言由工厂选择）
     storage := opened.Storage
 
-    // 3. 创建 Service 层（Option 模式注入依赖）
+    // 4. 创建 Service 层（Option 模式注入依赖）
     authSvc := authservice.New(storage.Users(), rdb,
         authservice.WithTokenIssuer(tokenIssuer),
         authservice.WithOAuthRepo(storage.OAuth()),
@@ -86,7 +100,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
         // ... 更多 Option
     )
 
-    // 4. 组装 Deps（全局依赖 + 模块列表）
+    // 5. 组装 Deps（全局依赖 + 模块列表）
     deps := &internalhttp.Deps{
         Cfg:                 cfg,
         Logger:              logger,
@@ -97,17 +111,14 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
         },
     }
 
-    // 5. 构建路由
+    // 6. 构建路由 + HTTP Server
     router := internalhttp.NewRouter(deps)
-
-    // 6. 创建 HTTP Server
     server := &http.Server{Addr: cfg.ServerAddr, Handler: router, ...}
 
-    return &App{Router: router, Server: server, ...}, nil
+    return &App{Router: router, Server: server, Telemetry: tel, ...}, nil
 }
 ```
-
-**学习要点**：`app.New()` 是唯一知道所有具体类型的地方。其它层只通过接口交互。
+**学习要点**：`app.New()` 是唯一知道所有具体类型的地方。其它层只通过接口交互。关闭顺序固定为：停 HTTP → 关 Store/Redis → 最多 5s flush 未导出的 span（`Telemetry.Shutdown`），启动中途失败则由 defer 用 2s 预算兜底，避免批处理 goroutine 泄漏。
 
 ### 1.4 Option 模式
 
@@ -152,15 +163,21 @@ func New(users repo.UserRepo, rdb redis.UniversalClient, opts ...Option) Service
 
 ```
 sql.ErrNoRows / 驱动错误
-    ↓ bunstore/wrapErr()（错误映射委托方言策略）
-repo.ErrNotFound          ← 数据访问层错误
-    ↓ service 层 errors.Is 判断
-errcode.ErrNotFound       ← 业务错误码（含 HTTP 状态码 + i18n MsgID）
+    ↓ bunstore/wrapErr()（映射委托方言策略）
+repo.ErrNotFound              ← 数据访问层错误
+    ↓ service 层判定（errors.Is）
+domainerr.Error{Code, Msg}    ← 领域错误：Kind + 仅供日志的 Msg/cause
+    ↓ handler 层 failDomain()
+errcode.Error                 ← HTTP 适配层：业务码 + HTTP 状态 + i18n MsgID
     ↓ resp.Fail(c, err)
 JSON: {"code":30001, "message":"未找到资源"}   ← 前端只看 code
 ```
 
-`pkg/errcode/errcode.go` 定义错误码：
+- service 层**不得**导入 `pkg/errcode`：golangci-lint 的 depguard 规则 `service-no-errcode` 会拒绝，换协议（gRPC 等）时只需改 `internal/http/errors.go` 的映射表。
+- `domainerr.Code` 按模块扩展；带自定义文案的变体（如「账号不存在」「渠道不可用」）在 handler 层映射成独立 `errcode`（含 MsgID），wire 行为由 `internal/http/errors_test.go` 全量锁定（9 个通用码 + 12 个专用码）。
+- 5xx 由 `failDomain` 统一补 `LogInternal`；4xx 不重复记日志，避免日志放大。
+
+`pkg/errcode/errcode.go` 定义对外错误码：
 
 ```go
 type Error struct {
@@ -186,7 +203,8 @@ type LogSupport struct {
     Logger *zap.Logger
 }
 
-func (l *LogSupport) LogInternal(op string, err error, fields ...zap.Field) {
+// ctx 里的 span 有效时自动追加 trace_id/span_id，日志与追踪可互跳。
+func (l *LogSupport) LogInternal(ctx context.Context, op string, err error, fields ...zap.Field) {
     if l.Logger != nil && err != nil {
         fields = append(fields, zap.Error(err))
         l.Logger.Error(op, fields...)
@@ -200,7 +218,7 @@ func UserIDField(userID string) zap.Field {
 }
 ```
 
-各 Service 匿名嵌入 `LogSupport`，直接调用 `s.LogInternal("op", err, baseservice.UserIDField(uid))`。
+各 Service 匿名嵌入 `LogSupport`，直接调用 `s.LogInternal(ctx, "op", err, baseservice.UserIDField(uid))`。
 
 ### 1.7 Store 模式与事务
 
@@ -375,7 +393,7 @@ func (c *Config) Validate() error {
 }
 ```
 
-**意义**：避免带着开发环境的不安全配置上生产。
+**意义**：避免带着开发环境的不安全配置上生产。tracing 同样在启动期校验：`sample_ratio` 必须在 `(0,1]`（拒绝 0 与 NaN）、endpoint 必须是合法的 `host:port` 或 `http(s)` URL，否则直接启动失败，而不是运行期静默丢 span。
 
 ### 2.3 统一响应协议
 
@@ -394,7 +412,7 @@ func (c *Config) Validate() error {
 
 ```go
 resp.OK(c, data)                          // 成功，200
-resp.Fail(c, errcode.ErrNotFound)         // 业务错误，i18n 翻译消息
+resp.Fail(c, errcode.ErrNotFound)         // 业务错误，i18n 翻译消息（errcode 只由 handler/中间件构造）
 resp.FailWithMessage(c, err, "自定义")    // 带文本消息，不走 i18n
 resp.FailWithValidation(c, fields)        // 校验失败，返回字段级错误
 ```
@@ -491,19 +509,19 @@ func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*au
     // 2. 检查用户是否被禁用
     user := s.users.GetByID(ctx, claims.UserID)
     if user.Status == repo.StatusDisabled {
-        return nil, errcode.ErrAccountDisabled
+        return nil, domainerr.New(domainerr.CodeAccountDisabled, "账号已禁用")
     }
 
     // 3. 校验 session 是否有效
     if !s.sessions.Validate(ctx, claims.UserID, claims.SessionID) {
-        return nil, errcode.ErrInvalidToken
+        return nil, domainerr.New(domainerr.CodeInvalidToken, "刷新令牌无效")
     }
 
     // 4. SET NX 原子地把旧票写进黑名单：并发重放时只有一个请求能成功，
     //    TTL = 这张票的剩余有效期（不是硬编码 7 天，也不超过 jwt.refresh_ttl）
     ttl, ok := s.blacklistTTL(claims)
     if !s.cache.SetNX(ctx, s.blacklistKey(refreshToken), "1", ttl) {
-        return nil, errcode.ErrInvalidToken
+        return nil, domainerr.New(domainerr.CodeInvalidToken, "刷新令牌已使用")
     }
 
     // 5. 签发新的 token 对
@@ -573,6 +591,7 @@ return count
 请求进入
   │
   ├── RequestID           ← 注入 X-Request-Id
+  ├── Tracing             ← otelgin：提取 W3C traceparent，按采样率起 span（关闭时 no-op）
   ├── Metrics             ← HTTP 指标采集（可选）
   ├── SecurityHeaders     ← X-Content-Type-Options / X-Frame-Options / HSTS
   ├── I18n                ← 语言解析
@@ -615,6 +634,10 @@ return count
 │  测试业务逻辑：输入验证、错误处理、边界条件              │  无外部依赖
 └─────────────────────────────────────────────────────┘
 ```
+
+四层之外还有两类横向保障：
+- **契约测试**（§5.2）在 Handler 集成测试之上再加一层「文档 ↔ DTO」校验，改字段/约束而漏改文档会直接失败；
+- **脚手架回归**（`internal/scaffold`）在临时仓库副本上真跑 `make new-module NAME=order`，验证生成的竖切片可编译、可测、接线完整。
 
 ### 4.2 单元测试：Fake Repo 模式
 
@@ -768,12 +791,12 @@ func TestAuthRegisterLoginProfile(t *testing.T) {
 
 ```go
 type fakeAuthService struct {
-    onLogin    func(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error)
-    onRegister func(ctx context.Context, in *authservice.RegisterInput) (*auth.LoginResult, *errcode.Error)
+    onLogin    func(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error)
+    onRegister func(ctx context.Context, in *authservice.RegisterInput) (*auth.LoginResult, error)
     // ... 更多可选字段
 }
 
-func (f *fakeAuthService) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, *errcode.Error) {
+func (f *fakeAuthService) Login(ctx context.Context, req *auth.LoginRequest) (*auth.LoginResult, error) {
     if f.onLogin != nil {
         return f.onLogin(ctx, req)  // 测试可覆写
     }
@@ -787,14 +810,14 @@ func (f *fakeAuthService) Login(ctx context.Context, req *auth.LoginRequest) (*a
 var _ Service = (*fakeAuthService)(nil)
 ```
 
-测试中只需关注异常路径：
+测试中只需关注异常路径（service 返回领域错误，handler 负责映射成 HTTP 码）：
 
 ```go
 func TestLogin_AccountLocked(t *testing.T) {
     ts := &testServer{
         auth: &fakeAuthService{
             onLogin: func(...) {
-                return nil, errcode.ErrAccountLocked
+                return nil, domainerr.New(domainerr.CodeAccountLocked, "账号已锁定")
             },
         },
     }
@@ -806,19 +829,21 @@ func TestLogin_AccountLocked(t *testing.T) {
 
 ## 5. CI 流水线与契约校验
 
-### 5.1 CI 四并行 Job
+### 5.1 CI 并行 Job
 
 `.github/workflows/ci.yml`：
 
 ```yaml
 jobs:
-  lint:          # golangci-lint v2.15.0（需随 go1.26 构建，才能分析 go.mod 声明 1.26 的模块）
+  lint:          # golangci-lint v2.15.0（含 depguard 分层规则；需随 go1.26 构建）
   vuln:          # govulncheck 依赖漏洞扫描
-  integration:   # testcontainers repo 测试 + E2E 测试
-  backend:       # OpenAPI 校验 + go test -race + coverage + build
+  integration:   # PG/MySQL conformance、repo factory、dbparity、app 启动链、E2E(PG)
+  backend:       # OpenAPI 契约 + go test -race + coverage + build
+  docker:        # 镜像构建与冒烟
+  e2e-mysql:     # 同一套 e2e 二进制经 E2E_DB_DRIVER=mysql 切到 MySQL 容器
 ```
 
-四个 Job 互不依赖，**并行执行**，任何一个失败即整体失败。
+六个 Job 互不依赖，**并行执行**，任何一个失败即整体失败。另有 `Migrations` workflow 按路径触发，负责迁移回放、升级路径与声明式 schema 漂移检查（见 §8.1）。
 
 每个 Job 在 Setup Go 之后都会跑一次 `.github/scripts/check-go-toolchain.sh`：
 `actions/setup-go` v6 起会无条件 `export GOTOOLCHAIN=local`（只跑 runner 装的那份 Go），
@@ -863,6 +888,9 @@ if len(onlyRouter) > 0 {
   - **请求**：requestBody schema 与 handler 绑定的 DTO（`json` / `binding` tag）双向比对属性名、`required` ↔ `binding:"required"`、`oneof=` ↔ `enum`（集合相等）与字段类型映射；`binding` 中的 `min=`/`max=`/`len=` 必须在 `minLength`/`maxLength` 上一致。每条样例 payload 先过 schema 校验，再打到真实路由（fake service），断言 HTTP 200 + `code=0` 且响应 JSON 满足文档 schema。
   - **响应**：200 响应的 `data` schema 与 handler 返回的 Go 类型递归比对（属性名、非 `omitempty` 字段 ↔ `required`、类型、数组元素）；`data: null` 的端点显式断言，且 schema 不得声明 data 结构。
   - **覆盖对账**：文档中的每个操作必须出现在用例表，表里也不能有文档外的操作。
+- **查询参数**：用例声明的参数名 ↔ 文档 `parameters` ↔ 样例 query 串三方对账；`page/page_size` 的 `minimum/maximum/default` 钉到 `pkg/pagination` 常量，`status` 的 enum 钉到 `repo` 状态常量；另用真实路由断言 `page=0` 回落默认、`page=10001`/`page_size=1000` 被钳制。
+- **响应枚举**：递归收集响应组件中的 enum 并与 `repo` 常量比对，文档新增未登记枚举即失败。
+- **匿名嵌入**：DTO 出现匿名嵌入字段直接失败，避免契约按扁平字段核对时静默漏检。
 
 CI 中作为 `backend` job 的一个步骤运行：
 
@@ -1013,8 +1041,8 @@ if route == "" { route = "unmatched" }
 m.reqTotal.WithLabelValues(c.Request.Method, route, status).Inc()
 ```
 
-**连接池指标**通过自定义 `prometheus.Collector` 采集。PG（bun）与 MySQL（legacy）都是单池，
-统一走 `database_sql_*`，注册时带常量 `impl` label 区分引擎：
+**连接池指标**通过自定义 `prometheus.Collector` 采集。两种驱动都由 bunstore 持有单一 `*sql.DB`
+（PG/MySQL），统一走 `database_sql_*`，注册时带常量 `impl="bun"` label 并靠连接池采集区分实际引擎：
 
 ```go
 // sqldb_collector.go
@@ -1044,21 +1072,34 @@ func AccessLogFields(c *gin.Context) []zapcore.Field {
             fields = append(fields, zap.String("user_id", uid))
         }
     }
+    // 启用追踪时（Tracing 中间件在 ginzap 之前）追加 span 关联
+    if sc := trace.SpanContextFromContext(c.Request.Context()); sc.IsValid() {
+        fields = append(fields, zap.String("trace_id", sc.TraceID().String()), zap.String("span_id", sc.SpanID().String()))
+    }
     return fields
 }
 ```
 
-通过 `GinzapWithConfig.Context` 注入，每条访问日志自动带 `request_id` + `user_id`。
+通过 `GinzapWithConfig.Context` 注入，每条访问日志自动带 `request_id` + `user_id`（启用追踪时再加 `trace_id`/`span_id`）。
 
-**Service 层日志**使用 `UserIDField` helper 确保 `user_id` 字段与访问日志一致：
+**Service 层日志**使用 `UserIDField` helper 确保 `user_id` 字段与访问日志一致，`LogInternal(ctx, ...)` 会从 ctx 的 span 追加追踪字段：
 
 ```go
-s.LogInternal("ChangePassword update password", err,
+s.LogInternal(ctx, "ChangePassword update password", err,
     baseservice.UserIDField(userID),  // 空值自动省略
 )
 ```
 
-**排障链路**：响应中的 `request_id` → 日志检索 → `user_id` 关联。
+**排障链路**：响应中的 `request_id` → 日志检索 → `user_id` 关联；接入 tracing 后可直接用日志里的 `trace_id` 跳到对应 trace。
+
+### 7.3 分布式追踪（OpenTelemetry）
+
+- 装配集中在 `internal/telemetry`：`telemetry.Setup` 负责 provider、OTLP/HTTP 导出器与 W3C `TraceContext` 传播器；`TRACING_ENABLED=false` 时完全不改动全局状态，中间件为 nil、适配器 no-op。
+- 三个接入点：`otelgin`（HTTP server span）、bun 的 otel hook（SQL span，默认只记占位符 SQL）、`redisotel`（Redis span，显式关闭 `db.statement`，避免命令实参进 span）。
+- 采样与配置：`TRACING_SAMPLE_RATIO` 走父子一致的比例采样；`sample_ratio` 不在 `(0,1]`（含 NaN）、endpoint 格式错误都在启动期失败。
+- 关联：访问日志与 `LogInternal` 自动带 `trace_id`/`span_id`；响应体/响应头不额外暴露追踪信息。
+- 关闭：`App.Close` 先停 HTTP，再关 Store/Redis，最后最多 5s flush 未导出的 span；启动中途失败用 2s 预算兜底。
+- 机制细节、配置项与采集侧要求见 [tracing.md](tracing.md)。
 
 ---
 
@@ -1070,7 +1111,7 @@ s.LogInternal("ChangePassword update password", err,
 make new-module NAME=order
 ```
 
-脚本（`scripts/new-module.sh` → `scripts/new_module.py`，需要 `python3`、`gofmt` 与 Go 工具链）先校验名称并做冲突预检：只接受小写字母数字单词，保留名（`auth`/`user`/`todo`/`admin`）、已存在的表名、service 目录或补丁锚点不唯一都会直接失败且不改动仓库。校验通过后按「模板渲染 → 唯一锚点补丁 → gofmt → `go build ./...` → 目标包 `go test` → `go vet -tags=integration`」流程落盘并自检。
+脚本（`scripts/new-module.sh` → `scripts/new_module.py`，需要 `python3`、`gofmt` 与 Go 工具链）先校验名称并做冲突预检：只接受小写字母数字单词，Go 关键字、保留名（`auth`/`user`/`todo`/`admin`）、已存在的表名（含把模块名写成复数的笔误）、service 目录或补丁锚点不唯一都会直接失败且不改动仓库。校验通过后按「模板渲染 → 唯一锚点补丁 → gofmt → `go build ./...` → 目标包 `go test` → `go vet -tags=integration`」流程落盘并自检。
 
 模板字段当前是占位示例（`title` / `done`）；按领域修改结构、校验、文案与测试即可。生成的竖切片如下（`<name>` = `order`，`<plural>` = `orders`）：
 
@@ -1155,6 +1196,7 @@ resp.OK(c, item)
 | **构建时注入** | `buildinfo` + ldflags | 编译时注入版本，运行时无额外开销 |
 | **配置分层** | base → env → local → 环境变量 | 不同环境共享配置，敏感值不提交 |
 | **契约测试** | `internal/openapi/` + `internal/http/openapi_schema_test.go` | 路由/操作集 + 字段级 schema 双向校验，防止漂移 |
+| **No-op 关闭态** | `telemetry.Setup` 未启用时中间件为 nil、适配器 no-op | 功能开关不侵入业务与测试 |
 | **分层测试** | unit → repo → handler → E2E | 从快到慢，从隔离到全链路 |
 
 ---
@@ -1172,6 +1214,8 @@ resp.OK(c, item)
 | 统一响应 | `pkg/resp/response.go` |
 | 请求绑定 | `pkg/request/bind.go` |
 | 错误码 | `pkg/errcode/errcode.go` |
+| 领域错误 | `internal/service/domainerr/domainerr.go` |
+| 错误映射（handler） | `internal/http/errors.go` |
 | 认证服务 | `internal/service/auth/service.go` |
 | 会话管理 | `internal/session/session.go` |
 | 验证码下发 | `internal/sender/sender.go` |
@@ -1183,6 +1227,9 @@ resp.OK(c, item)
 | 结构化日志字段 | `internal/http/middleware/access_log_fields.go` |
 | Service 日志基础 | `internal/service/logging.go` |
 | 指标采集 | `internal/metrics/metrics.go` |
+| 追踪装配 | `internal/telemetry/telemetry.go` |
+| 迁移与声明式 schema | `backend/migrations/`、`backend/schema/`、`scripts/atlas-drift.sh` |
+| 脚手架回归 | `internal/scaffold/scaffold_test.go` |
 | testcontainers 工具 | `internal/testutil/integration/containers.go` |
 | OpenAPI 契约校验 | `internal/openapi/contract.go`、`internal/http/openapi_schema_test.go` |
 | E2E 测试 | `e2e/api_test.go` |
