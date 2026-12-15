@@ -307,7 +307,7 @@
 
 ### G. 工程化
 - CI 增加：`go vet` 全量、每包覆盖率报告、`gofumpt`（可选）、`openapi` 客户端生成漂移检查。
-- 用 `oapi-codegen` 从 `docs/api/openapi.yaml` 生成请求/响应类型，替换手写 DTO，彻底消灭"文档对、类型不对"的漂移（现在契约测试只比对路径与方法，不校验 schema）。
+- 用 `oapi-codegen` 从 `docs/api/openapi.yaml` 生成请求/响应类型，替换手写 DTO，进一步消除手写 tag 维护（字段级 schema 契约已于 2026-12-15 补齐：请求 DTO 与 requestBody schema 核对属性名/required/enum 集合/类型/长度约束、响应类型与 data schema 递归核对并覆盖全部操作，见 §7.4 工程化项现状；生成 DTO 仍未做）。
 - 增加 `make new-module NAME=order` 脚手架脚本，自动生成 migration/sql/repo/service/http 五件套并在 `router.go` 注册——这是把文档承诺变成可执行约束的最有效手段。
 
 ---
@@ -341,7 +341,7 @@
 4. `repo` 接口 + `pg` 实现 + `Store` 暴露；
 5. `service` 返回 `domainerr`，不返回 `errcode`；
 6. handler 只绑定/调用/返回，路由注册到既有分组；
-7. OpenAPI 增补路径与 schema（契约测试会强制）；
+7. OpenAPI 增补路径与 schema（契约测试强制操作集、请求/响应字段与约束）；
 8. 至少 1 个 service 单测 + 1 条 repo 集成测试 + 1 条 E2E happy path。
 
 ### 何时应该停止扩展这个脚手架
@@ -414,7 +414,7 @@
 | P2-12 **已定界（T4-3，接受现状）** | bunstore 实现不变：`applyUserFilters` 仍是 `%kw%`（PG `ILIKE` / MySQL ci `LIKE`），列表 + `COUNT(*)` 各一次顺序扫描，`LIMIT/OFFSET` 分页。T4-3：`pkg/pagination` 增 `MaxPage=10000` 显式钳制（最深 OFFSET ≈ 百万行，只防跑飞、不解决线性变慢），OpenAPI 两个列表端点的 `page` 补 `maximum: 10000`；`docs/examples/admin-user-management.md` 新增「规模边界与增长路径」——成本模型、EXPLAIN ANALYZE 实测方法与三步增长路径（前缀匹配 + 表达式索引 → `(created_at, id)` keyset → pg_trgm/FULLTEXT） | 前后通配无法走 B-tree，数据量上来列表页变全表扫；深分页线性变慢 | 已按「明确列表规模上限 + 增长路径」收口；搜索/分页结构调整属业务决策，不在脚手架默认路径 |
 | P2-13 **已修复（T4-3，删除预留键）** | 选择「从配置与文档移除」而非实现 code→token：配置字段、`oauth.wechat.app_secret` 绑定与 `OAUTH_WECHAT_APP_SECRET` 映射、`base.yaml`/`production.yaml`/`local.yaml.example`/`.env.example`/k8s `secret.example.yaml`、`docs/oauth.md`/`docs/env-vars.md` 全部移除；`docs/oauth.md` 明示 Wechat Provider 仅支持 `access_token + open_id`，接入 code 换 token 需自行实现并新增配置键。`config/envdocs_test.go` 的绑定-文档双向比对随删随绿 | 配置项暗示「已支持 code 换 token」，生产填了也不生效 | 已按「移除该键」收口，无遗留（微信登录实际走 `access_token + open_id` 不变） |
 
-其余未动的工程化项（首轮 G 节，简述）：OpenAPI 契约测试只比对路径/方法、不校验 schema；CI 覆盖率门槛已从 50% 提到 55%（见 N-12）；`make new-module` 脚手架未做。
+工程化项现状（首轮 G 节，简述）：OpenAPI schema 级契约已补齐（2026-12-15，提交 `cca70b0` + 文档 `88607f9`，CI run `49466432180` 六 job 全绿：请求 DTO 与 requestBody 属性/required/enum/类型/长度约束核对、响应类型与 data schema 递归核对、全部操作覆盖对账与文档结构自检；同步修正 openapi.yaml 中 `UpdateTodoReq.done` 误标必填、`code` 长度、send-code 400 schema 等漂移，health/ready/admin ping/改密响应改用具名结构体、wire 不变）；CI 覆盖率门槛已从 50% 提到 55%（见 N-12）；`make new-module` 脚手架未做。
 
 ### 7.5 本轮新增发现（P2）
 
@@ -434,7 +434,7 @@
 3. **N-7 已完成**（故障语义与可观测性，改动局部）。
 4. **N-8 已完成**：T4-3 过渡指标 + ADR 0003（2026-12-10）方案均已落地；同事务 fail-closed 本体于 N8-1（2026-12-11）实施并经双引擎验证（CI run 48723270790），CODE_REVIEW 转「已修复」。
 5. **P2-1 错误模型已收口（2026-12-11）**：todo/user/admin/auth 全部迁移到 `internal/service/domainerr`（wire 不变，映射用例锁定），uuid 的 errcode 变体已删，depguard 固化「service 层不得导入 `pkg/errcode`」；**P2-3 OTel 已实施完成（2026-12-15）**（[ADR 0005](file:///Users/pxiong/Code/personal/Studiory/docs/adr/0005-otel-tracing.md)：traces-only，otelgin + bunotel 单缝覆盖 PG/MySQL + redisotel 关闭命令记录，日志注入 trace_id/span_id；提交 `5ced102..a068d7e`，复核修复 `0295afe`、`00382c7`、`497df0a`、`0b30a86`，CI run `49455286386` / `49459076356` / `49463257026` 六 job 全绿）；**P2-12 分页已定界**（T4-3：规模边界与增长路径进 admin 示例文档，代码保持示例定位，规模化改造属业务决策）。
-6. N-11 显式绑定项已与文档比对一致：覆盖 `envBindings` 与代码内直接读取的字面量；AutomaticEnv 派生别名不在契约内（文档已注明）。N-9 / N-10 / N-12 此前已完成。
+6. N-11 显式绑定项已与文档比对一致：覆盖 `envBindings` 与代码内直接读取的字面量；AutomaticEnv 派生别名不在契约内（文档已注明）。N-9 / N-10 / N-12 此前已完成。**OpenAPI schema 级契约亦已补齐（2026-12-15）**：请求/响应 schema 与 Go 类型双向核对、全部操作覆盖，提交 `cca70b0`/`88607f9`，CI run `49466432180` 六 job 全绿（见 §7.4 工程化项现状）。
 
 > 本节记录处置顺序与完成状态；实施细节见各条目、ADR 与对应提交。
 
