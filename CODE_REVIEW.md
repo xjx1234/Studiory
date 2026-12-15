@@ -308,7 +308,7 @@
 ### G. 工程化
 - CI 增加：`go vet` 全量、每包覆盖率报告、`gofumpt`（可选）、`openapi` 客户端生成漂移检查。
 - 用 `oapi-codegen` 从 `docs/api/openapi.yaml` 生成请求/响应类型，替换手写 DTO，进一步消除手写 tag 维护（字段级 schema 契约已于 2026-12-15 补齐：请求 DTO 与 requestBody schema 核对属性名/required/enum 集合/类型/长度约束、响应类型与 data schema 递归核对并覆盖全部操作，见 §7.4 工程化项现状；生成 DTO 仍未做）。
-- 增加 `make new-module NAME=order` 脚手架脚本，自动生成 migration/sql/repo/service/http 五件套并在 `router.go` 注册——这是把文档承诺变成可执行约束的最有效手段。
+- `make new-module NAME=order` 脚手架（**已完成 2026-12-15**）：`scripts/new_module.py` 生成迁移/声明、repo 接口与 bunstore 实现、service、handler、OpenAPI 契约用例、conformance、E2E 并完成全部接线；预检拒绝非法名/保留名/Go 关键字/冲突表名，落盘后跑 gofmt/build/test/vet 自检，端到端行为由 `backend/internal/scaffold` 在临时副本上验证。
 
 ---
 
@@ -362,7 +362,7 @@
 | 7 | dummy bcrypt 修时序侧信道（**已修复**） | login.go、register.go | 兑现注释承诺 |
 | 8 | 删除死代码与 CORS 死分支 | app.go、cors.go | 减少误导 |
 | 9 | 文档纠正 frontend/apps 与 migration 编号 | architecture.md | 新人少踩坑 |
-| 10 | `make new-module` 脚本 | Makefile、scripts/ | 把分层约定变成约束 |
+| 10 | `make new-module` 脚本（**已完成 2026-12-15**） | Makefile、scripts/new_module.py、internal/scaffold | 把分层约定变成约束 |
 
 ---
 

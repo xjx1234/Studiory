@@ -65,6 +65,9 @@ func TestNewModuleScaffold(t *testing.T) {
 		{"reserved todo", []string{"new-module", "NAME=todo"}},
 		{"reserved auth", []string{"new-module", "NAME=auth"}},
 		{"reserved admin", []string{"new-module", "NAME=admin"}},
+		{"go keyword type", []string{"new-module", "NAME=type"}},
+		{"go keyword func", []string{"new-module", "NAME=func"}},
+		{"existing singular table", []string{"new-module", "NAME=todos"}},
 	}
 	for _, tc := range invalid {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {

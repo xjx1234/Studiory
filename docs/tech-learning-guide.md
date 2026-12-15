@@ -1089,6 +1089,7 @@ make new-module NAME=order
 - `golang-migrate` 是执行引擎：PG 与 MySQL 各一套迁移目录，序号取当前最大前缀 +1（脚本自动计算）。
 - `backend/schema/{postgres,mysql}.sql` 是迁移链在 HEAD 的期望结构，用于 Atlas 漂移检查与增量迁移生成；手工改表时按 [backend/schema/README.md](../backend/schema/README.md) 的「声明 → `make schema-gen`」流程走。
 - 已发布的迁移不可修改或删除，只允许新增版本；CI 的 `Migrations` workflow 用基线 tag 与真实 PostgreSQL 升级回放兜底。
+- 脚手架自检（gofmt/build/test/vet）**不含** Atlas 回放：新表合并后请确认 `Migrations` job 的 drift 步骤通过（本地可先跑两引擎 `make schema-drift`），这是迁移与声明一致性的最终判据。
 - 新表结构必须在 PG 与 MySQL 上保持同构（列类型/可空、主键、索引列与方向、外键与级联），否则 dbparity 门禁会失败；方言差异只经 `bunstore/dialect_*.go` 表达。
 
 ### 8.2 Repo：接口与 bunstore 实现

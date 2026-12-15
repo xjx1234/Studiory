@@ -14,6 +14,14 @@ import sys
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9]*$")
 RESERVED = {"auth", "user", "todo", "admin"}
+# Go 关键字会作为 testServer/fakes 的字段名与 map key 渲染（如 type *fakeTypeService），
+# 生成后无法通过 gofmt；必须在预检阶段拒绝，保证「校验失败不改动仓库」。
+GO_KEYWORDS = {
+    "break", "case", "chan", "const", "continue", "default", "defer", "else",
+    "fallthrough", "for", "func", "go", "goto", "if", "import", "interface",
+    "map", "package", "range", "return", "select", "struct", "switch", "type",
+    "var",
+}
 
 
 def die(msg):
@@ -1727,6 +1735,8 @@ def main():
         )
     if raw_name in RESERVED:
         die("NAME=%r 与内置模块重名（保留名：%s）" % (raw_name, ", ".join(sorted(RESERVED))))
+    if raw_name in GO_KEYWORDS:
+        die("NAME=%r 是 Go 关键字，生成的字段名/包名不合法；请换一个模块名" % raw_name)
 
     name = raw_name
     Name = pascal(name)
@@ -1774,6 +1784,11 @@ def main():
                 existing_tables |= table_names(p.read_text(encoding="utf-8"))
     if plural in existing_tables:
         die("表名 %s 已存在（由 NAME=%s 推导）；请换一个模块名" % (plural, name))
+    if name in existing_tables:
+        die(
+            "NAME=%r 与现有表名 %s 相同：表 %s 已存在，多半是把模块名写成了复数；"
+            "请用单数名（如 todo 而非 todos）" % (name, name, name)
+        )
 
     service_dir = backend / "internal/service" / name
     if service_dir.exists():
@@ -2181,7 +2196,9 @@ def main():
     print("下一步：")
     print("  1. 按领域调整字段/校验/文案（模板当前沿用 title/done 结构），同步 OpenAPI 与测试；")
     print("  2. 本地有数据库时执行 make migrate-up（PG 与 DB_DRIVER=mysql 各一次）与 make schema-drift；")
-    print("  3. 提交前运行 make lint（含 integration tag）与 make test-integration / make test-e2e。")
+    print("  3. 提交前运行 make lint（含 integration tag）与 make test-integration / make test-e2e；")
+    print("  4. 合并后确认 CI 的 Migrations job 中 drift 步骤通过——自检不含 Atlas 回放，")
+    print("     迁移与声明的一致性最终以真实库为准。")
 
 
 if __name__ == "__main__":
