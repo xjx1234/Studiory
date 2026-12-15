@@ -1,6 +1,6 @@
 # ADR 0005: OTel 分布式追踪接入（traces-only）与装配边界
 
-- 状态：Accepted（2026-12-11；实施进行中，完成后在"实施记录"追加提交号）
+- 状态：Accepted（2026-12-11；2026-12-15 实施完成，见"实施记录"）
 - 日期：2026-12-11
 - 相关：[CODE_REVIEW](../../CODE_REVIEW.md) §7.4 P2-3、[architecture](../architecture.md)、[ADR 0002](0002-bun-step3-4-boundaries.md)
 
@@ -193,6 +193,26 @@ service 日志、指标与 handler 都能从 request context 拿到 span。
    app 生命周期与错误处理 + 单测。
 5. 文档：`docs/tracing.md`、logging/metrics/architecture/deploy 交叉引用；
    CI 绿后回填 CODE_REVIEW 证据。
+
+## 实施记录（2026-12-15）
+
+| 阶段 | 提交 | 内容 |
+|---|---|---|
+| 1 | `5ced102` | 本 ADR + CODE_REVIEW 看板同步 |
+| 2 | `6f1eb15` | `tracing.*` 配置面、启动校验、envBindings、`base.yaml`、env 文档 |
+| 3 | `914eb50` | `internal/telemetry` 核心 + 适配器 + 单测（含 Redis 无 `db.statement` 门禁）与 go.mod 依赖 |
+| 4 | `8d4672a` | 装配：factory `QueryHook` 选项、router 中间件、访问日志/service 日志字段、app 生命周期；ADR 缝文本改为由 factory 构造 bun hook |
+| 4 补丁 | `50dc2e6` | 补齐 `8d4672a` 遗漏的 `telemetry.go`/`telemetry_test.go`（该提交单独不可编译，未 amend）并下沉 bun 埋点到 factory 层，telemetry 仅暴露 `TracerProvider()` |
+| 5 | `00fc31e` | `docs/tracing.md` 与 logging/metrics/architecture/deploy/configmap/README 交叉引用 |
+| 依赖安全升级 | `a068d7e` | 首次 push（`00fc31e`）vuln job 失败：govulncheck 命中 otel v1.41.0 与传递依赖 grpc v1.79.1，升至 otel v1.47.0 / grpc v1.83.2 并同步上方快照表 |
+
+验证：CI run `49455286386`（head `a068d7e`）六 job 全绿——vuln、backend、lint、
+integration、E2E (MySQL)、Docker image；Migrations 因无迁移路径改动未触发。本地
+`go build` / `go test` / `golangci-lint`（默认与 `--build-tags=integration`）绿；
+另以临时 scratch 测试验证真实 `otlptracehttp` 导出链路（`POST /v1/traces`、
+`application/x-protobuf`，`Shutdown` flush 后收到 span 名），验证后已删除。
+`app.New` 开启追踪的全链路冒烟本地无 Docker/redis-server 未执行，开启态亦未新增
+CI e2e（与上文测试门禁一致）。
 
 ## 后果
 
