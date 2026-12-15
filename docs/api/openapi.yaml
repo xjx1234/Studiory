@@ -127,6 +127,7 @@ components:
           type: string
         role:
           type: string
+          enum: [admin, user]
 
     UserProfile:
       type: object
@@ -146,6 +147,7 @@ components:
           type: string
         role:
           type: string
+          enum: [admin, user]
 
     AdminUser:
       type: object

@@ -2,9 +2,11 @@ package http
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -33,6 +35,7 @@ type schemaCase struct {
 	method       string
 	template     string
 	query        string
+	queryParams  []string // 样例请求使用的查询参数名，须与文档声明的集合一致
 	headers      []string
 	requestType  reflect.Type
 	payloads     []map[string]any
@@ -149,6 +152,7 @@ func TestOpenAPISchemaMatchesHandlers(t *testing.T) {
 			method:       http.MethodGet,
 			template:     "/api/v1/user/todos",
 			query:        "?page=1&page_size=20",
+			queryParams:  []string{"page", "page_size"},
 			headers:      authHeaders(repo.RoleUser),
 			responseType: reflect.TypeOf(pagination.List[todoservice.Item]{}),
 		},
@@ -196,6 +200,7 @@ func TestOpenAPISchemaMatchesHandlers(t *testing.T) {
 			method:       http.MethodGet,
 			template:     "/api/v1/admin/users",
 			query:        "?page=1&page_size=20&keyword=tester&status=active",
+			queryParams:  []string{"page", "page_size", "keyword", "status"},
 			headers:      authHeaders(repo.RoleAdmin),
 			responseType: reflect.TypeOf(pagination.List[adminservice.UserItem]{}),
 		},
@@ -342,6 +347,7 @@ func runSchemaCase(t *testing.T, r http.Handler, doc *openapi3.T, tc schemaCase)
 	if op == nil {
 		t.Fatalf("openapi 缺少操作 %s %s", tc.method, tc.template)
 	}
+	compareOperationQuery(t, tc.name, op, tc)
 
 	var reqSchema *openapi3.Schema
 	if tc.requestType != nil {
@@ -463,7 +469,7 @@ func responseDataSchema(t *testing.T, where string, op *openapi3.Operation) *ope
 func compareRequestSchema(t *testing.T, where string, schema *openapi3.Schema, typ reflect.Type) {
 	t.Helper()
 
-	fields := structJSONFields(typ)
+	fields := structJSONFields(t, where, typ)
 	comparePropertyNames(t, where, schema, fields)
 
 	var wantRequired []string
@@ -529,7 +535,7 @@ func compareResponseSchema(t *testing.T, where string, schema *openapi3.Schema, 
 	checkSchemaType(t, where, schema, typ)
 	switch typ.Kind() {
 	case reflect.Struct:
-		fields := structJSONFields(typ)
+		fields := structJSONFields(t, where, typ)
 		comparePropertyNames(t, where, schema, fields)
 
 		var wantRequired []string
@@ -593,12 +599,16 @@ func checkSchemaType(t *testing.T, where string, schema *openapi3.Schema, typ re
 	}
 }
 
-func structJSONFields(typ reflect.Type) map[string]reflect.StructField {
+func structJSONFields(t *testing.T, where string, typ reflect.Type) map[string]reflect.StructField {
+	t.Helper()
+
 	fields := make(map[string]reflect.StructField, typ.NumField())
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)
 		if f.Anonymous {
-			continue
+			// 匿名嵌入会让 JSON 字段来自多个结构体，本测试按扁平字段核对；
+			// 静默跳过会造成漏检，因此遇到即失败，要求显式字段或改用具名嵌套。
+			t.Fatalf("%s: %s 含匿名嵌入字段 %s，契约测试不支持", where, typ, f.Name)
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if name == "" || name == "-" {
@@ -767,5 +777,278 @@ func assertResponseMatchesSchema(t *testing.T, op *openapi3.Operation, body []by
 	}
 	if err := media.Schema.Value.VisitJSON(decoded); err != nil {
 		t.Errorf("response does not match documented schema: %v\nbody: %s", err, body)
+	}
+}
+
+// compareOperationQuery 保证三处一致：文档声明的查询参数、用例声明的参数名、
+// 样例 query 串实际使用的参数名；文档增删参数或样例用了未声明参数都会失败。
+func compareOperationQuery(t *testing.T, where string, op *openapi3.Operation, tc schemaCase) {
+	t.Helper()
+
+	declared := make([]string, 0, len(op.Parameters))
+	for _, ref := range op.Parameters {
+		if ref == nil || ref.Value == nil || ref.Value.In != openapi3.ParameterInQuery {
+			continue
+		}
+		declared = append(declared, ref.Value.Name)
+	}
+	compareStringSets(t, where+" query 参数（文档 vs 用例声明）", declared, tc.queryParams)
+
+	if tc.query == "" {
+		return
+	}
+	values, err := url.ParseQuery(strings.TrimPrefix(tc.query, "?"))
+	if err != nil {
+		t.Fatalf("%s: 解析样例 query %q: %v", where, tc.query, err)
+	}
+	compareStringSets(t, where+" query 参数（用例声明 vs 样例串）", tc.queryParams, sortedKeys(values))
+}
+
+// queryParamSpec 是对文档查询参数的期望；nil 字段表示文档不应声明该约束。
+type queryParamSpec struct {
+	name string
+	typ  string
+	enum []string
+	min  *float64
+	max  *float64
+	def  *float64
+}
+
+// TestOpenAPIQueryParamConstraints 把列表接口的查询参数约束钉到代码常量：
+// page/page_size 的 minimum/maximum/default 必须与 pkg/pagination 常量一致，
+// status 的 enum 必须与 repo 的状态常量一致；改常量而漏改文档会失败。
+func TestOpenAPIQueryParamConstraints(t *testing.T) {
+	doc, err := openapi.LoadDocument(openapiSpecPath(t))
+	if err != nil {
+		t.Fatalf("LoadDocument() error = %v", err)
+	}
+
+	num := func(v float64) *float64 { return &v }
+
+	cases := []struct {
+		key    string
+		params []queryParamSpec
+	}{
+		{
+			key: "GET /api/v1/user/todos",
+			params: []queryParamSpec{
+				{name: "page", typ: "integer", min: num(1), max: num(float64(pagination.MaxPage)), def: num(float64(pagination.DefaultPage))},
+				{name: "page_size", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
+			},
+		},
+		{
+			key: "GET /api/v1/admin/users",
+			params: []queryParamSpec{
+				{name: "page", typ: "integer", min: num(1), max: num(float64(pagination.MaxPage)), def: num(float64(pagination.DefaultPage))},
+				{name: "page_size", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
+				{name: "keyword", typ: "string"},
+				{name: "status", typ: "string", enum: []string{repo.StatusActive, repo.StatusDisabled}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		method, path, ok := strings.Cut(tc.key, " ")
+		if !ok {
+			t.Fatalf("用例 key %q 不是 'METHOD PATH' 形式", tc.key)
+		}
+		item := doc.Paths.Find(path)
+		if item == nil {
+			t.Fatalf("openapi 缺少路径 %s", path)
+		}
+		op := item.GetOperation(method)
+		if op == nil {
+			t.Fatalf("openapi 缺少操作 %s", tc.key)
+		}
+
+		declared := make(map[string]*openapi3.Parameter)
+		for _, ref := range op.Parameters {
+			if ref == nil || ref.Value == nil || ref.Value.In != openapi3.ParameterInQuery {
+				continue
+			}
+			declared[ref.Value.Name] = ref.Value
+		}
+		names := make([]string, 0, len(tc.params))
+		for _, spec := range tc.params {
+			names = append(names, spec.name)
+		}
+		compareStringSets(t, tc.key+" query 参数", sortedKeys(declared), names)
+
+		for _, spec := range tc.params {
+			param := declared[spec.name]
+			if param == nil {
+				t.Errorf("%s: 文档缺少查询参数 %s", tc.key, spec.name)
+				continue
+			}
+			if param.Required {
+				t.Errorf("%s.%s: 查询参数不应声明 required", tc.key, spec.name)
+			}
+			if param.Schema == nil || param.Schema.Value == nil {
+				t.Errorf("%s.%s: 查询参数缺少 schema", tc.key, spec.name)
+				continue
+			}
+			schema := param.Schema.Value
+			if !schema.Type.Is(spec.typ) {
+				t.Errorf("%s.%s: 文档 type=%v，期望 %q", tc.key, spec.name, schema.Type.Slice(), spec.typ)
+			}
+			compareFloatConstraint(t, tc.key+"."+spec.name, "minimum", schema.Min, spec.min)
+			compareFloatConstraint(t, tc.key+"."+spec.name, "maximum", schema.Max, spec.max)
+			if spec.enum == nil {
+				if len(schema.Enum) > 0 {
+					t.Errorf("%s.%s: 文档声明了 enum=%v，用例期望无枚举", tc.key, spec.name, schema.Enum)
+				}
+			} else {
+				compareStringSets(t, tc.key+"."+spec.name+" enum", enumStrings(t, tc.key+"."+spec.name, schema), spec.enum)
+			}
+			if spec.def == nil {
+				if schema.Default != nil {
+					t.Errorf("%s.%s: 文档声明了 default=%v，用例期望未声明", tc.key, spec.name, schema.Default)
+				}
+			} else if got, ok := numericValue(schema.Default); !ok || got != *spec.def {
+				t.Errorf("%s.%s: 文档 default=%v，期望 %v", tc.key, spec.name, schema.Default, *spec.def)
+			}
+		}
+	}
+}
+
+// TestOpenAPIQueryParamBehavior 断言文档声明的 page/page_size 上下界与真实解析一致：
+// 小于 1 回落默认值，超过上限被钳制（pagination.ParseQuery 的实现契约）。
+func TestOpenAPIQueryParamBehavior(t *testing.T) {
+	r, ts := newTestServer(t)
+	ts.todo.listFn = func(_ context.Context, _ string, q pagination.Query) (pagination.List[todoservice.Item], error) {
+		return pagination.NewList([]todoservice.Item{}, q, 0), nil
+	}
+	ts.admin.listFn = func(_ context.Context, _ adminservice.ListInput, q pagination.Query) (pagination.List[adminservice.UserItem], error) {
+		return pagination.NewList([]adminservice.UserItem{}, q, 0), nil
+	}
+
+	cases := []struct {
+		name                   string
+		target                 string
+		headers                []string
+		wantPage, wantPageSize int
+	}{
+		{"page 小于下界回落默认", "/api/v1/user/todos?page=0&page_size=1000", authHeaders(repo.RoleUser), pagination.DefaultPage, pagination.MaxPageSize},
+		{"page 超过上限被钳制", "/api/v1/user/todos?page=10001", authHeaders(repo.RoleUser), pagination.MaxPage, pagination.DefaultPageSize},
+		{"admin 列表复用同一钳制", "/api/v1/admin/users?page=10001&page_size=1000", authHeaders(repo.RoleAdmin), pagination.MaxPage, pagination.MaxPageSize},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, body := doJSON(t, r, http.MethodGet, tc.target, nil, tc.headers...)
+			assertStatusCode(t, w, body, http.StatusOK, 0)
+
+			var data struct {
+				Page     int `json:"page"`
+				PageSize int `json:"page_size"`
+			}
+			if err := json.Unmarshal(body.Data, &data); err != nil {
+				t.Fatalf("解析分页响应失败 (%s): %v", body.Data, err)
+			}
+			if data.Page != tc.wantPage || data.PageSize != tc.wantPageSize {
+				t.Errorf("page/page_size = %d/%d，期望 %d/%d", data.Page, data.PageSize, tc.wantPage, tc.wantPageSize)
+			}
+		})
+	}
+}
+
+// TestOpenAPIResponseEnums 把响应体中的枚举钉在代码常量上：文档删除/新增/改错
+// 枚举值（如漏掉 disabled）都会失败；新增枚举必须显式登记，避免静默漂移。
+func TestOpenAPIResponseEnums(t *testing.T) {
+	doc, err := openapi.LoadDocument(openapiSpecPath(t))
+	if err != nil {
+		t.Fatalf("LoadDocument() error = %v", err)
+	}
+
+	want := map[string][]string{
+		"UserInfo.role":       {repo.RoleAdmin, repo.RoleUser},
+		"UserProfile.role":    {repo.RoleAdmin, repo.RoleUser},
+		"AdminUser.role":      {repo.RoleAdmin, repo.RoleUser},
+		"AdminUser.status":    {repo.StatusActive, repo.StatusDisabled},
+		"ReadyData.status":    {"ready", "unready"},
+		"AdminPingData.scope": {repo.RoleAdmin},
+	}
+
+	got := make(map[string][]string)
+	for _, name := range []string{"UserInfo", "UserProfile", "AdminUser", "ReadyData", "AdminPingData"} {
+		ref := doc.Components.Schemas[name]
+		if ref == nil || ref.Value == nil {
+			t.Fatalf("openapi 缺少 components.schemas.%s", name)
+		}
+		collectSchemaEnums(t, name, ref.Value, got)
+	}
+
+	for key, vals := range want {
+		compareStringSets(t, "response enum "+key, got[key], vals)
+	}
+	for key, vals := range got {
+		if _, ok := want[key]; !ok {
+			t.Errorf("文档新增响应枚举 %s=%v，请在用例中显式登记", key, vals)
+		}
+	}
+}
+
+func collectSchemaEnums(t *testing.T, prefix string, schema *openapi3.Schema, out map[string][]string) {
+	t.Helper()
+
+	if schema == nil {
+		return
+	}
+	if len(schema.Enum) > 0 {
+		out[prefix] = enumStrings(t, prefix, schema)
+	}
+	for name, prop := range schema.Properties {
+		if prop == nil || prop.Value == nil {
+			continue
+		}
+		collectSchemaEnums(t, prefix+"."+name, prop.Value, out)
+	}
+	if schema.Items != nil && schema.Items.Value != nil {
+		collectSchemaEnums(t, prefix+"[]", schema.Items.Value, out)
+	}
+}
+
+func enumStrings(t *testing.T, where string, schema *openapi3.Schema) []string {
+	t.Helper()
+
+	out := make([]string, 0, len(schema.Enum))
+	for _, v := range schema.Enum {
+		s, ok := v.(string)
+		if !ok {
+			t.Errorf("%s: enum 含非字符串值 %v", where, v)
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func compareFloatConstraint(t *testing.T, where, field string, got, want *float64) {
+	t.Helper()
+
+	switch {
+	case want == nil && got != nil:
+		t.Errorf("%s: 文档声明了 %s=%v，用例期望未声明", where, field, *got)
+	case want != nil && got == nil:
+		t.Errorf("%s: 文档缺少 %s，期望 %v", where, field, *want)
+	case want != nil && got != nil && *got != *want:
+		t.Errorf("%s: 文档 %s=%v，期望 %v", where, field, *got, *want)
+	}
+}
+
+func numericValue(v any) (float64, bool) {
+	switch n := v.(type) {
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	case float32:
+		return float64(n), true
+	case float64:
+		return n, true
+	default:
+		return 0, false
 	}
 }
