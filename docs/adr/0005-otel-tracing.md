@@ -212,6 +212,8 @@ service 日志、指标与 handler 都能从 request context 拿到 span。
 | 依赖安全升级 | `a068d7e` | 首次 push（`00fc31e`）vuln job 失败：govulncheck 命中 otel v1.41.0 与传递依赖 grpc v1.79.1，升至 otel v1.47.0 / grpc v1.83.2 并同步上方快照表 |
 | 复核修复 | `0295afe` | endpoint 格式校验下沉到 `internal/telemetry` 解析器（非法值 `Setup` 返回 error → 启动失败，不再依赖 `WithEndpointURL` 静默兜底）；URL 省略路径补 `/v1/traces`；采样率校验取反写法拒绝 NaN |
 | 复核修复 | `00382c7` | ADR gin pin 改为以 `backend/go.mod` 为准（实施时升至 v1.10.1）；`docs/env-vars.md` 的「开启时必填」改为「否」；tracing/env 文档与 `base.yaml`/`.env.example` 注释同步 endpoint/NaN 语义 |
+| 复核修复 | `497df0a` | `host:port` 改为直接构造 `url.URL`（IPv6 zone 如 `[fe80::1%en0]:4318` 归一化为 `%25`，保留回解析校验）；生产明文 Warn 按归一化 scheme 判断，`http://` URL 也打 Warn |
+| 复核修复 | `0b30a86` | tracing/ADR/env-vars 文档同步 IPv6 zone 端点与生产明文 Warn 语义 |
 
 验证：CI run `49455286386`（head `a068d7e`）六 job 全绿——vuln、backend、lint、
 integration、E2E (MySQL)、Docker image；Migrations 因无迁移路径改动未触发。本地
@@ -225,6 +227,9 @@ CI e2e（与上文测试门禁一致）。
 `TestSetupURLWithoutPathPostsToDefaultTracesPath`（真实导出器路径断言）与 NaN 环境变量加载用例；
 与 `00382c7` 推送后 CI run `49459076356`（head `00382c7`）六 job 全绿
 （vuln、backend、lint、integration、E2E (MySQL)、Docker image；Migrations 未触发）。
+第二轮复核修复 `497df0a`（`TestEndpointURL` 增加 IPv6 zone 用例；新增
+`TestSetupWarnsOnPlaintextInProduction`）与 `0b30a86` 推送后 CI run `49463257026`
+（head `0b30a86`）六 job 全绿。
 
 ## 后果
 
