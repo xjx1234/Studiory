@@ -2,7 +2,7 @@
 
 // Package conformance 提供与具体实现无关的 repo.Storage 集成测试套件。
 //
-// 套件按业务域拆成 RunUsers/RunTodos/RunAudit/RunUserAuditTx 四个入口，
+// 套件按业务域拆成多个入口（每域一个导出的 Run<Domain> 函数），
 // 各自只校验用到的夹具。同一组断言分别跑在 PG（bun）与 MySQL（bun）上。
 // 套件只验证 repo.Storage 承诺的行为；排序规则、
 // 时间戳表示、CHECK 约束、pgx 与 performance_schema 探测等引擎细节
@@ -124,8 +124,8 @@ func requireBase(t *testing.T, env Env) {
 
 // runCases 执行一组用例并在每个 subtest 前清空业务表。用例名在同一 harness
 // 的父测试层级内必须唯一：各入口共享同一个父级 t，重名会被 go test 加
-// #01 后缀，CI 注解随之漂移。域前缀（User/OAuth/Todo/Audit/UserAuditTx）
-// 已保证这一点。
+// #01 后缀，CI 注解随之漂移。各入口的用例名带域前缀（如 User/OAuth/Todo/Audit）
+// 保证这一点。
 func runCases(t *testing.T, env Env, cases []suiteCase) {
 	t.Helper()
 	for _, tc := range cases {

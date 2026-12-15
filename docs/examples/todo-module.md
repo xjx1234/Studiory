@@ -11,7 +11,7 @@
 | Repo 实现 | `backend/internal/repo/bunstore/todo_repo.go`（bun 查询构建器，PG/MySQL 同一实现，方言差异经 `dialect_*.go`） |
 | 业务 | `backend/internal/service/todo/service.go` |
 | HTTP | `backend/internal/http/user_todo.go` |
-| 装配 | `internal/app/app.go`、`internal/http/deps.go`、`router.go` |
+| 装配 | `internal/app/app.go`、`internal/http/module.go`（`TodoModule`） |
 
 > `000002_*.up.sql` 首行注释里的「migration → sqlc → repo」是历史产物（sqlc 已删除）；迁移文件不可原地修改，实际数据访问以本页 Repo 实现行为准。
 
@@ -62,8 +62,8 @@ PATCH /api/v1/user/todos/{id}
 ## 本地验证流程
 
 ```bash
-# 1. 迁移（新库或已有库需 up 到 000002）
-migrate -path backend/migrations -database "$DATABASE_URL" up
+# 1. 迁移（把库迁到 HEAD；MySQL 用 make migrate-up DB_DRIVER=mysql）
+make migrate-up
 
 # 2. 启动
 cd backend && go run .
@@ -86,16 +86,18 @@ curl -s -X POST http://localhost:8080/api/v1/user/todos \
 
 若不需要 Todo 演示：
 
-1. `migrate down 1`（回滚 000002）
-2. 删除上表所列 todo 相关源码与 `000002_*` 迁移
-3. 清理 `app.go` / `deps.go` / `router.go` 中的 Todo 注入与路由
+1. 在只应用到早期版本的全新库上按版本回滚（已有后续迁移时不要直接 `migrate down 1`，改用手写补偿迁移删表）
+2. 删除上表所列 Todo 相关源码、`000002_*` 迁移与对应声明式 schema 条目
+3. 清理 `internal/app/app.go` 中的 Todo 注入、`internal/http/module.go` 的 `TodoModule`、HTTP 测试 fake/router 装配、conformance 入口/两套 harness、E2E 用例，以及 `docs/api/openapi.yaml` 中的 Todo 路径与 schema（`openapi_schema_test.go` 的 schemaCase 也要同步删）
 
 ## 复制成真实业务模块
 
-1. 复制 `migrations/000002_*` → `00000N_your_feature.up.sql`
-2. 在 `bunstore` 新增 your_table 的模型与 repo 文件（参照 `todo_repo.go` / `models.go`），改表名与字段
-3. 复制 `todo_repo.go`、`bunstore/todo_repo.go`、`service/todo`、`http/user_todo.go`
-4. 全局替换 `Todo` / `todo` 为你的领域名
-5. 在 `bunstore/store.go` 增加 `YourFeature()` 并在 `app.New` 注入
+直接运行脚手架，不要在 Todo 目录上改名：
 
-详细分层说明见 [architecture.md](../architecture.md)。
+```bash
+make new-module NAME=<name>
+```
+
+脚本会按分层约定生成同样的竖切片并自动接线：两引擎迁移 + 声明式 schema、repo 接口与 `bunstore` 实现、service 与单测、handler 与 `Module`、OpenAPI 契约与 schema 测试、conformance 套件与 E2E happy path，并在最后运行 `gofmt` / `go build` / 目标包测试 / integration tag `go vet` 自检。生成后按领域调整表结构与字段，再同步 OpenAPI、测试与声明（详见 [architecture.md](../architecture.md) 的「新增业务模块」与 [backend/schema/README.md](../../backend/schema/README.md)）。
+
+Todo 模块保留为已提交历史迁移的参考实现；迁移文件不可原地修改。

@@ -17,6 +17,8 @@
 4. CI `drift` job 校验声明与迁移链一致；不一致（改了声明没生成迁移，或手写迁移含结构变更
    却没同步声明）会直接失败并打印差异语句。
 
+新业务模块的首次建表：`make new-module NAME=<name>` 会同时生成两套迁移文件并把同构结构追加到本目录的两个声明文件中，无需再手工执行 `schema-gen`；生成后在有数据库的环境跑 `make schema-drift` 核对。后续字段变更仍按上面的声明 → `schema-gen` 流程。
+
 本地检查随时可跑：`make schema-drift`（需要两库都迁到 HEAD；连接串可用
 `PG_URL` / `PG_DEV_URL` / `MYSQL_URL` / `MYSQL_DEV_URL` 覆盖）。
 注意 `MYSQL_URL` 是 **Atlas 的 host:port 形式**（`mysql://user:pass@host:port/db`），

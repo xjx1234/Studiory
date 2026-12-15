@@ -10,7 +10,7 @@ import (
 )
 
 // TestRepoConformance 在当前 PostgreSQL 容器上运行共享 conformance 套件；
-// users/OAuth/tx/Todos/Audit 全部走 bun 实现（bunstore.NewBorrowed）。
+// 全部仓储走 bun 实现（bunstore.NewBorrowed）。
 func TestRepoConformance(t *testing.T) {
 	t.Run("bun", func(t *testing.T) {
 		runConformance(t, testBunStore)

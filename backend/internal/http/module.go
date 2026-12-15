@@ -16,7 +16,7 @@ import (
 
 // Module 是可独立注册的路由模块。
 //
-// 新增业务模块只需两步：
+// 新增业务模块只需两步（make new-module 会自动完成生成与接线）：
 //  1. 在 http 包内实现 Module，模块自己持有 service 与其路由所需的中间件；
 //  2. 在 app.New 的 Modules 列表里追加一项。
 //

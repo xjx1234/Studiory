@@ -1,6 +1,6 @@
 // Package bunstore 提供基于 bun 的 repo.Storage 实现。
 //
-// users、OAuth（含事务）、Audit 与 Todos 均由 bun 承载。
+// 所有非事务与事务仓储均由 bun 承载，具体仓储集合见 repo.Storage 与各 accessor。
 package bunstore
 
 import (

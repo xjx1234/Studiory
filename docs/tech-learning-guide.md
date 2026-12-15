@@ -61,7 +61,7 @@ type Module interface {
 
 **关键设计**：
 - Handler 依赖的是 **service 接口**而非具体实现（`NewOrderHandler(orderservice.Service)`），完全不知道实现细节
-- 新增业务模块只需实现 `Module` 并在 `app.New` 的 `Modules` 列表追加一项，`Deps` / `router.go` / `validateDeps` 都不用改
+- 新增业务模块只需实现 `Module` 并在 `app.New` 的 `Modules` 列表追加一项（`make new-module` 会自动生成并接线），`Deps` / `router.go` 都不用改
 - 模块缺依赖时 `Register` 返回错误，启动阶段即失败；测试可用 fake service 组装模块
 
 ### 1.3 应用容器：app.go 的装配流程
@@ -1062,199 +1062,78 @@ s.LogInternal("ChangePassword update password", err,
 
 ---
 
-## 8. 实战：新增一个业务模块
+## 8. 实战：新增业务模块（`make new-module`）
 
-以"订单"模块为例，演示完整步骤：
+以订单模块为例，首选脚手架一步生成竖切片：
 
-### 步骤 1：Repo 层
-
-```sql
--- migrations/000004_create_orders.up.sql
-CREATE TABLE orders (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES users(id),
-    title VARCHAR(200) NOT NULL,
-    amount DECIMAL(10,2) NOT NULL,
-    status VARCHAR(20) NOT NULL DEFAULT 'pending',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+```bash
+make new-module NAME=order
 ```
+
+脚本（`scripts/new-module.sh` → `scripts/new_module.py`，需要 `python3`、`gofmt` 与 Go 工具链）先校验名称并做冲突预检：只接受小写字母数字单词，保留名（`auth`/`user`/`todo`/`admin`）、已存在的表名、service 目录或补丁锚点不唯一都会直接失败且不改动仓库。校验通过后按「模板渲染 → 唯一锚点补丁 → gofmt → `go build ./...` → 目标包 `go test` → `go vet -tags=integration`」流程落盘并自检。
+
+模板字段当前是占位示例（`title` / `done`）；按领域修改结构、校验、文案与测试即可。生成的竖切片如下（`<name>` = `order`，`<plural>` = `orders`）：
+
+| 层 | 生成文件 | 自动接线 |
+|----|----------|----------|
+| 迁移 / 声明 | `backend/migrations/<next>_<plural>.{up,down}.sql`、`backend/migrations/mysql/<next>_<plural>.{up,down}.sql`、`backend/schema/{postgres,mysql}.sql` | 两引擎结构同构，供 dbparity 与 `make schema-drift` 校验 |
+| Repo 接口 | `internal/repo/<name>_repo.go`、实体追加到 `internal/repo/types.go` | `repo.Storage` 新增 `<Plural>() <Name>Repo`；`constraints_test.go` 的冻结方法集同步更新 |
+| Repo 实现 | `internal/repo/bunstore/<name>_repo.go`、模型追加到 `bunstore/models.go` | `Store` 新增访问器 |
+| Service | `internal/service/<name>/service.go` 与 `service_test.go` | — |
+| HTTP | `internal/http/user_<name>.go`、`user_<name>_test.go` | `module.go` 新增 `<Name>Module`；`app.go` 构造 service 并追加到 `Modules`；测试 fake 与 `testServer` 同步接线 |
+| 契约与文档 | `docs/api/openapi.yaml`、`openapi_schema_test.go` | schema/paths、schemaCase 与查询参数约束用例同步追加 |
+| 集成 / E2E | `internal/repo/conformance/<plural>.go`、`e2e/<name>_test.go` | conformance `reset`/`Run<Plural>` 与 PG、MySQL 两个 harness 接线 |
+
+### 8.1 数据库：迁移与声明式 schema
+
+- `golang-migrate` 是执行引擎：PG 与 MySQL 各一套迁移目录，序号取当前最大前缀 +1（脚本自动计算）。
+- `backend/schema/{postgres,mysql}.sql` 是迁移链在 HEAD 的期望结构，用于 Atlas 漂移检查与增量迁移生成；手工改表时按 [backend/schema/README.md](../backend/schema/README.md) 的「声明 → `make schema-gen`」流程走。
+- 已发布的迁移不可修改或删除，只允许新增版本；CI 的 `Migrations` workflow 用基线 tag 与真实 PostgreSQL 升级回放兜底。
+- 新表结构必须在 PG 与 MySQL 上保持同构（列类型/可空、主键、索引列与方向、外键与级联），否则 dbparity 门禁会失败；方言差异只经 `bunstore/dialect_*.go` 表达。
+
+### 8.2 Repo：接口与 bunstore 实现
+
+- 接口放在 `internal/repo/<name>_repo.go`，实体放在 `internal/repo/types.go`；只暴露与驱动无关的领域结构。
+- 生产实现放 `internal/repo/bunstore/`：bun 只允许出现在 `internal/repo` 层（`constraints_test.go` 强制），迁移仍由 golang-migrate 执行。
+- 写路径约定（ADR 0002 决策 3）：Create 由客户端生成 UUID、显式列出写入列、`Exec` 后按 `(id, user_id)` 回查（不用 `RETURNING`）；Update 全量覆盖并用方言 `updatedAtExpr()`；Update/Delete 不存在目标时经 `wrapErr` 映射 `repo.ErrNotFound`；List 按 `created_at DESC` 排序且空集返回空切片。
+- 生成的 conformance 套件覆盖 Create/Get、Update、Delete、跨用户隔离与分页顺序；两套 harness（PG/MySQL）会跑同一组断言，`make test-integration` 需要本机 Docker。
+
+### 8.3 Service：领域错误与日志
+
+- 包名 `<name>service`，接口方法与实现返回 `error`；错误使用 `internal/service/domainerr`（`Code` + 仅供日志的 `Msg`/cause），service 层不得导入 `pkg/errcode`（depguard 规则 `service-no-errcode` 会拒绝）。
+- 入参 UUID 用 `baseservice.ParseUUIDError` / `ParseUUIDPairError`；`repo.ErrNotFound` 映射 `domainerr.CodeNotFound`；内部错误 `domainerr.Wrap(CodeInternal, ...)` 并先调用 `s.LogInternal(ctx, "...", err, baseservice.UserIDField(userID), zap.String("<name>_id", id))`。
+- 嵌入 `baseservice.LogSupport` 并通过 `WithLogger` 注入 `*zap.Logger`；分页使用 `pkg/pagination.Query`、`LimitInt32/OffsetInt32` 与 `pagination.NewList`。
+
+### 8.4 HTTP：Handler、Module 与装配
+
+- Handler 只做绑定 → 调 Service → `resp.OK` / `failDomain`：`mustUserID(c)` 取登录用户，`request.Bind` / `request.BindURI` 校验 DTO（`json` + `binding` 标签与 OpenAPI 约束一致），领域错误统一交给 `failDomain` 映射 HTTP 状态码与文案。
 
 ```go
-// internal/repo/bunstore/order_repo.go —— 写入统一走「客户端 UUID + 显式列 + Exec 后回查」
-func (r *orderRepo) Create(ctx context.Context, in *repo.CreateOrderParams) (*repo.Order, error) {
-    row := &orderRow{ID: uuid.New(), UserID: in.UserID, Title: in.Title, Amount: in.Amount}
-    if _, err := r.idb.NewInsert().Model(row).
-        Column("id", "user_id", "title", "amount"). // 显式列；created_at/updated_at 交给库默认
-        Exec(ctx); err != nil {
-        return nil, wrapErr(r.d, err)
-    }
-    return r.getByID(ctx, row.ID) // 不用 RETURNING：Exec 后回查
+// internal/http/user_order.go（生成模板节选）
+var req createOrderReq
+if !request.Bind(c, &req) {
+    return
 }
+item, e := h.svc.Create(c.Request.Context(), userID, &orderservice.CreateInput{Title: req.Title})
+if e != nil {
+    failDomain(c, e)
+    return
+}
+resp.OK(c, item)
 ```
 
-查询（Get/List/Count）用 `r.idb.NewSelect()` 构建；方言差异（`ILIKE`、`updated_at` 表达式、23505/1062 映射）只进 `bunstore/dialect_*.go`，见[原始 SQL 台账](db-raw-sql-ledger.md)。
+- 模块在 `internal/http/module.go` 实现 `Module`（`Name()` + `Register(v1)`），持有自己的 service 与路由级中间件并用 `requireAuthedDeps` 校验依赖；生成的用户态路由是 `/api/v1/user/<plural>`（`Auth` + 用户级 `RateLimit`）。管理端模块挂 `/admin` 分组并加 `middleware.RequireRole(repo.RoleAdmin)`。
+- `internal/app/app.go` 构造 `<name>service.New(storage.<Plural>(), ...)` 并在 `Deps.Modules` 追加 `<Name>Module`；`router.go` 与 `Deps` 保持与模块数量无关。
+- 测试装配：`testServer`/`newTestServices`/`newTestModules`（`router_test.go`、`fakes_test.go`）与 `fake<Name>Service` 同步接线，handler 测试直接复用。
 
-> **迁移命名规范**：使用 `00000X_description.up.sql` + 对应的 `.down.sql`（回滚脚本）。数字前缀保证顺序执行，`golang-migrate` 靠文件名排序。
+### 8.5 OpenAPI、契约与测试门禁
 
-### 步骤 2：Repo 接口
+- `docs/api/openapi.yaml` 增加 `<Name>Item`、`<Name>ListData`、`Create<Name>Req`、`Update<Name>Req` 四个 schema 与列表/创建/详情/更新/删除操作；字段、`required`、`minLength/maxLength`、分页参数约束必须与 DTO 和 `pkg/pagination` 常量一致。
+- `openapi_schema_test.go` 同步 schemaCase（请求/响应类型与样例）与查询参数约束用例；`make openapi-check` 会校验路由操作集与 schema 双向一致，漏同步会直接红。
+- 生成的测试覆盖：service 单测（成功/校验/内部错误分支）、handler 测试、conformance 套件（`make test-integration`）与 E2E happy path（`make test-e2e`）。
+- 提交前建议执行 `make lint`（默认与 integration 两种构建标签各扫一遍）、`make test`、`make openapi-check`；本地有数据库时再跑 `make migrate-up`（PG 与 `DB_DRIVER=mysql`）、`make schema-drift`。
 
-```go
-// internal/repo/order_repo.go
-type Order struct {
-    ID        uuid.UUID
-    UserID    uuid.UUID
-    Title     string
-    Amount    float64
-    Status    string
-    CreatedAt time.Time
-    UpdatedAt time.Time
-}
-
-type OrderRepo interface {
-    Create(ctx context.Context, params *CreateOrderParams) (*Order, error)
-    GetByID(ctx context.Context, id uuid.UUID) (*Order, error)
-    ListByUser(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*Order, error)
-    CountByUser(ctx context.Context, userID uuid.UUID) (int, error)
-}
-```
-
-### 步骤 3：Service 层
-
-```go
-// internal/service/order/service.go
-package orderservice
-
-type Service interface {
-    Create(ctx context.Context, userID string, in *CreateInput) (*OrderResult, *errcode.Error)
-    Get(ctx context.Context, userID, orderID string) (*OrderResult, *errcode.Error)
-    List(ctx context.Context, userID string, page pagination.Query) (pagination.List[OrderResult], *errcode.Error)
-}
-
-type orderServiceImpl struct {
-    baseservice.LogSupport
-    orders repo.OrderRepo
-}
-
-type Option func(*orderServiceImpl)
-
-func New(orders repo.OrderRepo, opts ...Option) Service {
-    s := &orderServiceImpl{orders: orders}
-    for _, opt := range opts {
-        opt(s)
-    }
-    return s
-}
-
-func WithLogger(logger *zap.Logger) Option {
-    return func(s *orderServiceImpl) {
-        s.SetLogger(logger)
-    }
-}
-```
-
-### 步骤 4：Handler 层
-
-> **关于 `mustUserID()`**：这是 `internal/http/context.go` 中的共享 helper，从 Gin Context 提取 Auth 中间件注入的 user_id，带类型断言 + 空串检查。未登录自动返回 401 并设置 false，调用方只需 `if !ok { return }`。
-
-```go
-// internal/http/order.go
-type OrderHandler struct {
-    svc orderservice.Service
-}
-
-func NewOrderHandler(svc orderservice.Service) *OrderHandler {
-    return &OrderHandler{svc: svc}
-}
-
-func (h *OrderHandler) Create(c *gin.Context) {
-    uid, ok := mustUserID(c)
-    if !ok { return }
-
-    var req struct {
-        Title  string  `json:"title" binding:"required,max=200"`
-        Amount float64 `json:"amount" binding:"required,gt=0"`
-    }
-    if err := request.Bind(c, &req); err != nil { return }
-
-    result, svcErr := h.svc.Create(c.Request.Context(), uid, &orderservice.CreateInput{
-        Title:  req.Title,
-        Amount: req.Amount,
-    })
-    if svcErr != nil {
-        resp.Fail(c, svcErr)
-        return
-    }
-    resp.OK(c, result)
-}
-```
-
-### 步骤 5：实现 Module 并注册路由
-
-```go
-// internal/http/module.go — 追加一个模块
-type OrderModule struct {
-    Svc       orderservice.Service
-    Auth      gin.HandlerFunc
-    RateLimit gin.HandlerFunc
-}
-
-func (m OrderModule) Name() string { return "order" }
-
-func (m OrderModule) Register(v1 *gin.RouterGroup) error {
-    if m.Svc == nil {
-        return errors.New("order module: OrderService is required")
-    }
-    h := NewOrderHandler(m.Svc)
-    g := v1.Group("/user/orders", m.Auth, m.RateLimit)
-    g.POST("", h.Create)
-    g.GET("", h.List)
-    g.GET("/:id", h.Get)
-    return nil
-}
-```
-
-### 步骤 6：app.go 装配
-
-```go
-// internal/app/app.go
-orderSvc := orderservice.New(storage.Orders(),
-    orderservice.WithLogger(logger),
-)
-
-// 在 deps.Modules 列表里追加一项即可（router 无需改动）
-Modules: []internalhttp.Module{
-    // ...其余模块
-    internalhttp.OrderModule{Svc: orderSvc, Auth: authMiddleware, RateLimit: userRateLimit},
-},
-```
-
-### 步骤 7：测试
-
-```go
-// internal/service/order/service_test.go
-func TestCreate_Success(t *testing.T) {
-    fake := &FakeOrderRepo{}
-    svc := orderservice.New(fake, orderservice.WithLogger(zap.NewNop()))
-
-    result, err := svc.Create(ctx, userID, &orderservice.CreateInput{
-        Title: "Test Order", Amount: 99.99,
-    })
-
-    if err != nil { t.Fatalf("expected nil, got %v", err) }
-    if result.Title != "Test Order" { t.Fatal("title mismatch") }
-}
-
-// internal/http/router_test.go — 补充 handler 测试
-// e2e/api_test.go — 补充 E2E 测试
-```
-
-### 步骤 8：文档同步
-
-更新 `docs/api/openapi.yaml`，添加 `/api/v1/user/orders` 路径与 schema 定义。CI 会自动校验（缺失或字段不一致都会红）。
-
-> **日常开发工作流**：`make compose-up` 起 PG+Redis → `make migrate-up` 建表 → `make run` 启动 API → 改代码自动重启。提交前执行 `make lint && make test && make openapi-check` 确保 CI 能过。
+> 模板字段只是起点：改完领域字段后，请同步 repo/bunstore/service/handler、OpenAPI、契约测试与 conformance/E2E；不要用同一个 `NAME` 重跑脚本（预检会拒绝覆盖）。脚本的端到端行为由 `backend/internal/scaffold/scaffold_test.go` 在临时副本上执行 `make new-module NAME=order` 验证。
 
 ---
 
@@ -1268,7 +1147,7 @@ func TestCreate_Success(t *testing.T) {
 | **Functional Options** | 每个 Service 的 `WithXxx()` | 可选依赖不影响构造函数签名 |
 | **接口隔离** | `repo.UserRepo` / `authservice.Service` | 依赖接口而非具体类型，可替换 fake |
 | **Provider + Router** | `sender` 和 `oauth` 包 | 多服务商故障转移，新增服务商不改业务代码 |
-| **错误码** | `errcode.Error` (Code+MsgID+HTTP) | 统一错误格式，前端只看 code |
+| **领域错误** | `domainerr.Code` → `failDomain` | 统一错误格式，业务层不感知 HTTP |
 | **Fail-Open** | 暴力破解防护、Session Validate、限流回退 memory | Redis 故障不阻断业务 |
 | **嵌入组合** | `LogSupport` 匿名嵌入 | 多个 Service 共享日志能力，零重复 |
 | **装饰器** | `zap.Field` helpers（UserIDField 等） | 空值自动省略，避免无效日志 |
@@ -1288,6 +1167,7 @@ func TestCreate_Success(t *testing.T) {
 | 配置加载 + 校验 | `internal/config/config.go` |
 | 路由构建 | `internal/http/router.go` |
 | 依赖聚合 | `internal/http/deps.go` |
+| 新模块脚手架 | `scripts/new-module.sh`、`scripts/new_module.py` |
 | 统一响应 | `pkg/resp/response.go` |
 | 请求绑定 | `pkg/request/bind.go` |
 | 错误码 | `pkg/errcode/errcode.go` |

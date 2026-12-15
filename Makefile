@@ -12,7 +12,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X backend/internal/buildinfo.Version=$(VERSION) -X backend/internal/buildinfo.Commit=$(COMMIT) -X backend/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
-.PHONY: help setup up down logs run build test cover test-integration test-e2e lint vuln openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename
+.PHONY: help setup up down logs run build test cover test-integration test-e2e lint vuln openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
 
 help:
 	@echo "Available targets:"
@@ -39,6 +39,7 @@ help:
 	@echo "  make fmt           Format Go code"
 	@echo "  make tidy          Tidy Go modules"
 	@echo "  make rename MODULE=<path>  Rename Go module from 'backend' to <path> (new project bootstrap)"
+	@echo "  make new-module NAME=order  Generate a new vertical module (migration/schema/repo/service/http/OpenAPI/tests)"
 
 # 一键初始化本地开发环境：复制 .env → 起依赖 → 迁移
 setup:
@@ -133,3 +134,13 @@ rename:
 		exit 1; \
 	fi
 	@bash scripts/rename-module.sh $(MODULE)
+
+# 新业务模块脚手架：生成 migration/声明式 schema/repo/bunstore/service/http/OpenAPI
+# 契约与单测/集成/E2E 测试，并自动接线到 app、测试装配与 conformance 套件。
+# 用法：make new-module NAME=order
+new-module:
+	@if [ -z "$(NAME)" ]; then \
+		echo "用法: make new-module NAME=order"; \
+		exit 1; \
+	fi
+	@bash scripts/new-module.sh "$(NAME)"

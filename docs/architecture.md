@@ -22,7 +22,7 @@ Client
 
 - **只做**：参数绑定、调用 Service、用 `pkg/resp` 返回 JSON。
 - **不做**：SQL、复杂业务判断、事务编排。
-- 新模块：新增 `xxx.go`，提供 `registerXxxRoutes(group, deps)`，在 `router.go` 挂载。
+- 新模块：实现 `http.Module`（模块自己持有 service 与路由级中间件），并追加到 `app.New` 的 `Modules` 列表；`make new-module NAME=<name>` 会生成竖切片并自动完成接线。
 
 路由分组建议：
 
@@ -32,7 +32,7 @@ Client
 | `/api/v1/user/*` | JWT | 面向终端用户 |
 | `/api/v1/admin/*` | JWT + `RequireRole("admin")` | 面向运营/管理 |
 
-管理端统一挂在 `router.go` 的 `admin := v1.Group("/admin", Auth, UserRateLimit, RequireRole("admin"))`，真实业务只需要继续注册到该分组。
+管理端模块在 `Module.Register` 中把路由挂到 `/admin` 分组并带上 `middleware.RequireRole(repo.RoleAdmin)`（参考 `AdminModule` 与 `internal/http/module.go`）。
 
 管理操作还有两条跨模块约束：
 
@@ -63,10 +63,9 @@ Client
 ### `internal/repo`
 
 - `types.go`：领域实体（与 DB 解耦的 struct）。
-- `user_repo.go` 等：Repository **接口**。
+- `user_repo.go`、`todo_repo.go` 等：Repository **接口**（新模块由 `make new-module` 生成 `<name>_repo.go`）。
 - `factory/`：唯一装配点，按 `DB_DRIVER` 选择方言并装配 `bunstore`，返回 `repo.Storage`；业务侧不得直接引用具体实现子包。
 - `bunstore/`：PostgreSQL/MySQL 生产实现，bun 查询构建器 + `Dialect` 方言策略接缝。
-- `mysql/`：手写 SQL 实现，已退出生产装配，仅作 conformance 引擎 oracle（T3-7 删除）。
 - 分层约束由 `constraints_test.go` 强制：bun 只允许出现在本层；禁止 `bun/migrate`（迁移仍由 golang-migrate 执行）；`factory` 只允许组合根（`internal/app`、`cmd`）引用；`service`/`http` 不得直接依赖 `internal/store`；`repo.Storage` 方法集冻结。
 
 ### `pkg/`
@@ -80,41 +79,28 @@ Client
 
 ## 新增业务模块（标准步骤）
 
-以模块名 `order` 为例：
-
-### 1. 数据库
+以模块名 `order` 为例，首选脚手架一步生成：
 
 ```bash
-# 新建 migration：编号取当前最大编号 +1（PG 与 mysql/ 两套各自单调）
-#   ls backend/migrations/*.up.sql | sort -V | tail -1
-#   ls backend/migrations/mysql/*.up.sql | sort -V | tail -1
-backend/migrations/<next>_orders.up.sql
-backend/migrations/<next>_orders.down.sql
+make new-module NAME=order
 ```
 
-> **迁移不可变**：已发布的迁移文件（含 `000005`）不得修改或删除，只允许新增版本。
+脚本（`scripts/new-module.sh` → `scripts/new_module.py`）先校验名称：只接受单个小写字母数字单词（`^[a-z][a-z0-9]*$`），拒绝内置模块保留名（`auth`/`user`/`todo`/`admin`）、已存在的 service 目录与已存在的表名；冲突或锚点缺失时直接失败且不改动仓库。随后它按当前两套迁移目录的最大序号生成下一个版本，并同步追加声明式 schema 与以下竖切片：
+
+- **迁移与声明式 schema**：`backend/migrations/<next>_<plural>.up.sql` / `.down.sql` 与 `backend/migrations/mysql/` 下的同名版本，并同步追加 `backend/schema/{postgres,mysql}.sql`；两引擎结构保持同构（dbparity 与 `make schema-drift` 可校验）。
+- **Repo**：`internal/repo/<name>_repo.go` 接口、`internal/repo/bunstore/<name>_repo.go` 实现与模型；并在 `repo.Storage`、`bunstore.Store` 暴露 `<Plural>()`，同步更新 `constraints_test.go` 的方法集冻结清单。
+- **Service**：`internal/service/<name>/service.go` 与单测，沿用 `domainerr`、`LogSupport`、`pkg/pagination` 约定。
+- **HTTP**：`internal/http/user_<name>.go` Handler 与 `<Name>Module`（`/api/v1/user/<plural>`，登录 + 用户级限流），并在 `app.New` 装配 service 与模块。
+- **契约与文档**：`docs/api/openapi.yaml` 增补 schema 与 paths；`openapi_schema_test.go` 同步 schemaCase 与查询参数约束用例。
+- **测试**：service 单测、handler 测试、`internal/repo/conformance` 套件、`e2e` happy path；conformance 的 `reset`、`Run<Plural>` 入口与 PG/MySQL 两个 harness、HTTP 测试 fake 装配都会自动接线。
+
+生成后脚本会自检 `gofmt`、`go build ./...`、目标包 `go test` 与 `go vet -tags=integration`。模板字段当前是占位示例（`title` / `done`），按领域修改表结构、校验、文案与测试；修改表结构后再走 `backend/schema/README.md` 的声明与生成流程。
+
+> **迁移不可变**：已发布的迁移文件不得修改或删除，只允许新增版本。
 > CI 的 `Migrations` workflow 以 `migrations-baseline-*` tag 为基线校验（`scripts/check_migrations_immutable.sh`），
 > 并在真实 PostgreSQL 上跑存量库升级路径（`scripts/migration_upgrade_test.sh`）。
 
-### 2. Repo
-
-- `internal/repo/order_repo.go` — 接口
-- `internal/repo/bunstore/order_repo.go` — 生产实现（bun 查询构建器；新增 `orderRow` 模型，写入按「客户端 UUID + 显式列 + Exec 回查」，方言差异进 `dialect_*.go`，两种引擎共用）
-- 在 `bunstore/store.go` 暴露 `Orders() repo.OrderRepo`（手写 MySQL 已退出生产装配，不再需要平行实现）
-
-### 3. Service
-
-- `internal/service/order/service.go` — 接口 + 实现
-- 在 `internal/app/app.go` 中 `orderservice.New(storage.Orders())` 并注入 `http.Deps`
-
-### 4. HTTP
-
-- `internal/http/order.go` — Handler + `registerOrderRoutes`
-- `router.go` 中挂到 `/api/v1/user` 或 `/api/v1/admin`
-
-### 5. 文档（可选）
-
-- `docs/api/order.md` 或 OpenAPI
+不依赖脚本时的手动顺序与上述竖切片一致：迁移 + 声明式 schema → repo 接口/实现与 `Storage` 方法 → service → handler 与 `Module`（追加到 `app.New` 的 `Modules`）→ OpenAPI 与契约测试。手写迁移的规则见 [backend/schema/README.md](../backend/schema/README.md)。
 
 ## 配置
 
@@ -266,16 +252,14 @@ type Module interface {
 
 // internal/app/app.go
 Modules: []internalhttp.Module{
-	internalhttp.AuthModule{Svc: authSvc},
+	internalhttp.AuthModule{Svc: authSvc, AuthRateLimit: authRateLimit},
 	internalhttp.UserModule{Svc: userSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 	internalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 	internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 },
 ```
 
-新增业务模块只需两步：在 `http` 包实现 `Module`（持有自己的 service 与路由级中间件），
-然后在 `app.New` 的 `Modules` 列表追加一项。`Deps` 只保留全局共享依赖，`router.go` 与 `validateDeps` 都不必再改；
-模块缺依赖时 `Register` 返回错误，启动阶段即失败。
+新模块用 `make new-module NAME=<name>` 生成时，脚本会在 `app.New` 的 `Modules` 列表自动追加一项；手动接入时在 `http` 包实现 `Module`（持有自己的 service 与路由级中间件），再在 `Modules` 追加即可。`Deps` 只保留全局共享依赖，`router.go` 不必再改；模块缺依赖时 `Register` 返回错误，启动阶段即失败。
 
 ## 健康检查
 
@@ -292,6 +276,9 @@ make migrate-up
 make run
 make test
 make build
+make new-module NAME=<name>   # 生成新业务模块竖切片
+make schema-drift             # 迁移链与声明式 schema 漂移检查（需两库已迁到 HEAD）
+make lint                     # 含 integration build tag 的第二遍扫描
 ```
 
 CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go mod tidy` 结果一致、**OpenAPI 契约**、运行测试并构建后端。带 `-tags=integration` 的集成/E2E 测试需本机 Docker（`make test-integration`、`make test-e2e`）。
@@ -311,10 +298,10 @@ CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go
 
 仓库自带可运行的 **Todo CRUD**（`internal/service/todo`），走完整分层链路。用于：
 
-- 克隆后对照改出自己的第一个业务模块
+- 对照阅读完整竖切片（新模块骨架请用 `make new-module NAME=<name>` 生成）
 - 验证迁移、repo 访问、登录鉴权是否正常
 
-接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。复制脚手架的下游项目上线前可整段删除示例代码与 `000002` 迁移；本项目已决定保留并迁移示例（[迁移待办](db-migration-todos.md) T0-3）。
+接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。复制脚手架的下游项目上线前可整段删除该示例的代码与迁移（见示例文档的删除说明）；本项目已决定保留并迁移示例（[迁移待办](db-migration-todos.md) T0-3）。
 
 ## 与具体项目的关系
 

@@ -12,7 +12,7 @@
 | 业务 | `backend/internal/service/admin/service.go` |
 | HTTP | `backend/internal/http/admin.go` |
 | 鉴权联动 | `backend/internal/service/auth/service.go`（`issueResult` / `Refresh` 禁用校验） |
-| 装配 | `internal/app/app.go`、`internal/http/deps.go`、`router.go` |
+| 装配 | `internal/app/app.go`、`internal/http/module.go`（`AdminModule`） |
 
 ## API（需 admin 角色）
 

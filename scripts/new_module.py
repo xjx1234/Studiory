@@ -1,0 +1,2188 @@
+#!/usr/bin/env python3
+"""scripts/new-module.sh 的实现：校验名称、预检冲突、生成竖切片并运行自检。
+
+设计约束：
+- 所有补丁都按「唯一锚点」文本替换；锚点缺失或匹配多次会直接失败，不静默漂移。
+- 先完成全部读取、渲染与锚点校验，再落盘；名称/冲突校验失败时仓库保持原样。
+- 写盘后执行 gofmt / go build / 目标包 go test / integration tag go vet，失败即报错退出。
+"""
+
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9]*$")
+RESERVED = {"auth", "user", "todo", "admin"}
+
+
+def die(msg):
+    print("ERROR: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def pluralize(word):
+    # 只覆盖常见复数规则；不规则名词请换一个模块名或改表名后再手工调整。
+    if word.endswith(("s", "x", "z", "ch", "sh")):
+        return word + "es"
+    if len(word) >= 2 and word.endswith("y") and word[-2] not in "aeiou":
+        return word[:-1] + "ies"
+    return word + "s"
+
+
+def pascal(word):
+    return word[0].upper() + word[1:]
+
+
+def rel(root, path):
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def render(template, tokens):
+    out = template
+    for key, value in tokens.items():
+        out = out.replace("@" + key + "@", value)
+    return out
+
+
+def replace_once(text, old, new, file_label, what):
+    n = text.count(old)
+    if n != 1:
+        die(
+            "%s: %s 锚点匹配 %d 次（期望 1 次）。"
+            "请确认文件结构未被改动，或同步更新 scripts/new_module.py 中的锚点。"
+            % (file_label, what, n)
+        )
+    return text.replace(old, new, 1)
+
+
+def insert_project_import(text, import_line, module_path, file_label):
+    lines = text.splitlines(keepends=True)
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip() == "import (":
+            start = i
+            break
+    if start is None:
+        die("%s: 找不到 import ( 块" % file_label)
+    end = None
+    for j in range(start + 1, len(lines)):
+        if lines[j].strip() == ")":
+            end = j
+            break
+    if end is None:
+        die("%s: import 块没有闭合" % file_label)
+    prefix = '"' + module_path + "/"
+    last = None
+    for k in range(start + 1, end):
+        if lines[k].strip() == import_line.strip():
+            die("%s: import 已存在: %s" % (file_label, import_line.strip()))
+        if prefix in lines[k]:
+            last = k
+    if last is None:
+        die("%s: import 块里找不到模块路径分组 %s" % (file_label, prefix))
+    lines.insert(last + 1, import_line)
+    return "".join(lines)
+
+
+def insert_struct_field(text, struct_name, field_line, file_label):
+    pat = re.compile(
+        r"(?ms)^type " + re.escape(struct_name) + r" struct \{\n(.*?)^\}\n"
+    )
+    matches = list(pat.finditer(text))
+    if len(matches) != 1:
+        die("%s: struct %s 锚点匹配 %d 次（期望 1 次）" % (file_label, struct_name, len(matches)))
+    m = matches[0]
+    body = m.group(1)
+    if field_line.strip() in body:
+        die("%s: struct %s 已包含字段 %s" % (file_label, struct_name, field_line.strip()))
+    new_block = "type " + struct_name + " struct {\n" + body + field_line + "\n}\n"
+    return text[: m.start()] + new_block + text[m.end() :]
+
+
+def insert_into_new_test_services(text, field_line, file_label):
+    pat = re.compile(
+        r"(?ms)^func newTestServices\(\) \*testServer \{\n\treturn &testServer\{\n(.*?)^\t\}\n^\}\n"
+    )
+    matches = list(pat.finditer(text))
+    if len(matches) != 1:
+        die("%s: newTestServices 锚点匹配 %d 次（期望 1 次）" % (file_label, len(matches)))
+    m = matches[0]
+    body = m.group(1)
+    new_block = (
+        "func newTestServices() *testServer {\n\treturn &testServer{\n"
+        + body
+        + field_line
+        + "\n\t}\n}\n"
+    )
+    return text[: m.start()] + new_block + text[m.end() :]
+
+
+def insert_before_schema_case(text, anchor_name, block, file_label):
+    pat = re.compile(
+        r'(?m)^\t\t\{\n\t\t\tname:\s+"' + re.escape(anchor_name) + r'",'
+    )
+    matches = list(pat.finditer(text))
+    if len(matches) != 1:
+        die("%s: schemaCase %r 锚点匹配 %d 次（期望 1 次）" % (file_label, anchor_name, len(matches)))
+    pos = matches[0].start()
+    return text[:pos] + block + text[pos:]
+
+
+def max_migration_number(directory, where):
+    nums = []
+    for p in directory.iterdir():
+        if p.is_file() and p.suffix == ".sql":
+            m = re.match(r"^(\d{6})_.*\.sql$", p.name)
+            if m:
+                nums.append(int(m.group(1)))
+    if not nums:
+        die("%s: 找不到任何 NNNNNN_*.sql 迁移文件" % where)
+    return max(nums)
+
+
+def table_names(sql_text):
+    pattern = re.compile(
+        r'(?i)CREATE TABLE\s+(?:IF NOT EXISTS\s+)?(?:[`"]?public[`"]?\.)?[`"]?([A-Za-z0-9_]+)[`"]?'
+    )
+    return set(pattern.findall(sql_text))
+
+
+# ── 模板 ─────────────────────────────────────────────────────────────────────
+
+REPO_IFACE_TEMPLATE = r"""package repo
+
+import (
+    "context"
+
+    "github.com/google/uuid"
+)
+
+// @Name@Repo 是 @name@ 模块的数据访问契约；只暴露稳定领域结构，不泄露驱动类型。
+type @Name@Repo interface {
+    CountByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
+    ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]@Name@, error)
+    GetByIDAndUserID(ctx context.Context, id, userID uuid.UUID) (*@Name@, error)
+    Create(ctx context.Context, userID uuid.UUID, title string) (*@Name@, error)
+    Update(ctx context.Context, id, userID uuid.UUID, title string, done bool) (*@Name@, error)
+    Delete(ctx context.Context, id, userID uuid.UUID) error
+}
+"""
+
+REPO_TYPE_TEMPLATE = r"""// @Name@ 业务模块实体（初始模板由 make new-module 生成，按领域需要调整字段）。
+type @Name@ struct {
+    ID        uuid.UUID
+    UserID    uuid.UUID
+    Title     string
+    Done      bool
+    CreatedAt time.Time
+    UpdatedAt time.Time
+}
+"""
+
+MODEL_TEMPLATE = r"""type @name@Row struct {
+    bun.BaseModel `bun:"table:@plural@,alias:@alias@"`
+
+    ID        uuid.UUID `bun:"id,pk"`
+    UserID    uuid.UUID `bun:"user_id"`
+    Title     string    `bun:"title"`
+    Done      bool      `bun:"done"`
+    CreatedAt time.Time `bun:"created_at"`
+    UpdatedAt time.Time `bun:"updated_at"`
+}
+
+func (r *@name@Row) toRepo() *repo.@Name@ {
+    return &repo.@Name@{
+        ID:        r.ID,
+        UserID:    r.UserID,
+        Title:     r.Title,
+        Done:      r.Done,
+        CreatedAt: r.CreatedAt,
+        UpdatedAt: r.UpdatedAt,
+    }
+}
+"""
+
+BUN_REPO_TEMPLATE = r"""package bunstore
+
+import (
+    "context"
+
+    "@module@/internal/repo"
+
+    "github.com/google/uuid"
+    "github.com/uptrace/bun"
+)
+
+// @name@Repo 不接事务：repo.Storage 没有 @Plural@ 的事务入口。
+type @name@Repo struct {
+    idb bun.IDB
+    d   Dialect
+}
+
+var _ repo.@Name@Repo = (*@name@Repo)(nil)
+
+// CountByUserID 无 not-found 语义，错误不包装。
+func (r *@name@Repo) CountByUserID(ctx context.Context, userID uuid.UUID) (int64, error) {
+    return r.idb.NewSelect().
+        Model((*@name@Row)(nil)).
+        Where("user_id = ?", userID).
+        Count(ctx)
+}
+
+// ListByUserIDPaginated 按 created_at DESC 排序；空集返回空切片而非 ErrNotFound。
+func (r *@name@Repo) ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]repo.@Name@, error) {
+    rows := make([]*@name@Row, 0)
+    err := r.idb.NewSelect().
+        Model(&rows).
+        Where("user_id = ?", userID).
+        Order("created_at DESC").
+        Limit(int64(limit)).
+        Offset(int64(offset)).
+        Scan(ctx)
+    if err != nil {
+        return nil, err
+    }
+
+    items := make([]repo.@Name@, 0, len(rows))
+    for _, row := range rows {
+        items = append(items, *row.toRepo())
+    }
+    return items, nil
+}
+
+func (r *@name@Repo) GetByIDAndUserID(ctx context.Context, id, userID uuid.UUID) (*repo.@Name@, error) {
+    return get@Name@ByIDAndUserIDOn(ctx, r.idb, r.d, id, userID)
+}
+
+func get@Name@ByIDAndUserIDOn(ctx context.Context, idb bun.IDB, d Dialect, id, userID uuid.UUID) (*repo.@Name@, error) {
+    row := new(@name@Row)
+    if err := idb.NewSelect().
+        Model(row).
+        Where("id = ?", id).
+        Where("user_id = ?", userID).
+        Limit(1).
+        Scan(ctx); err != nil {
+        return nil, wrapErr(d, err)
+    }
+    return row.toRepo(), nil
+}
+
+// Create 统一写路径：客户端 UUID + 显式列，created_at/updated_at 交给库默认（ADR 0002 决策 3）。
+func (r *@name@Repo) Create(ctx context.Context, userID uuid.UUID, title string) (*repo.@Name@, error) {
+    row := &@name@Row{ID: uuid.New(), UserID: userID, Title: title}
+    _, err := r.idb.NewInsert().
+        Model(row).
+        Column("id", "user_id", "title").
+        Exec(ctx)
+    if err != nil {
+        return nil, wrapErr(r.d, err)
+    }
+    return get@Name@ByIDAndUserIDOn(ctx, r.idb, r.d, row.ID, userID)
+}
+
+// Update 为全量覆盖写；值未变化的 no-op 更新也通过回查返回行，回查带 user_id 守卫。
+func (r *@name@Repo) Update(ctx context.Context, id, userID uuid.UUID, title string, done bool) (*repo.@Name@, error) {
+    _, err := r.idb.NewUpdate().
+        Model((*@name@Row)(nil)).
+        Set("title = ?", title).
+        Set("done = ?", done).
+        Set("updated_at = "+r.d.updatedAtExpr()).
+        Where("id = ?", id).
+        Where("user_id = ?", userID).
+        Exec(ctx)
+    if err != nil {
+        return nil, wrapErr(r.d, err)
+    }
+    return get@Name@ByIDAndUserIDOn(ctx, r.idb, r.d, id, userID)
+}
+
+// Delete 按 RowsAffected 判不存在（ADR 0002 决策 3：仅 CAS/DELETE 用 RowsAffected）。
+func (r *@name@Repo) Delete(ctx context.Context, id, userID uuid.UUID) error {
+    res, err := r.idb.NewDelete().
+        Model((*@name@Row)(nil)).
+        Where("id = ?", id).
+        Where("user_id = ?", userID).
+        Exec(ctx)
+    if err != nil {
+        return wrapErr(r.d, err)
+    }
+    n, err := res.RowsAffected()
+    if err != nil {
+        return err
+    }
+    if n == 0 {
+        return repo.ErrNotFound
+    }
+    return nil
+}
+"""
+
+SERVICE_TEMPLATE = r"""package @name@service
+
+import (
+    "context"
+    "errors"
+
+    "@module@/internal/repo"
+    baseservice "@module@/internal/service"
+    "@module@/internal/service/domainerr"
+    "@module@/pkg/pagination"
+
+    "go.uber.org/zap"
+)
+
+// 初始模板由 make new-module 生成；按领域调整字段、校验与日志文案。
+
+// Item 对外返回的 @name@ 结构。
+type Item struct {
+    ID        string `json:"id"`
+    Title     string `json:"title"`
+    Done      bool   `json:"done"`
+    CreatedAt string `json:"createdAt"`
+    UpdatedAt string `json:"updatedAt"`
+}
+
+// CreateInput 创建 @name@。
+type CreateInput struct {
+    Title string
+}
+
+// UpdateInput 更新 @name@（全量字段，模板保持简单）。
+type UpdateInput struct {
+    Title string
+    Done  bool
+}
+
+// Service 是 @name@ 模块业务入口。
+//
+// 错误一律返回 domainerr（Code + cause），不感知 HTTP 状态码与 i18n；
+// 映射集中在 internal/http/errors.go。
+type Service interface {
+    List(ctx context.Context, userID string, page pagination.Query) (pagination.List[Item], error)
+    Get(ctx context.Context, userID, @name@ID string) (*Item, error)
+    Create(ctx context.Context, userID string, in *CreateInput) (*Item, error)
+    Update(ctx context.Context, userID, @name@ID string, in *UpdateInput) (*Item, error)
+    Delete(ctx context.Context, userID, @name@ID string) error
+}
+
+type serviceImpl struct {
+    baseservice.LogSupport
+
+    items repo.@Name@Repo
+}
+
+type Option func(*serviceImpl)
+
+func New(items repo.@Name@Repo, opts ...Option) Service {
+    s := &serviceImpl{items: items}
+    for _, opt := range opts {
+        opt(s)
+    }
+    return s
+}
+
+func WithLogger(logger *zap.Logger) Option {
+    return func(s *serviceImpl) {
+        s.SetLogger(logger)
+    }
+}
+
+func (s *serviceImpl) List(ctx context.Context, userID string, page pagination.Query) (pagination.List[Item], error) {
+    uid, err := baseservice.ParseUUIDError(userID)
+    if err != nil {
+        return pagination.List[Item]{}, err
+    }
+
+    total, err := s.items.CountByUserID(ctx, uid)
+    if err != nil {
+        s.LogInternal(ctx, "List count @plural@", err, baseservice.UserIDField(userID))
+        return pagination.List[Item]{}, domainerr.Wrap(domainerr.CodeInternal, "count @plural@", err)
+    }
+
+    limit := page.LimitInt32()
+    offset := page.OffsetInt32()
+    rows, err := s.items.ListByUserIDPaginated(ctx, uid, limit, offset)
+    if err != nil {
+        s.LogInternal(ctx, "List @plural@", err, baseservice.UserIDField(userID))
+        return pagination.List[Item]{}, domainerr.Wrap(domainerr.CodeInternal, "list @plural@", err)
+    }
+
+    items := make([]Item, 0, len(rows))
+    for i := range rows {
+        items = append(items, toItem(&rows[i]))
+    }
+
+    return pagination.NewList(items, page, total), nil
+}
+
+func (s *serviceImpl) Get(ctx context.Context, userID, @name@ID string) (*Item, error) {
+    uid, id, err := baseservice.ParseUUIDPairError(userID, @name@ID)
+    if err != nil {
+        return nil, err
+    }
+
+    row, err := s.items.GetByIDAndUserID(ctx, id, uid)
+    if err != nil {
+        if errors.Is(err, repo.ErrNotFound) {
+            return nil, domainerr.Wrap(domainerr.CodeNotFound, "@name@ not found", err)
+        }
+        s.LogInternal(ctx, "Get @name@", err, baseservice.UserIDField(userID), zap.String("@name@_id", @name@ID))
+        return nil, domainerr.Wrap(domainerr.CodeInternal, "get @name@", err)
+    }
+    item := toItem(row)
+    return &item, nil
+}
+
+func (s *serviceImpl) Create(ctx context.Context, userID string, in *CreateInput) (*Item, error) {
+    uid, err := baseservice.ParseUUIDError(userID)
+    if err != nil {
+        return nil, err
+    }
+    if in == nil || in.Title == "" {
+        return nil, domainerr.New(domainerr.CodeValidation, "title is required")
+    }
+
+    row, err := s.items.Create(ctx, uid, in.Title)
+    if err != nil {
+        s.LogInternal(ctx, "Create @name@", err, baseservice.UserIDField(userID))
+        return nil, domainerr.Wrap(domainerr.CodeInternal, "create @name@", err)
+    }
+    item := toItem(row)
+    return &item, nil
+}
+
+func (s *serviceImpl) Update(ctx context.Context, userID, @name@ID string, in *UpdateInput) (*Item, error) {
+    uid, id, err := baseservice.ParseUUIDPairError(userID, @name@ID)
+    if err != nil {
+        return nil, err
+    }
+    if in == nil || in.Title == "" {
+        return nil, domainerr.New(domainerr.CodeValidation, "title is required")
+    }
+
+    row, err := s.items.Update(ctx, id, uid, in.Title, in.Done)
+    if err != nil {
+        if errors.Is(err, repo.ErrNotFound) {
+            return nil, domainerr.Wrap(domainerr.CodeNotFound, "@name@ not found", err)
+        }
+        s.LogInternal(ctx, "Update @name@", err, baseservice.UserIDField(userID), zap.String("@name@_id", @name@ID))
+        return nil, domainerr.Wrap(domainerr.CodeInternal, "update @name@", err)
+    }
+    item := toItem(row)
+    return &item, nil
+}
+
+func (s *serviceImpl) Delete(ctx context.Context, userID, @name@ID string) error {
+    uid, id, err := baseservice.ParseUUIDPairError(userID, @name@ID)
+    if err != nil {
+        return err
+    }
+
+    err = s.items.Delete(ctx, id, uid)
+    if err != nil {
+        if errors.Is(err, repo.ErrNotFound) {
+            return domainerr.Wrap(domainerr.CodeNotFound, "@name@ not found", err)
+        }
+        s.LogInternal(ctx, "Delete @name@", err, baseservice.UserIDField(userID), zap.String("@name@_id", @name@ID))
+        return domainerr.Wrap(domainerr.CodeInternal, "delete @name@", err)
+    }
+    return nil
+}
+
+func toItem(row *repo.@Name@) Item {
+    return Item{
+        ID:        row.ID.String(),
+        Title:     row.Title,
+        Done:      row.Done,
+        CreatedAt: row.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
+        UpdatedAt: row.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
+    }
+}
+"""
+
+SERVICE_TEST_TEMPLATE = r"""package @name@service
+
+import (
+    "context"
+    "errors"
+    "testing"
+    "time"
+
+    "@module@/internal/repo"
+    "@module@/internal/service/domainerr"
+    "@module@/pkg/pagination"
+
+    "github.com/google/uuid"
+    "go.uber.org/zap"
+)
+
+type fake@Name@Repo struct {
+    items []repo.@Name@
+
+    // 错误注入：非 nil 时对应方法直接返回该错误，用于覆盖 service 层的内部错误分支。
+    countErr  error
+    listErr   error
+    getErr    error
+    createErr error
+    updateErr error
+    deleteErr error
+}
+
+func (r *fake@Name@Repo) CountByUserID(_ context.Context, userID uuid.UUID) (int64, error) {
+    if r.countErr != nil {
+        return 0, r.countErr
+    }
+    var count int64
+    for _, item := range r.items {
+        if item.UserID == userID {
+            count++
+        }
+    }
+    return count, nil
+}
+
+func (r *fake@Name@Repo) ListByUserIDPaginated(_ context.Context, userID uuid.UUID, limit, offset int32) ([]repo.@Name@, error) {
+    if r.listErr != nil {
+        return nil, r.listErr
+    }
+    var filtered []repo.@Name@
+    for _, item := range r.items {
+        if item.UserID == userID {
+            filtered = append(filtered, item)
+        }
+    }
+
+    if offset >= int32(len(filtered)) {
+        return []repo.@Name@{}, nil
+    }
+
+    end := offset + limit
+    if end > int32(len(filtered)) {
+        end = int32(len(filtered))
+    }
+
+    return filtered[offset:end], nil
+}
+
+func (r *fake@Name@Repo) GetByIDAndUserID(_ context.Context, id, userID uuid.UUID) (*repo.@Name@, error) {
+    if r.getErr != nil {
+        return nil, r.getErr
+    }
+    for _, item := range r.items {
+        if item.ID == id && item.UserID == userID {
+            return &item, nil
+        }
+    }
+    return nil, repo.ErrNotFound
+}
+
+func (r *fake@Name@Repo) Create(_ context.Context, userID uuid.UUID, title string) (*repo.@Name@, error) {
+    if r.createErr != nil {
+        return nil, r.createErr
+    }
+    item := repo.@Name@{
+        ID:        uuid.New(),
+        UserID:    userID,
+        Title:     title,
+        CreatedAt: time.Now(),
+        UpdatedAt: time.Now(),
+    }
+    r.items = append(r.items, item)
+    return &item, nil
+}
+
+func (r *fake@Name@Repo) Update(_ context.Context, id, userID uuid.UUID, title string, done bool) (*repo.@Name@, error) {
+    if r.updateErr != nil {
+        return nil, r.updateErr
+    }
+    for i := range r.items {
+        if r.items[i].ID == id && r.items[i].UserID == userID {
+            r.items[i].Title = title
+            r.items[i].Done = done
+            r.items[i].UpdatedAt = time.Now()
+            return &r.items[i], nil
+        }
+    }
+    return nil, repo.ErrNotFound
+}
+
+func (r *fake@Name@Repo) Delete(_ context.Context, id, userID uuid.UUID) error {
+    if r.deleteErr != nil {
+        return r.deleteErr
+    }
+    for i := range r.items {
+        if r.items[i].ID == id && r.items[i].UserID == userID {
+            r.items = append(r.items[:i], r.items[i+1:]...)
+            return nil
+        }
+    }
+    return repo.ErrNotFound
+}
+
+func TestWithLoggerOption(t *testing.T) {
+    svc := New(&fake@Name@Repo{}, WithLogger(zap.NewNop()))
+    if svc == nil {
+        t.Fatal("expected non-nil service")
+    }
+}
+
+func TestServiceCreateAndList@Plural@(t *testing.T) {
+    userID := uuid.New()
+    svc := New(&fake@Name@Repo{})
+
+    created, e := svc.Create(context.Background(), userID.String(), &CreateInput{Title: "first @name@"})
+    if e != nil {
+        t.Fatalf("create failed: %+v", e)
+    }
+    if created.Title != "first @name@" {
+        t.Fatalf("unexpected title: %s", created.Title)
+    }
+
+    list, e := svc.List(context.Background(), userID.String(), pagination.Query{Page: 1, PageSize: 20})
+    if e != nil {
+        t.Fatalf("list failed: %+v", e)
+    }
+    if len(list.Items) != 1 {
+        t.Fatalf("expected 1 item, got %d", len(list.Items))
+    }
+}
+
+func TestList_InvalidUserID(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    _, e := svc.List(context.Background(), "not-a-uuid", pagination.Query{Page: 1, PageSize: 20})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+        t.Fatalf("expected invalid_argument, got %+v", e)
+    }
+}
+
+func TestList_CountInternalError(t *testing.T) {
+    svc := New(&fake@Name@Repo{countErr: errors.New("db down")})
+
+    _, e := svc.List(context.Background(), uuid.New().String(), pagination.Query{Page: 1, PageSize: 20})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+        t.Fatalf("expected internal, got %+v", e)
+    }
+}
+
+func TestList_ListInternalError(t *testing.T) {
+    svc := New(&fake@Name@Repo{listErr: errors.New("db down")})
+
+    _, e := svc.List(context.Background(), uuid.New().String(), pagination.Query{Page: 1, PageSize: 20})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+        t.Fatalf("expected internal, got %+v", e)
+    }
+}
+
+func TestGet_Success(t *testing.T) {
+    userID := uuid.New()
+    svc := New(&fake@Name@Repo{})
+
+    created, e := svc.Create(context.Background(), userID.String(), &CreateInput{Title: "@name@-1"})
+    if e != nil {
+        t.Fatalf("create failed: %+v", e)
+    }
+
+    got, e := svc.Get(context.Background(), userID.String(), created.ID)
+    if e != nil {
+        t.Fatalf("get failed: %+v", e)
+    }
+    if got.Title != "@name@-1" {
+        t.Fatalf("unexpected title: %s", got.Title)
+    }
+}
+
+func TestGet_NotFound(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    _, e := svc.Get(context.Background(), uuid.New().String(), uuid.New().String())
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeNotFound) {
+        t.Fatalf("expected not_found, got %+v", e)
+    }
+}
+
+func TestGet_InvalidIDs(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    cases := [][2]string{
+        {"not-a-uuid", uuid.New().String()},
+        {uuid.New().String(), "not-a-uuid"},
+    }
+    for _, c := range cases {
+        _, e := svc.Get(context.Background(), c[0], c[1])
+        if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+            t.Errorf("userID=%q @name@ID=%q: expected invalid_argument, got %+v", c[0], c[1], e)
+        }
+    }
+}
+
+func TestGet_InternalError(t *testing.T) {
+    svc := New(&fake@Name@Repo{getErr: errors.New("db down")})
+
+    _, e := svc.Get(context.Background(), uuid.New().String(), uuid.New().String())
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+        t.Fatalf("expected internal, got %+v", e)
+    }
+}
+
+func TestCreate_InvalidUserID(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    _, e := svc.Create(context.Background(), "not-a-uuid", &CreateInput{Title: "x"})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+        t.Fatalf("expected invalid_argument, got %+v", e)
+    }
+}
+
+func TestCreate_ValidationErrors(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+    userID := uuid.New().String()
+
+    cases := []*CreateInput{nil, {}, {Title: ""}}
+    for _, in := range cases {
+        _, e := svc.Create(context.Background(), userID, in)
+        if e == nil || !domainerr.IsCode(e, domainerr.CodeValidation) {
+            t.Errorf("input=%+v: expected validation, got %+v", in, e)
+        }
+    }
+}
+
+func TestCreate_InternalError(t *testing.T) {
+    svc := New(&fake@Name@Repo{createErr: errors.New("db down")})
+
+    _, e := svc.Create(context.Background(), uuid.New().String(), &CreateInput{Title: "x"})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+        t.Fatalf("expected internal, got %+v", e)
+    }
+}
+
+func TestUpdate_Success(t *testing.T) {
+    userID := uuid.New()
+    svc := New(&fake@Name@Repo{})
+
+    created, e := svc.Create(context.Background(), userID.String(), &CreateInput{Title: "old"})
+    if e != nil {
+        t.Fatalf("create failed: %+v", e)
+    }
+
+    updated, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Title: "new", Done: true})
+    if e != nil {
+        t.Fatalf("update failed: %+v", e)
+    }
+    if updated.Title != "new" || !updated.Done {
+        t.Fatalf("unexpected item: %+v", updated)
+    }
+}
+
+func TestUpdate_InvalidIDs(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    _, e := svc.Update(context.Background(), "not-a-uuid", uuid.New().String(), &UpdateInput{Title: "x"})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+        t.Fatalf("expected invalid_argument, got %+v", e)
+    }
+}
+
+func TestUpdate_ValidationError(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: ""})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeValidation) {
+        t.Fatalf("expected validation, got %+v", e)
+    }
+}
+
+func TestUpdate_NotFound(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: "x"})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeNotFound) {
+        t.Fatalf("expected not_found, got %+v", e)
+    }
+}
+
+func TestUpdate_InternalError(t *testing.T) {
+    svc := New(&fake@Name@Repo{updateErr: errors.New("db down")})
+
+    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: "x"})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+        t.Fatalf("expected internal, got %+v", e)
+    }
+}
+
+func TestDelete_Success(t *testing.T) {
+    userID := uuid.New()
+    svc := New(&fake@Name@Repo{})
+
+    created, e := svc.Create(context.Background(), userID.String(), &CreateInput{Title: "to-delete"})
+    if e != nil {
+        t.Fatalf("create failed: %+v", e)
+    }
+
+    if e := svc.Delete(context.Background(), userID.String(), created.ID); e != nil {
+        t.Fatalf("delete failed: %+v", e)
+    }
+
+    if _, e := svc.Get(context.Background(), userID.String(), created.ID); e == nil || !domainerr.IsCode(e, domainerr.CodeNotFound) {
+        t.Fatalf("expected item to be gone after delete, got %+v", e)
+    }
+}
+
+func TestDelete_InvalidIDs(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    e := svc.Delete(context.Background(), "not-a-uuid", uuid.New().String())
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+        t.Fatalf("expected invalid_argument, got %+v", e)
+    }
+}
+
+func TestDelete_NotFound(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+
+    e := svc.Delete(context.Background(), uuid.New().String(), uuid.New().String())
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeNotFound) {
+        t.Fatalf("expected not_found, got %+v", e)
+    }
+}
+
+func TestDelete_InternalError(t *testing.T) {
+    svc := New(&fake@Name@Repo{deleteErr: errors.New("db down")})
+
+    e := svc.Delete(context.Background(), uuid.New().String(), uuid.New().String())
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+        t.Fatalf("expected internal, got %+v", e)
+    }
+}
+"""
+
+HANDLER_TEMPLATE = r"""package http
+
+import (
+    @name@service "@module@/internal/service/@name@"
+    "@module@/pkg/pagination"
+    "@module@/pkg/request"
+    "@module@/pkg/resp"
+
+    "github.com/gin-gonic/gin"
+)
+
+type User@Name@Handler struct {
+    svc @name@service.Service
+}
+
+func NewUser@Name@Handler(svc @name@service.Service) *User@Name@Handler {
+    return &User@Name@Handler{svc: svc}
+}
+
+type create@Name@Req struct {
+    Title string `json:"title" binding:"required,min=1,max=200"`
+}
+
+type update@Name@Req struct {
+    Title string `json:"title" binding:"required,min=1,max=200"`
+    Done  bool   `json:"done"`
+}
+
+type @name@IDParam struct {
+    ID string `uri:"id" binding:"required,uuid"`
+}
+
+// List GET /api/v1/user/@plural@
+func (h *User@Name@Handler) List(c *gin.Context) {
+    userID, ok := mustUserID(c)
+    if !ok {
+        return
+    }
+
+    page := pagination.ParseQuery(c)
+    list, e := h.svc.List(c.Request.Context(), userID, page)
+    if e != nil {
+        failDomain(c, e)
+        return
+    }
+    resp.OK(c, list)
+}
+
+// Create POST /api/v1/user/@plural@
+func (h *User@Name@Handler) Create(c *gin.Context) {
+    userID, ok := mustUserID(c)
+    if !ok {
+        return
+    }
+
+    var req create@Name@Req
+    if !request.Bind(c, &req) {
+        return
+    }
+
+    item, e := h.svc.Create(c.Request.Context(), userID, &@name@service.CreateInput{
+        Title: req.Title,
+    })
+    if e != nil {
+        failDomain(c, e)
+        return
+    }
+    resp.OK(c, item)
+}
+
+// Get GET /api/v1/user/@plural@/:id
+func (h *User@Name@Handler) Get(c *gin.Context) {
+    userID, ok := mustUserID(c)
+    if !ok {
+        return
+    }
+
+    var param @name@IDParam
+    if !request.BindURI(c, &param) {
+        return
+    }
+
+    item, e := h.svc.Get(c.Request.Context(), userID, param.ID)
+    if e != nil {
+        failDomain(c, e)
+        return
+    }
+    resp.OK(c, item)
+}
+
+// Update PATCH /api/v1/user/@plural@/:id
+func (h *User@Name@Handler) Update(c *gin.Context) {
+    userID, ok := mustUserID(c)
+    if !ok {
+        return
+    }
+
+    var param @name@IDParam
+    if !request.BindURI(c, &param) {
+        return
+    }
+
+    var req update@Name@Req
+    if !request.Bind(c, &req) {
+        return
+    }
+
+    item, e := h.svc.Update(c.Request.Context(), userID, param.ID, &@name@service.UpdateInput{
+        Title: req.Title,
+        Done:  req.Done,
+    })
+    if e != nil {
+        failDomain(c, e)
+        return
+    }
+    resp.OK(c, item)
+}
+
+// Delete DELETE /api/v1/user/@plural@/:id
+func (h *User@Name@Handler) Delete(c *gin.Context) {
+    userID, ok := mustUserID(c)
+    if !ok {
+        return
+    }
+
+    var param @name@IDParam
+    if !request.BindURI(c, &param) {
+        return
+    }
+
+    if e := h.svc.Delete(c.Request.Context(), userID, param.ID); e != nil {
+        failDomain(c, e)
+        return
+    }
+    resp.OK(c, nil)
+}
+"""
+
+HANDLER_TEST_TEMPLATE = r"""package http
+
+import (
+    "context"
+    "net/http"
+    "testing"
+
+    "@module@/internal/repo"
+    "@module@/internal/service/domainerr"
+    @name@service "@module@/internal/service/@name@"
+    "@module@/pkg/errcode"
+)
+
+func TestCreate@Name@_Success(t *testing.T) {
+    r, _ := newTestServer(t)
+    w, body := doJSON(t, r, http.MethodPost, "/api/v1/user/@plural@", map[string]any{
+        "title": "demo",
+    }, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusOK, 0)
+}
+
+func TestCreate@Name@_ValidationError(t *testing.T) {
+    r, _ := newTestServer(t)
+    w, body := doJSON(t, r, http.MethodPost, "/api/v1/user/@plural@", map[string]any{
+        "title": "",
+    }, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusBadRequest, errcode.ErrValidation.Code)
+}
+
+func TestGet@Name@_NotFound(t *testing.T) {
+    r, ts := newTestServer(t)
+    ts.@name@.getFn = func(context.Context, string, string) (*@name@service.Item, error) {
+        return nil, domainerr.New(domainerr.CodeNotFound, "@name@ not found")
+    }
+    w, body := doJSON(t, r, http.MethodGet,
+        "/api/v1/user/@plural@/11111111-1111-1111-1111-111111111111", nil, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusNotFound, errcode.ErrNotFound.Code)
+}
+
+func TestGet@Name@_InvalidUUID(t *testing.T) {
+    r, _ := newTestServer(t)
+    w, body := doJSON(t, r, http.MethodGet, "/api/v1/user/@plural@/not-a-uuid", nil, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusBadRequest, errcode.ErrValidation.Code)
+}
+
+func TestDelete@Name@_Success(t *testing.T) {
+    r, _ := newTestServer(t)
+    w, body := doJSON(t, r, http.MethodDelete,
+        "/api/v1/user/@plural@/11111111-1111-1111-1111-111111111111", nil, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusOK, 0)
+}
+"""
+
+FAKE_TEMPLATE = r"""
+// ── fake@Name@Service ──────────────────────────────────────────────────────────
+
+type fake@Name@Service struct {
+    listFn   func(ctx context.Context, userID string, page pagination.Query) (pagination.List[@name@service.Item], error)
+    getFn    func(ctx context.Context, userID, @name@ID string) (*@name@service.Item, error)
+    createFn func(ctx context.Context, userID string, in *@name@service.CreateInput) (*@name@service.Item, error)
+    updateFn func(ctx context.Context, userID, @name@ID string, in *@name@service.UpdateInput) (*@name@service.Item, error)
+    deleteFn func(ctx context.Context, userID, @name@ID string) error
+}
+
+var _ @name@service.Service = (*fake@Name@Service)(nil)
+
+func (f *fake@Name@Service) List(ctx context.Context, userID string, page pagination.Query) (pagination.List[@name@service.Item], error) {
+    if f.listFn != nil {
+        return f.listFn(ctx, userID, page)
+    }
+    return pagination.List[@name@service.Item]{Items: []@name@service.Item{}, Total: 0}, nil
+}
+
+func (f *fake@Name@Service) Get(ctx context.Context, userID, @name@ID string) (*@name@service.Item, error) {
+    if f.getFn != nil {
+        return f.getFn(ctx, userID, @name@ID)
+    }
+    return &@name@service.Item{ID: @name@ID, Title: "demo"}, nil
+}
+
+func (f *fake@Name@Service) Create(ctx context.Context, userID string, in *@name@service.CreateInput) (*@name@service.Item, error) {
+    if f.createFn != nil {
+        return f.createFn(ctx, userID, in)
+    }
+    return &@name@service.Item{ID: "@name@-1", Title: in.Title}, nil
+}
+
+func (f *fake@Name@Service) Update(ctx context.Context, userID, @name@ID string, in *@name@service.UpdateInput) (*@name@service.Item, error) {
+    if f.updateFn != nil {
+        return f.updateFn(ctx, userID, @name@ID, in)
+    }
+    return &@name@service.Item{ID: @name@ID, Title: in.Title, Done: in.Done}, nil
+}
+
+func (f *fake@Name@Service) Delete(ctx context.Context, userID, @name@ID string) error {
+    if f.deleteFn != nil {
+        return f.deleteFn(ctx, userID, @name@ID)
+    }
+    return nil
+}
+"""
+
+MODULE_BLOCK_TEMPLATE = r"""// @Name@Module 注册 /user/@plural@（初始模板由 make new-module 生成，需登录 + 用户级限流）。
+type @Name@Module struct {
+    Svc       @name@service.Service
+    Auth      gin.HandlerFunc
+    RateLimit gin.HandlerFunc
+}
+
+func (m @Name@Module) Name() string { return "@name@" }
+
+func (m @Name@Module) Register(v1 *gin.RouterGroup) error {
+    if err := requireAuthedDeps("@name@", m.Svc, m.Auth, m.RateLimit); err != nil {
+        return err
+    }
+    h := NewUser@Name@Handler(m.Svc)
+    g := v1.Group("/user", m.Auth, m.RateLimit).Group("/@plural@")
+    g.GET("", h.List)
+    g.POST("", h.Create)
+    g.GET("/:id", h.Get)
+    g.PATCH("/:id", h.Update)
+    g.DELETE("/:id", h.Delete)
+    return nil
+}
+"""
+
+OPENAPI_SCHEMAS_TEMPLATE = r"""    @Name@Item:
+      type: object
+      required: [id, title, done, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        done:
+          type: boolean
+        createdAt:
+          type: string
+          example: "2026-06-05T10:00:00Z"
+        updatedAt:
+          type: string
+          example: "2026-06-05T10:00:00Z"
+
+    @Name@ListData:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/@Name@Item'
+        page:
+          type: integer
+          format: int32
+        page_size:
+          type: integer
+          format: int32
+        total:
+          type: integer
+          format: int64
+
+    Create@Name@Req:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+
+    Update@Name@Req:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        done:
+          type: boolean
+          description: 省略时按 false 处理
+"""
+
+OPENAPI_PATHS_TEMPLATE = r"""  /api/v1/user/@plural@:
+    get:
+      tags: [user]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+            default: 1
+        - in: query
+          name: page_size
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/@Name@ListData'
+    post:
+      tags: [user]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Create@Name@Req'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/@Name@Item'
+
+  /api/v1/user/@plural@/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [user]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/@Name@Item'
+    patch:
+      tags: [user]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Update@Name@Req'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/@Name@Item'
+    delete:
+      tags: [user]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+"""
+
+OPENAPI_SCHEMA_CASES_TEMPLATE = r"""        {
+            name:         "list @plural@",
+            method:       http.MethodGet,
+            template:     "/api/v1/user/@plural@",
+            query:        "?page=1&page_size=20",
+            queryParams:  []string{"page", "page_size"},
+            headers:      authHeaders(repo.RoleUser),
+            responseType: reflect.TypeOf(pagination.List[@name@service.Item]{}),
+        },
+        {
+            name:         "create @name@",
+            method:       http.MethodPost,
+            template:     "/api/v1/user/@plural@",
+            headers:      authHeaders(repo.RoleUser),
+            requestType:  reflect.TypeOf(create@Name@Req{}),
+            payloads:     []map[string]any{{"title": "demo"}},
+            responseType: reflect.TypeOf(@name@service.Item{}),
+        },
+        {
+            name:         "get @name@",
+            method:       http.MethodGet,
+            template:     "/api/v1/user/@plural@/{id}",
+            headers:      authHeaders(repo.RoleUser),
+            responseType: reflect.TypeOf(@name@service.Item{}),
+        },
+        {
+            name:         "update @name@",
+            method:       http.MethodPatch,
+            template:     "/api/v1/user/@plural@/{id}",
+            headers:      authHeaders(repo.RoleUser),
+            requestType:  reflect.TypeOf(update@Name@Req{}),
+            payloads:     []map[string]any{{"title": "demo", "done": true}},
+            responseType: reflect.TypeOf(@name@service.Item{}),
+        },
+        {
+            name:     "delete @name@",
+            method:   http.MethodDelete,
+            template: "/api/v1/user/@plural@/{id}",
+            headers:  authHeaders(repo.RoleUser),
+            dataNull: true,
+        },
+"""
+
+QUERY_CONSTRAINT_CASE_TEMPLATE = r"""        {
+            key: "GET /api/v1/user/@plural@",
+            params: []queryParamSpec{
+                {name: "page", typ: "integer", min: num(1), max: num(float64(pagination.MaxPage)), def: num(float64(pagination.DefaultPage))},
+                {name: "page_size", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
+            },
+        },
+"""
+
+CONFORMANCE_TEMPLATE = r"""//go:build integration
+
+package conformance
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "testing"
+    "time"
+
+    "@module@/internal/repo"
+
+    "github.com/google/uuid"
+)
+
+func mustCreate@Name@(t *testing.T, env Env, userID uuid.UUID, title string) *repo.@Name@ {
+    t.Helper()
+    item, err := env.Storage.@Plural@().Create(context.Background(), userID, title)
+    if err != nil {
+        t.Fatalf("create @name@ %q: %v", title, err)
+    }
+    return item
+}
+
+func mustGet@Name@(t *testing.T, env Env, id, userID uuid.UUID) *repo.@Name@ {
+    t.Helper()
+    item, err := env.Storage.@Plural@().GetByIDAndUserID(context.Background(), id, userID)
+    if err != nil {
+        t.Fatalf("get @name@ %v: %v", id, err)
+    }
+    return item
+}
+
+// test@Name@CreateAndGet 固定 Create 的返回契约：新行立即可读、done 默认 false、
+// 时间戳由库填充（Create 没有调用方时间戳参数），随机 ID 查询映射 ErrNotFound。
+func test@Name@CreateAndGet(t *testing.T, env Env) {
+    ctx := context.Background()
+    u := createUser(t, env, repo.RoleUser)
+    start := time.Now()
+
+    created := mustCreate@Name@(t, env, u.ID, "first @name@")
+    if created.ID == uuid.Nil {
+        t.Fatal("expected non-nil @name@ ID")
+    }
+    if created.UserID != u.ID || created.Title != "first @name@" || created.Done {
+        t.Errorf("created @name@ mismatch: %+v", created)
+    }
+    if created.CreatedAt.IsZero() || created.UpdatedAt.IsZero() {
+        t.Errorf("created timestamps not filled by DB: %+v", created)
+    }
+    if created.CreatedAt.Before(start.Add(-time.Minute)) || created.CreatedAt.After(time.Now().Add(time.Minute)) {
+        t.Errorf("created_at = %v, want within one minute of %v", created.CreatedAt, start)
+    }
+
+    got := mustGet@Name@(t, env, created.ID, u.ID)
+    if got.ID != created.ID || got.UserID != u.ID || got.Title != created.Title ||
+        got.Done != created.Done || !got.CreatedAt.Equal(created.CreatedAt) || !got.UpdatedAt.Equal(created.UpdatedAt) {
+        t.Errorf("GetByIDAndUserID = %+v, want %+v", got, created)
+    }
+
+    if _, err := env.Storage.@Plural@().GetByIDAndUserID(ctx, uuid.New(), u.ID); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Get(random) error = %v, want ErrNotFound", err)
+    }
+}
+
+// test@Name@Update 固定 Update 语义：title/done 全量覆盖，updated_at 前进而
+// created_at 不变；目标行不存在（随机 ID 或错误的 user_id）一律映射 ErrNotFound。
+func test@Name@Update(t *testing.T, env Env) {
+    ctx := context.Background()
+    u := createUser(t, env, repo.RoleUser)
+    items := env.Storage.@Plural@()
+
+    created := mustCreate@Name@(t, env, u.ID, "before")
+    // 严格 After 依赖两引擎时间戳都是微秒精度，且 Create/Update 是独立语句；
+    // 2ms 间隔用来消掉微秒并列。
+    time.Sleep(2 * time.Millisecond)
+
+    updated, err := items.Update(ctx, created.ID, u.ID, "after", true)
+    if err != nil {
+        t.Fatalf("Update: %v", err)
+    }
+    if updated.Title != "after" || !updated.Done {
+        t.Errorf("updated @name@ mismatch: %+v", updated)
+    }
+    if !updated.CreatedAt.Equal(created.CreatedAt) {
+        t.Errorf("created_at changed on update: %v -> %v", created.CreatedAt, updated.CreatedAt)
+    }
+    if !updated.UpdatedAt.After(created.UpdatedAt) {
+        t.Errorf("updated_at did not advance: %v -> %v", created.UpdatedAt, updated.UpdatedAt)
+    }
+
+    got := mustGet@Name@(t, env, created.ID, u.ID)
+    if got.Title != "after" || !got.Done {
+        t.Errorf("Get after Update = %+v", got)
+    }
+
+    if _, err := items.Update(ctx, uuid.New(), u.ID, "ghost", false); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Update(random) error = %v, want ErrNotFound", err)
+    }
+}
+
+// test@Name@Delete 固定删除语义：删除后不可见，重复删除与随机 ID 删除都映射 ErrNotFound。
+func test@Name@Delete(t *testing.T, env Env) {
+    ctx := context.Background()
+    u := createUser(t, env, repo.RoleUser)
+    items := env.Storage.@Plural@()
+
+    created := mustCreate@Name@(t, env, u.ID, "to delete")
+    if err := items.Delete(ctx, created.ID, u.ID); err != nil {
+        t.Fatalf("Delete: %v", err)
+    }
+    if _, err := items.GetByIDAndUserID(ctx, created.ID, u.ID); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Get after Delete error = %v, want ErrNotFound", err)
+    }
+    if n, err := items.CountByUserID(ctx, u.ID); err != nil || n != 0 {
+        t.Errorf("Count after Delete = %d, err = %v; want 0", n, err)
+    }
+    list, err := items.ListByUserIDPaginated(ctx, u.ID, 10, 0)
+    if err != nil {
+        t.Fatalf("List after Delete: %v", err)
+    }
+    if len(list) != 0 {
+        t.Errorf("List after Delete len = %d, want 0", len(list))
+    }
+    if err := items.Delete(ctx, created.ID, u.ID); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("second Delete error = %v, want ErrNotFound", err)
+    }
+    if err := items.Delete(ctx, uuid.New(), u.ID); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Delete(random) error = %v, want ErrNotFound", err)
+    }
+}
+
+// test@Name@CrossUserIsolation 固定租户边界：Get/Update/Delete 都带 user_id 条件，
+// 拿他人 @name@ ID 操作一律 ErrNotFound，且不得改动原行。
+func test@Name@CrossUserIsolation(t *testing.T, env Env) {
+    ctx := context.Background()
+    owner := createUser(t, env, repo.RoleUser)
+    other := createUser(t, env, repo.RoleUser)
+    items := env.Storage.@Plural@()
+
+    owned := mustCreate@Name@(t, env, owner.ID, "owner @name@")
+    otherItem := mustCreate@Name@(t, env, other.ID, "other @name@")
+
+    list, err := items.ListByUserIDPaginated(ctx, owner.ID, 10, 0)
+    if err != nil {
+        t.Fatalf("List(owner): %v", err)
+    }
+    if len(list) != 1 || list[0].ID != owned.ID {
+        t.Errorf("List(owner) = %+v, want only %v", list, owned.ID)
+    }
+    if n, err := items.CountByUserID(ctx, owner.ID); err != nil || n != 1 {
+        t.Errorf("Count(owner) = %d, err = %v; want 1", n, err)
+    }
+    if n, err := items.CountByUserID(ctx, other.ID); err != nil || n != 1 {
+        t.Errorf("Count(other) = %d, err = %v; want 1", n, err)
+    }
+
+    if _, err := items.GetByIDAndUserID(ctx, owned.ID, other.ID); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Get(owner @name@ as other) error = %v, want ErrNotFound", err)
+    }
+    if _, err := items.Update(ctx, owned.ID, other.ID, "hijacked", true); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Update(owner @name@ as other) error = %v, want ErrNotFound", err)
+    }
+    if err := items.Delete(ctx, owned.ID, other.ID); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Delete(owner @name@ as other) error = %v, want ErrNotFound", err)
+    }
+    kept := mustGet@Name@(t, env, owned.ID, owner.ID)
+    if kept.Title != "owner @name@" || kept.Done {
+        t.Errorf("@name@ modified by cross-user update: %+v", kept)
+    }
+
+    if err := items.Delete(ctx, otherItem.ID, owner.ID); !errors.Is(err, repo.ErrNotFound) {
+        t.Errorf("Delete(other @name@ as owner) error = %v, want ErrNotFound", err)
+    }
+    if got := mustGet@Name@(t, env, otherItem.ID, other.ID); got.ID != otherItem.ID {
+        t.Errorf("other's @name@ missing after cross-user delete: %+v", got)
+    }
+}
+
+// test@Name@PaginationOrder 固定分页契约：ORDER BY created_at DESC（新→旧），
+// LIMIT/OFFSET 页间不重不漏。行间刻意间隔 2ms 写入：created_at 是唯一排序键。
+func test@Name@PaginationOrder(t *testing.T, env Env) {
+    ctx := context.Background()
+    u := createUser(t, env, repo.RoleUser)
+    items := env.Storage.@Plural@()
+
+    const total = 4
+    ids := make([]uuid.UUID, 0, total)
+    for i := 0; i < total; i++ {
+        item := mustCreate@Name@(t, env, u.ID, fmt.Sprintf("page-%d", i))
+        ids = append(ids, item.ID)
+        time.Sleep(2 * time.Millisecond)
+    }
+
+    if n, err := items.CountByUserID(ctx, u.ID); err != nil || n != total {
+        t.Fatalf("Count = %d, err = %v; want %d", n, err, total)
+    }
+
+    page1, err := items.ListByUserIDPaginated(ctx, u.ID, 3, 0)
+    if err != nil {
+        t.Fatalf("page 1: %v", err)
+    }
+    page2, err := items.ListByUserIDPaginated(ctx, u.ID, 3, 3)
+    if err != nil {
+        t.Fatalf("page 2: %v", err)
+    }
+    if len(page1) != 3 || len(page2) != 1 {
+        t.Fatalf("page sizes = %d/%d, want 3/1", len(page1), len(page2))
+    }
+
+    want := []uuid.UUID{ids[3], ids[2], ids[1], ids[0]}
+    got := []uuid.UUID{page1[0].ID, page1[1].ID, page1[2].ID, page2[0].ID}
+    for i := range want {
+        if got[i] != want[i] {
+            t.Fatalf("pagination order = %v, want %v (created_at DESC)", got, want)
+        }
+    }
+
+    empty, err := items.ListByUserIDPaginated(ctx, u.ID, 3, total)
+    if err != nil {
+        t.Fatalf("page past end: %v", err)
+    }
+    if len(empty) != 0 {
+        t.Errorf("page past end len = %d, want 0", len(empty))
+    }
+}
+"""
+
+CONFORMANCE_RUN_TEMPLATE = r"""// Run@Plural@ 执行 @Name@ 用例，只依赖 Storage 与 DB。
+func Run@Plural@(t *testing.T, env Env) {
+    t.Helper()
+    requireBase(t, env)
+    runCases(t, env, []suiteCase{
+        {"@Name@CreateAndGet", test@Name@CreateAndGet},
+        {"@Name@Update", test@Name@Update},
+        {"@Name@Delete", test@Name@Delete},
+        {"@Name@CrossUserIsolation", test@Name@CrossUserIsolation},
+        {"@Name@PaginationOrder", test@Name@PaginationOrder},
+    })
+}
+"""
+
+E2E_TEMPLATE = r"""//go:build integration
+
+package e2e_test
+
+import (
+    "encoding/json"
+    "net/http"
+    "testing"
+)
+
+func Test@Name@Lifecycle(t *testing.T) {
+    login := registerAndLogin(t, uniquePhone(), "Str0ng!Pass")
+    token := login.Tokens.AccessToken
+
+    w, body := doJSON(t, http.MethodPost, "/api/v1/user/@plural@", map[string]any{
+        "title": "e2e @name@",
+    }, bearer(token)...)
+    if w.Code != http.StatusOK || body.Code != 0 {
+        t.Fatalf("create @name@: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
+    }
+
+    var created struct {
+        ID    string `json:"id"`
+        Title string `json:"title"`
+        Done  bool   `json:"done"`
+    }
+    if err := json.Unmarshal(body.Data, &created); err != nil {
+        t.Fatalf("decode @name@: %v", err)
+    }
+    if created.Title != "e2e @name@" || created.Done {
+        t.Fatalf("unexpected @name@: %+v", created)
+    }
+
+    w, body = doJSON(t, http.MethodGet, "/api/v1/user/@plural@?page=1&page_size=20", nil, bearer(token)...)
+    if w.Code != http.StatusOK || body.Code != 0 {
+        t.Fatalf("list @plural@: http=%d code=%d", w.Code, body.Code)
+    }
+
+    var list struct {
+        Items []struct {
+            ID string `json:"id"`
+        } `json:"items"`
+        Total int `json:"total"`
+    }
+    if err := json.Unmarshal(body.Data, &list); err != nil {
+        t.Fatalf("decode list: %v", err)
+    }
+    if list.Total < 1 {
+        t.Fatalf("expected at least 1 @name@, got %+v", list)
+    }
+
+    w, body = doJSON(t, http.MethodPatch, "/api/v1/user/@plural@/"+created.ID, map[string]any{
+        "title": "updated",
+        "done":  true,
+    }, bearer(token)...)
+    if w.Code != http.StatusOK || body.Code != 0 {
+        t.Fatalf("update @name@: http=%d code=%d", w.Code, body.Code)
+    }
+
+    w, body = doJSON(t, http.MethodDelete, "/api/v1/user/@plural@/"+created.ID, nil, bearer(token)...)
+    if w.Code != http.StatusOK || body.Code != 0 {
+        t.Fatalf("delete @name@: http=%d code=%d", w.Code, body.Code)
+    }
+}
+"""
+
+PG_UP_TEMPLATE = r"""-- 模块 @name@：@plural@（make new-module 生成，按领域需要调整）。
+CREATE TABLE @plural@ (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title      VARCHAR(200) NOT NULL,
+    done       BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_@plural@_user_created_at ON @plural@(user_id, created_at DESC);
+"""
+
+MYSQL_UP_TEMPLATE = r"""-- 模块 @name@：@plural@（make new-module 生成，按领域需要调整）。
+CREATE TABLE @plural@ (
+    id         CHAR(36) NOT NULL PRIMARY KEY,
+    user_id    CHAR(36) NOT NULL,
+    title      VARCHAR(200) NOT NULL,
+    done       BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    INDEX idx_@plural@_user_created (user_id, created_at DESC),
+    CONSTRAINT fk_@plural@_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+"""
+
+DOWN_TEMPLATE = r"""DROP TABLE IF EXISTS @plural@;
+"""
+
+PG_SCHEMA_TEMPLATE = r"""-- Create "@plural@" table
+CREATE TABLE "public"."@plural@" (
+  "id" uuid NOT NULL DEFAULT gen_random_uuid(),
+  "user_id" uuid NOT NULL,
+  "title" character varying(200) NOT NULL,
+  "done" boolean NOT NULL DEFAULT false,
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  "updated_at" timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY ("id"),
+  CONSTRAINT "@plural@_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."users" ("id") ON UPDATE NO ACTION ON DELETE CASCADE
+);
+-- Create index "idx_@plural@_user_created_at" to table: "@plural@"
+CREATE INDEX "idx_@plural@_user_created_at" ON "public"."@plural@" ("user_id", "created_at" DESC);
+"""
+
+MYSQL_SCHEMA_TEMPLATE = r"""-- Create "@plural@" table
+CREATE TABLE `@plural@` (
+  `id` char(36) NOT NULL,
+  `user_id` char(36) NOT NULL,
+  `title` varchar(200) NOT NULL,
+  `done` bool NOT NULL DEFAULT 0,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  INDEX `idx_@plural@_user_created` (`user_id`, `created_at` DESC),
+  CONSTRAINT `fk_@plural@_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;
+"""
+
+
+def main():
+    if len(sys.argv) != 3:
+        die("用法: scripts/new_module.py <repo-root> <name>")
+    root = Path(sys.argv[1]).resolve()
+    raw_name = sys.argv[2]
+
+    if not NAME_RE.match(raw_name):
+        die(
+            "NAME=%r 非法：须为单个小写字母开头的字母数字单词（^[a-z][a-z0-9]*$），"
+            "例如 order / invoice / category。" % raw_name
+        )
+    if raw_name in RESERVED:
+        die("NAME=%r 与内置模块重名（保留名：%s）" % (raw_name, ", ".join(sorted(RESERVED))))
+
+    name = raw_name
+    Name = pascal(name)
+    plural = pluralize(name)
+    Plural = pascal(plural)
+    tokens = {
+        "name": name,
+        "Name": Name,
+        "plural": plural,
+        "Plural": Plural,
+        "alias": name[0],
+    }
+
+    backend = root / "backend"
+    gomod_path = backend / "go.mod"
+    gomod = gomod_path.read_text(encoding="utf-8") if gomod_path.is_file() else ""
+    m = re.search(r"(?m)^module\s+(\S+)\s*$", gomod)
+    if not m:
+        die("%s 缺少 module 声明" % rel(root, gomod_path))
+    module_path = m.group(1)
+    tokens["module"] = module_path
+
+    def read(rel_path):
+        p = root / rel_path
+        if not p.is_file():
+            die("缺少必要文件 %s；请在仓库根目录运行" % rel_path)
+        return p.read_text(encoding="utf-8")
+
+    def render_tpl(template, extra=None):
+        merged = dict(tokens)
+        if extra:
+            merged.update(extra)
+        return render(template, merged)
+
+    # ── 冲突预检 ─────────────────────────────────────────────────────────────
+    existing_tables = set()
+    for schema_rel in ("backend/schema/postgres.sql", "backend/schema/mysql.sql"):
+        existing_tables |= table_names(read(schema_rel))
+    for mig_dir_rel in ("backend/migrations", "backend/migrations/mysql"):
+        mig_dir = root / mig_dir_rel
+        if not mig_dir.is_dir():
+            die("缺少迁移目录 %s" % mig_dir_rel)
+        for p in mig_dir.iterdir():
+            if p.is_file() and p.suffix == ".sql":
+                existing_tables |= table_names(p.read_text(encoding="utf-8"))
+    if plural in existing_tables:
+        die("表名 %s 已存在（由 NAME=%s 推导）；请换一个模块名" % (plural, name))
+
+    service_dir = backend / "internal/service" / name
+    if service_dir.exists():
+        die("目录 %s 已存在；模块 %s 可能已生成过" % (rel(root, service_dir), name))
+
+    pg_dir = backend / "migrations"
+    mysql_dir = backend / "migrations/mysql"
+    pg_num = max_migration_number(pg_dir, "backend/migrations") + 1
+    mysql_num = max_migration_number(mysql_dir, "backend/migrations/mysql") + 1
+    pg_files = [
+        (pg_dir / ("%06d_%s.up.sql" % (pg_num, plural)), render_tpl(PG_UP_TEMPLATE)),
+        (pg_dir / ("%06d_%s.down.sql" % (pg_num, plural)), render_tpl(DOWN_TEMPLATE)),
+    ]
+    mysql_files = [
+        (mysql_dir / ("%06d_%s.up.sql" % (mysql_num, plural)), render_tpl(MYSQL_UP_TEMPLATE)),
+        (mysql_dir / ("%06d_%s.down.sql" % (mysql_num, plural)), render_tpl(DOWN_TEMPLATE)),
+    ]
+
+    new_files = [
+        (backend / "internal/repo" / (name + "_repo.go"), render_tpl(REPO_IFACE_TEMPLATE)),
+        (backend / "internal/repo/bunstore" / (name + "_repo.go"), render_tpl(BUN_REPO_TEMPLATE)),
+        (service_dir / "service.go", render_tpl(SERVICE_TEMPLATE)),
+        (service_dir / "service_test.go", render_tpl(SERVICE_TEST_TEMPLATE)),
+        (backend / "internal/http" / ("user_" + name + ".go"), render_tpl(HANDLER_TEMPLATE)),
+        (backend / "internal/http" / ("user_" + name + "_test.go"), render_tpl(HANDLER_TEST_TEMPLATE)),
+        (backend / "internal/repo/conformance" / (plural + ".go"), render_tpl(CONFORMANCE_TEMPLATE)),
+        (backend / "e2e" / (name + "_test.go"), render_tpl(E2E_TEMPLATE)),
+    ] + pg_files + mysql_files
+
+    for path, _ in new_files:
+        if path.exists():
+            die("目标文件已存在: %s" % rel(root, path))
+
+    # ── 先读取所有待补丁文件 ─────────────────────────────────────────────────
+    files_to_patch = [
+        "backend/internal/repo/types.go",
+        "backend/internal/repo/store.go",
+        "backend/internal/repo/constraints_test.go",
+        "backend/internal/repo/bunstore/models.go",
+        "backend/internal/repo/bunstore/store.go",
+        "backend/internal/http/module.go",
+        "backend/internal/http/fakes_test.go",
+        "backend/internal/http/router_test.go",
+        "backend/internal/http/openapi_schema_test.go",
+        "backend/internal/app/app.go",
+        "backend/internal/repo/conformance/env.go",
+        "backend/internal/repo/conformance/pgharness/conformance_test.go",
+        "backend/internal/repo/conformance/mysqlharness/conformance_test.go",
+        "backend/schema/postgres.sql",
+        "backend/schema/mysql.sql",
+        "docs/api/openapi.yaml",
+    ]
+    patched = {p: read(p) for p in files_to_patch}
+
+    def patch(rel_path, fn):
+        patched[rel_path] = fn(patched[rel_path])
+
+    # module.go 冲突检查 + 模块注册块
+    module_rel = "backend/internal/http/module.go"
+    if re.search(r"\b" + re.escape(Name) + r"Module\b", patched[module_rel]):
+        die("%s 已存在 %sModule" % (module_rel, Name))
+    patch(
+        module_rel,
+        lambda t: insert_project_import(
+            t,
+            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
+            module_path,
+            module_rel,
+        ),
+    )
+    module_block = render_tpl(MODULE_BLOCK_TEMPLATE)
+    patch(
+        module_rel,
+        lambda t: replace_once(
+            t,
+            "\ntype adminPingData struct {\n",
+            "\n" + module_block + "\ntype adminPingData struct {\n",
+            module_rel,
+            "adminPingData",
+        ),
+    )
+
+    # app.go：import / service 构造 / Modules 列表
+    app_rel = "backend/internal/app/app.go"
+    if (name + "Svc :=") in patched[app_rel]:
+        die("%s 已存在 %sSvc" % (app_rel, name))
+    patch(
+        app_rel,
+        lambda t: insert_project_import(
+            t,
+            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
+            module_path,
+            app_rel,
+        ),
+    )
+    todo_svc_anchor = "\ttodoSvc := todoservice.New(storage.Todos(), todoservice.WithLogger(logger))\n"
+    svc_line = "\t" + name + "Svc := " + name + "service.New(storage." + Plural + "(), " + name + "service.WithLogger(logger))\n"
+    patch(
+        app_rel,
+        lambda t: replace_once(
+            t, todo_svc_anchor, todo_svc_anchor + svc_line, app_rel, "todoSvc 构造"
+        ),
+    )
+    todo_mod_anchor = "\t\t\tinternalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},\n"
+    mod_line = (
+        "\t\t\tinternalhttp." + Name + "Module{Svc: " + name + "Svc, "
+        "Auth: authMiddleware, RateLimit: userRateLimit},\n"
+    )
+    patch(
+        app_rel,
+        lambda t: replace_once(
+            t, todo_mod_anchor, todo_mod_anchor + mod_line, app_rel, "TodoModule 注册项"
+        ),
+    )
+
+    # repo.Storage + constraints frozen list
+    storage_rel = "backend/internal/repo/store.go"
+    if re.search(r"\b" + re.escape(Plural) + r"\(\)", patched[storage_rel]):
+        die("%s 已存在方法 %s()" % (storage_rel, Plural))
+    store_iface_anchor = "\tTodos() TodoRepo\n"
+    patch(
+        storage_rel,
+        lambda t: replace_once(
+            t, store_iface_anchor, store_iface_anchor + "\t" + Plural + "() " + Name + "Repo\n",
+            storage_rel, "Todos()",
+        ),
+    )
+
+    frozen_rel = "backend/internal/repo/constraints_test.go"
+    m_want = re.search(r"(\twant := \[\]string\{)([^}]*)(\})", patched[frozen_rel])
+    if not m_want:
+        die("%s: 找不到 want := []string{...} 锚点" % frozen_rel)
+    frozen_vals = re.findall(r'"([^"]+)"', m_want.group(2))
+    if Plural in frozen_vals:
+        die("%s: 冻结方法集已包含 %s" % (frozen_rel, Plural))
+    frozen_vals.append(Plural)
+    frozen_vals.sort()
+    frozen_line = (
+        m_want.group(1) + ", ".join('"%s"' % v for v in frozen_vals) + m_want.group(3)
+    )
+    patched[frozen_rel] = (
+        patched[frozen_rel][: m_want.start()] + frozen_line + patched[frozen_rel][m_want.end() :]
+    )
+
+    # repo/types.go 实体
+    types_rel = "backend/internal/repo/types.go"
+    patched[types_rel] = (
+        patched[types_rel].rstrip("\n") + "\n\n" + render_tpl(REPO_TYPE_TEMPLATE).rstrip("\n") + "\n"
+    )
+
+    # bunstore/models.go 模型
+    models_rel = "backend/internal/repo/bunstore/models.go"
+    patched[models_rel] = (
+        patched[models_rel].rstrip("\n") + "\n\n" + render_tpl(MODEL_TEMPLATE).rstrip("\n") + "\n"
+    )
+
+    # bunstore/store.go 访问器
+    bun_store_rel = "backend/internal/repo/bunstore/store.go"
+    bun_accessor = (
+        "func (s *Store) "
+        + Plural
+        + "() repo."
+        + Name
+        + "Repo {\n    return &"
+        + name
+        + "Repo{idb: s.idb, d: s.d}\n}\n"
+    )
+    patch(
+        bun_store_rel,
+        lambda t: replace_once(
+            t,
+            "\nfunc (s *Store) WithUserOAuthTx(",
+            "\n" + bun_accessor + "\nfunc (s *Store) WithUserOAuthTx(",
+            bun_store_rel,
+            "WithUserOAuthTx",
+        ),
+    )
+
+    # http 测试装配：testServer 字段、newTestServices 初始化、newTestModules 追加
+    router_rel = "backend/internal/http/router_test.go"
+    patch(
+        router_rel,
+        lambda t: insert_struct_field(
+            t, "testServer", "\t" + name + " *fake" + Name + "Service", router_rel
+        ),
+    )
+    patch(
+        router_rel,
+        lambda t: insert_into_new_test_services(
+            t, "\t\t" + name + ": &fake" + Name + "Service{},", router_rel
+        ),
+    )
+
+    fakes_rel = "backend/internal/http/fakes_test.go"
+    patch(
+        fakes_rel,
+        lambda t: insert_project_import(
+            t,
+            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
+            module_path,
+            fakes_rel,
+        ),
+    )
+    todo_mod_test_anchor = "\t\tTodoModule{Svc: ts.todo, Auth: auth, RateLimit: rateLimit},\n"
+    new_mod_test_line = (
+        "\t\t" + Name + "Module{Svc: ts." + name + ", Auth: auth, RateLimit: rateLimit},\n"
+    )
+    patch(
+        fakes_rel,
+        lambda t: replace_once(
+            t,
+            todo_mod_test_anchor,
+            todo_mod_test_anchor + new_mod_test_line,
+            fakes_rel,
+            "newTestModules TodoModule",
+        ),
+    )
+    patched[fakes_rel] = (
+        patched[fakes_rel].rstrip("\n") + "\n" + render_tpl(FAKE_TEMPLATE).rstrip("\n") + "\n"
+    )
+
+    # openapi_schema_test.go：import、5 个 schemaCase、查询参数约束用例
+    schema_test_rel = "backend/internal/http/openapi_schema_test.go"
+    patch(
+        schema_test_rel,
+        lambda t: insert_project_import(
+            t,
+            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
+            module_path,
+            schema_test_rel,
+        ),
+    )
+    schema_cases = render_tpl(OPENAPI_SCHEMA_CASES_TEMPLATE)
+    patch(
+        schema_test_rel,
+        lambda t: insert_before_schema_case(t, "admin ping", schema_cases, schema_test_rel),
+    )
+    qp_case = render_tpl(QUERY_CONSTRAINT_CASE_TEMPLATE)
+    qp_anchor = re.compile(r'(?m)^\t\t\{\n\t\t\tkey:\s+"GET /api/v1/admin/users",')
+    matches = list(qp_anchor.finditer(patched[schema_test_rel]))
+    if len(matches) != 1:
+        die("%s: query 约束 admin users 锚点匹配 %d 次（期望 1 次）" % (schema_test_rel, len(matches)))
+    m_qp = matches[0]
+    patched[schema_test_rel] = (
+        patched[schema_test_rel][: m_qp.start()] + qp_case + patched[schema_test_rel][m_qp.start() :]
+    )
+
+    # conformance：env reset / Run<Plural> / 两个 harness
+    env_rel = "backend/internal/repo/conformance/env.go"
+    delete_users_anchor = "\t\t`DELETE FROM users`,\n"
+    patch(
+        env_rel,
+        lambda t: replace_once(
+            t,
+            delete_users_anchor,
+            "\t\t`DELETE FROM " + plural + "`,\n" + delete_users_anchor,
+            env_rel,
+            "DELETE FROM users",
+        ),
+    )
+    if re.search(r"\bRun" + re.escape(Plural) + r"\(", patched[env_rel]):
+        die("%s 已存在 Run%s" % (env_rel, Plural))
+    run_block = render_tpl(CONFORMANCE_RUN_TEMPLATE)
+    run_audit_anchor = "\n// RunAudit 执行 Audit 用例；ColumnText 必填。\n"
+    patch(
+        env_rel,
+        lambda t: replace_once(
+            t,
+            run_audit_anchor,
+            "\n" + run_block + "\n// RunAudit 执行 Audit 用例；ColumnText 必填。\n",
+            env_rel,
+            "RunAudit",
+        ),
+    )
+    for harness_rel in (
+        "backend/internal/repo/conformance/pgharness/conformance_test.go",
+        "backend/internal/repo/conformance/mysqlharness/conformance_test.go",
+    ):
+        run_todos_anchor = "\tconformance.RunTodos(t, env)\n"
+        patch(
+            harness_rel,
+            lambda t, rel_path=harness_rel: replace_once(
+                t,
+                run_todos_anchor,
+                run_todos_anchor + "\tconformance.Run" + Plural + "(t, env)\n",
+                rel_path,
+                "RunTodos",
+            ),
+        )
+
+    # 声明式 schema 追加
+    for schema_rel, template in (
+        ("backend/schema/postgres.sql", PG_SCHEMA_TEMPLATE),
+        ("backend/schema/mysql.sql", MYSQL_SCHEMA_TEMPLATE),
+    ):
+        patched[schema_rel] = (
+            patched[schema_rel].rstrip("\n") + "\n" + render_tpl(template).rstrip("\n") + "\n"
+        )
+
+    # OpenAPI 文档：components.schemas 追加 + paths 追加
+    openapi_rel = "docs/api/openapi.yaml"
+    if ("  /api/v1/user/" + plural + ":") in patched[openapi_rel]:
+        die("%s 已存在路径 /api/v1/user/%s" % (openapi_rel, plural))
+    if ("    " + Name + "Item:") in patched[openapi_rel]:
+        die("%s 已存在 schema %sItem" % (openapi_rel, Name))
+    schemas_block = render_tpl(OPENAPI_SCHEMAS_TEMPLATE)
+    paths_block = render_tpl(OPENAPI_PATHS_TEMPLATE)
+    patch(
+        openapi_rel,
+        lambda t: replace_once(
+            t,
+            "\npaths:\n",
+            "\n" + schemas_block.rstrip("\n") + "\n\npaths:\n",
+            openapi_rel,
+            "paths:",
+        ),
+    )
+    patch(
+        openapi_rel,
+        lambda t: replace_once(
+            t,
+            "\n  /api/v1/admin/ping:\n",
+            "\n" + paths_block.rstrip("\n") + "\n\n  /api/v1/admin/ping:\n",
+            openapi_rel,
+            "admin ping path",
+        ),
+    )
+
+    # ── 落盘 ─────────────────────────────────────────────────────────────────
+    for path, content in new_files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("x", encoding="utf-8") as f:
+                f.write(content)
+        except OSError as e:
+            die("写入 %s 失败: %s" % (rel(root, path), e))
+    for rel_path, content in patched.items():
+        p = root / rel_path
+        p.write_text(content, encoding="utf-8")
+
+    touched_go = [
+        "backend/internal/repo/" + name + "_repo.go",
+        "backend/internal/repo/bunstore/" + name + "_repo.go",
+        "backend/internal/service/" + name + "/service.go",
+        "backend/internal/service/" + name + "/service_test.go",
+        "backend/internal/http/user_" + name + ".go",
+        "backend/internal/http/user_" + name + "_test.go",
+        "backend/internal/repo/conformance/" + plural + ".go",
+        "backend/e2e/" + name + "_test.go",
+        "backend/internal/repo/types.go",
+        "backend/internal/repo/store.go",
+        "backend/internal/repo/constraints_test.go",
+        "backend/internal/repo/bunstore/models.go",
+        "backend/internal/repo/bunstore/store.go",
+        "backend/internal/http/module.go",
+        "backend/internal/http/fakes_test.go",
+        "backend/internal/http/router_test.go",
+        "backend/internal/http/openapi_schema_test.go",
+        "backend/internal/app/app.go",
+        "backend/internal/repo/conformance/env.go",
+        "backend/internal/repo/conformance/pgharness/conformance_test.go",
+        "backend/internal/repo/conformance/mysqlharness/conformance_test.go",
+    ]
+
+    def run_cmd(args, cwd, desc):
+        print("[verify] %s: %s" % (desc, " ".join(args)))
+        proc = subprocess.run(args, cwd=str(cwd))
+        if proc.returncode != 0:
+            die(
+                "%s 失败（exit %d）。生成结果已保留在磁盘；"
+                "请检查上述输出，修复后清理本次生成/改动再重试。" % (desc, proc.returncode)
+            )
+
+    run_cmd(["gofmt", "-w"] + touched_go, root, "gofmt")
+    run_cmd(["go", "build", "./..."], backend, "go build")
+    run_cmd(
+        [
+            "go",
+            "test",
+            "./internal/repo",
+            "./internal/service/" + name,
+            "./internal/http",
+            "./migrations",
+        ],
+        backend,
+        "go test（目标包）",
+    )
+    run_cmd(
+        [
+            "go",
+            "vet",
+            "-tags=integration",
+            "./internal/repo/conformance/...",
+            "./e2e/...",
+        ],
+        backend,
+        "go vet -tags=integration",
+    )
+
+    print("OK: 模块 %s 已生成并通过自检（gofmt / go build / 目标包 go test / integration tag go vet）。" % name)
+    print("  migrations: %s, %s" % (rel(root, pg_files[0][0]), rel(root, mysql_files[0][0])))
+    print("  repo/service/http: internal/{repo,service/%s,http} + bunstore + schema + openapi" % name)
+    print("  tests: service 单测、handler 测试、conformance 套件、E2E 已生成并接线；")
+    print("         其中 conformance/E2E 需要数据库，已通过 go vet 编译但未在自检中执行。")
+    print("下一步：")
+    print("  1. 按领域调整字段/校验/文案（模板当前沿用 title/done 结构），同步 OpenAPI 与测试；")
+    print("  2. 本地有数据库时执行 make migrate-up（PG 与 DB_DRIVER=mysql 各一次）与 make schema-drift；")
+    print("  3. 提交前运行 make lint（含 integration tag）与 make test-integration / make test-e2e。")
+
+
+if __name__ == "__main__":
+    main()
