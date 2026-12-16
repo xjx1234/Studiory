@@ -25,4 +25,8 @@ type Dialect interface {
 	// ciEqCond 返回大小写不敏感等值条件，始终带一个 ? 占位符。
 	// column 仅限本包内部固定列名，不得传入外部输入（该值会拼进 SQL）。
 	ciEqCond(column string) string
+	// upsertPendingRevocation 以单条语句完成「插入或推进版本」，并返回落库后的版本行。
+	// 方言差异：PG 用 ON CONFLICT ... RETURNING，MySQL 用 ON DUPLICATE KEY UPDATE + 回查
+	// （MySQL 不支持 RETURNING；不能用「先 UPDATE 再 INSERT」，并发下会撞唯一键）。
+	upsertPendingRevocation(ctx context.Context, idb bun.IDB, row *pendingRevocationRow) (*pendingRevocationRow, error)
 }

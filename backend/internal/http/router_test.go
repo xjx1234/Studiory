@@ -416,7 +416,7 @@ func TestDeleteTodo_Success(t *testing.T) {
 	assertStatusCode(t, w, body, http.StatusOK, 0)
 }
 
-// ── 管理员（受保护 + RequireRole）─────────────────────────────────────────────
+// ── 管理员（受保护 + RequireRoleDB）───────────────────────────────────────────
 
 func TestAdminPing_AsAdmin(t *testing.T) {
 	r, _ := newTestServer(t)
@@ -426,9 +426,45 @@ func TestAdminPing_AsAdmin(t *testing.T) {
 
 func TestAdminPing_AsUserForbidden(t *testing.T) {
 	r, _ := newTestServer(t)
-	// 普通用户角色 → RequireRole 拦截 403
+	// 普通用户角色 → RequireRoleDB 拦截 403
 	w, body := doJSON(t, r, http.MethodGet, "/api/v1/admin/ping", nil, authHeaders(repo.RoleUser)...)
 	assertStatusCode(t, w, body, http.StatusForbidden, errcode.ErrForbidden.Code)
+}
+
+// TestAdminRoute_RejectsStaleRoleToken 是验收②的回归：用户已被降权，但旧令牌里的
+// role claim 还是 admin（吊销可能失败、补偿可能未完成）。敏感路由以 DB 角色为准，
+// 必须直接拒绝，不能等 Redis 吊销生效。
+func TestAdminRoute_RejectsStaleRoleToken(t *testing.T) {
+	r, ts := newTestServer(t)
+	ts.admin.authorizeFn = func(context.Context, string) (string, error) {
+		return repo.RoleUser, nil
+	}
+
+	w, body := doJSON(t, r, http.MethodGet, "/api/v1/admin/ping", nil, authHeaders(repo.RoleAdmin)...)
+	assertStatusCode(t, w, body, http.StatusForbidden, errcode.ErrForbidden.Code)
+}
+
+// TestAdminRoute_RejectsDisabledAccount 账号已禁用时，即使令牌 claim 是 admin 也拒绝。
+func TestAdminRoute_RejectsDisabledAccount(t *testing.T) {
+	r, ts := newTestServer(t)
+	ts.admin.authorizeFn = func(context.Context, string) (string, error) {
+		return "", domainerr.New(domainerr.CodeAccountDisabled, "disabled")
+	}
+
+	w, body := doJSON(t, r, http.MethodGet, "/api/v1/admin/ping", nil, authHeaders(repo.RoleAdmin)...)
+	assertStatusCode(t, w, body, http.StatusForbidden, errcode.ErrAccountDisabled.Code)
+}
+
+// TestAdminRoute_FailsClosedWhenLookupFails DB 查询失败必须拒绝（500），
+// 不能因为查不到就退回「只信任 JWT」。
+func TestAdminRoute_FailsClosedWhenLookupFails(t *testing.T) {
+	r, ts := newTestServer(t)
+	ts.admin.authorizeFn = func(context.Context, string) (string, error) {
+		return "", domainerr.New(domainerr.CodeInternal, "db down")
+	}
+
+	w, body := doJSON(t, r, http.MethodGet, "/api/v1/admin/ping", nil, authHeaders(repo.RoleAdmin)...)
+	assertStatusCode(t, w, body, http.StatusInternalServerError, errcode.ErrInternal.Code)
 }
 
 func TestAdminPing_Unauthorized(t *testing.T) {

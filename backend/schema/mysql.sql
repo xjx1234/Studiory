@@ -61,3 +61,18 @@ CREATE TABLE `user_oauth` (
   UNIQUE INDEX `uq_user_oauth_provider_open_id` (`provider`, `open_id`),
   CONSTRAINT `fk_user_oauth_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE
 ) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;
+-- Create "pending_session_revocations" table
+CREATE TABLE `pending_session_revocations` (
+  `user_id` char(36) NOT NULL,
+  `request_id` char(36) NOT NULL,
+  `version` bigint NOT NULL DEFAULT 1,
+  `boundary_at` datetime(6) NOT NULL,
+  `requested_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `attempts` int NOT NULL DEFAULT 0,
+  `last_attempt_at` datetime(6) NULL,
+  `next_attempt_at` datetime(6) NOT NULL,
+  `last_error` text NULL,
+  PRIMARY KEY (`user_id`),
+  INDEX `idx_pending_session_revocations_next_attempt` (`next_attempt_at`),
+  CONSTRAINT `fk_pending_revocations_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;

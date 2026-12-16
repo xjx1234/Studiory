@@ -196,3 +196,45 @@ func TestIssueTokenPair_DifferentSessionsProduceDifferentTokens(t *testing.T) {
 		t.Fatalf("unexpected session ids: %q, %q", claims1.SessionID, claims2.SessionID)
 	}
 }
+
+// TestIssueTokenPair_SameSecondTokensAreUnique 锁定「同一秒内签发的令牌必须互不相同」。
+//
+// 同用户、同角色、同会话的 payload 只有 sub/aud/iat/exp，而 jwt.NumericDate 默认按秒截断，
+// HS256 又是确定性签名——缺少唯一 jti 时，同一秒内的两次签发会得到逐字节相同的令牌。
+// 对刷新流程而言这是致命的：刷新会先把旧 refresh token 写进黑名单，再签一张「新」票，
+// 结果新票就是刚被拉黑的那张，客户端下一次刷新直接被判重放并吊销整个会话。
+func TestIssueTokenPair_SameSecondTokensAreUnique(t *testing.T) {
+	issuer := newTestIssuer()
+
+	const rounds = 50
+	accessSeen := make(map[string]struct{}, rounds)
+	refreshSeen := make(map[string]struct{}, rounds)
+	jtiSeen := make(map[string]struct{}, rounds)
+
+	for i := 0; i < rounds; i++ {
+		pair, err := issuer.IssueTokenPair("user-1", "user", "session-1")
+		if err != nil {
+			t.Fatalf("IssueTokenPair #%d failed: %v", i, err)
+		}
+		if _, dup := accessSeen[pair.AccessToken]; dup {
+			t.Fatalf("第 %d 次签发的 access token 与之前完全相同：缺少唯一 jti", i)
+		}
+		if _, dup := refreshSeen[pair.RefreshToken]; dup {
+			t.Fatalf("第 %d 次签发的 refresh token 与之前完全相同：刷新会返回已被拉黑的票", i)
+		}
+		accessSeen[pair.AccessToken] = struct{}{}
+		refreshSeen[pair.RefreshToken] = struct{}{}
+
+		claims, err := issuer.ParseRefreshToken(pair.RefreshToken)
+		if err != nil {
+			t.Fatalf("ParseRefreshToken #%d failed: %v", i, err)
+		}
+		if claims.ID == "" {
+			t.Fatalf("第 %d 次签发的 refresh token 缺少 jti（claims.ID）", i)
+		}
+		if _, dup := jtiSeen[claims.ID]; dup {
+			t.Fatalf("第 %d 次签发的 jti 重复：%q", i, claims.ID)
+		}
+		jtiSeen[claims.ID] = struct{}{}
+	}
+}

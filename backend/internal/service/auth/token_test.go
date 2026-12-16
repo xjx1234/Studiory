@@ -71,6 +71,100 @@ func TestRefresh_Success(t *testing.T) {
 	}
 }
 
+// TestRefresh_RotatesRefreshToken 验证刷新确实换出了一张不同的 refresh token，
+// 且这张新票能继续刷新下去。
+//
+// 缺少唯一 jti 时该链路是断的：新票与刚被写入黑名单的旧票逐字节相同，
+// 客户端拿返回值再刷新会被判为重放（配置了会话存储时还会顺手吊销整个会话）。
+func TestRefresh_RotatesRefreshToken(t *testing.T) {
+	svc, _, refreshToken := tokenTestSvc(t)
+	ctx := context.Background()
+
+	seen := map[string]struct{}{refreshToken: {}}
+	current := refreshToken
+	const rounds = 5
+	for i := 0; i < rounds; i++ {
+		pair, e := svc.Refresh(ctx, current)
+		if e != nil {
+			t.Fatalf("第 %d 次刷新失败（新票不可用 = 轮换实际未生效）: %+v", i+1, e)
+		}
+		if _, dup := seen[pair.RefreshToken]; dup {
+			t.Fatalf("第 %d 次刷新返回了已出现过的 refresh token：轮换未真正发生", i+1)
+		}
+		seen[pair.RefreshToken] = struct{}{}
+		current = pair.RefreshToken
+	}
+}
+
+// TestRefresh_RotationKeepsSessionAndReplayRevokes 在装配了会话存储的前提下固定完整链路：
+// 连续轮换不得动 session（绝对过期，刷新不续期也不重建），而任一已消费的旧票被重放时，
+// 必须吊销整族会话——包括刚刚换出的那张新票。
+//
+// 前一个用例（TestRefresh_RotatesRefreshToken）刻意不注入 session，只验证「票真的换了」；
+// 会话链路本身需要 session.Store 才能覆盖，否则单设备/多设备的差异不会被任何用例盯住。
+func TestRefresh_RotationKeepsSessionAndReplayRevokes(t *testing.T) {
+	cases := []struct {
+		name        string
+		multiDevice bool
+		phone       string
+	}{
+		{name: "multi-device", multiDevice: true, phone: "13800138041"},
+		{name: "single-device", multiDevice: false, phone: "13800138042"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, sess, users := authWithSessions(t, tc.multiDevice)
+			ctx := context.Background()
+			uid := seedPasswordUser(t, users, tc.phone, "password")
+
+			login, e := svc.Login(ctx, &auth.LoginRequest{
+				GrantType: auth.GrantTypePassword, Phone: tc.phone, Password: "password",
+			})
+			if e != nil {
+				t.Fatalf("login: %+v", e)
+			}
+			claims, err := testTokenIssuer().ParseAccessToken(login.Tokens.AccessToken)
+			if err != nil {
+				t.Fatalf("parse access token: %v", err)
+			}
+			if !sess.Validate(ctx, uid.String(), claims.SessionID) {
+				t.Fatal("登录后会话应有效")
+			}
+
+			// 连续轮换：每轮新票都不同，且会话始终有效（刷新不续期也不重建 session）。
+			var consumed []string
+			current := login.Tokens.RefreshToken
+			for i := 0; i < 3; i++ {
+				pair, e := svc.Refresh(ctx, current)
+				if e != nil {
+					t.Fatalf("第 %d 次刷新失败: %+v", i+1, e)
+				}
+				if pair.RefreshToken == current {
+					t.Fatalf("第 %d 次刷新没有换出新票", i+1)
+				}
+				if !sess.Validate(ctx, uid.String(), claims.SessionID) {
+					t.Fatalf("第 %d 次刷新后会话被意外吊销：轮换不得影响 session", i+1)
+				}
+				consumed = append(consumed, current)
+				current = pair.RefreshToken
+			}
+
+			// 重放最早那张已消费的票：拒绝本次刷新，并吊销整族会话。
+			if _, e := svc.Refresh(ctx, consumed[0]); !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
+				t.Fatalf("重放旧票 = %+v, want ErrInvalidToken", e)
+			}
+			if sess.Validate(ctx, uid.String(), claims.SessionID) {
+				t.Fatal("重放必须吊销会话（否则攻击者与合法用户可继续用新票）")
+			}
+			// 会话吊销后，最新那张 refresh 也不能再换票。
+			if _, e := svc.Refresh(ctx, current); !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
+				t.Fatalf("吊销后最新票刷新 = %+v, want ErrInvalidToken", e)
+			}
+		})
+	}
+}
+
 // TestRefresh_InvalidToken 验证无效 token 返回 ErrInvalidToken。
 func TestRefresh_InvalidToken(t *testing.T) {
 	svc, _, _ := tokenTestSvc(t)

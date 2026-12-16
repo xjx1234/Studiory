@@ -180,7 +180,9 @@ components:
           description: >-
             仅「修改角色」与「禁用账号」的响应返回该字段（其它接口不返回）。
             true=该用户的旧会话与 access token 已吊销；false=数据库已更新但吊销未完成
-            （Redis 异常），调用方应提示重试或联系运维。
+            （Redis 异常），吊销请求已持久化（pending_session_revocations），
+            后台补偿器会持续重试并在恢复后完成，进程重启不丢；调用方无需重试，
+            但不应把 false 理解为「权限尚未收回」——敏感路由以数据库角色为准。
 
     AdminUserListData:
       type: object

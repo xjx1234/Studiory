@@ -111,6 +111,9 @@ type AdminModule struct {
 	Svc       adminservice.Service
 	Auth      gin.HandlerFunc
 	RateLimit gin.HandlerFunc
+	// RoleLookup 以数据库为准解析用户当前角色（adminservice.Service.Authorize）。
+	// 敏感路由不能只信任 JWT 里的 role claim：降权后旧令牌仍带着旧角色（ADR 0006）。
+	RoleLookup middleware.RoleLookup
 }
 
 func (m AdminModule) Name() string { return "admin" }
@@ -119,8 +122,11 @@ func (m AdminModule) Register(v1 *gin.RouterGroup) error {
 	if err := requireAuthedDeps("admin", m.Svc, m.Auth, m.RateLimit); err != nil {
 		return err
 	}
+	if m.RoleLookup == nil {
+		return errors.New("admin module: RoleLookup is required（敏感路由必须以数据库角色为准）")
+	}
 	h := NewAdminUserHandler(m.Svc)
-	rg := v1.Group("/admin", m.Auth, m.RateLimit, middleware.RequireRole(repo.RoleAdmin))
+	rg := v1.Group("/admin", m.Auth, m.RateLimit, middleware.RequireRoleDB(m.RoleLookup, repo.RoleAdmin))
 	rg.GET("/ping", func(c *gin.Context) {
 		resp.OK(c, adminPingData{Status: "ok", Scope: repo.RoleAdmin})
 	})

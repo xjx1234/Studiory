@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 // Claims 是 JWT 的自定义载荷。
@@ -85,6 +86,11 @@ func signToken(userID, role, sessionID, tokenType string, ttl time.Duration, sec
 		Role:      role,
 		SessionID: sessionID,
 		RegisteredClaims: jwt.RegisteredClaims{
+			// jti 是令牌唯一性的唯一来源：payload 其余字段（sub/aud/iat/exp）在同一秒内完全相同，
+			// 而 NumericDate 按秒截断、HS256 又是确定性签名，没有 jti 就会签出逐字节相同的票。
+			// 对刷新流程是硬故障：Refresh 先把旧 refresh token 写入黑名单再签新票，新票若与旧票相同，
+			// 它就已是「已消费」状态，客户端下次刷新会被判重放并吊销整个会话。
+			ID:        uuid.NewString(),
 			Subject:   userID,
 			Audience:  jwt.ClaimStrings{tokenType},
 			IssuedAt:  jwt.NewNumericDate(now),

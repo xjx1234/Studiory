@@ -21,6 +21,28 @@ auth:
 | 手机登出 | 仅吊销 session-1 | 吊销 session-1 |
 | 改密 / 被禁用 | 吊销**全部** session + 用户级 access revoke | 同左 |
 
+## 并发保证（两种模式）
+
+单设备模式的「新登录踢掉旧会话」由**一次 Redis Lua 原子操作**完成（删旧会话 → 写新会话 → 切活动指针），
+而不是三条独立命令。原因是后者存在可交错窗口：两个并发登录各自 `RevokeAll`（此时都还没有旧会话）、
+各自写自己的 `session:{sid}`、再各自写指针，最终两个 session 键都会留下，且都通过校验。
+
+除原子写之外，单设备模式的 `Validate` / `CheckAccess` 还要求
+`active_session:uid:{user_id}` **指向当前 sid**——活动指针是「同一时刻最多一个有效会话」的最终裁决者。
+两层保证的效果是：即使仍有历史残留的 session 键（并发交错、旧版本遗留），它也不会被放行。
+
+多设备模式的问题在**索引漂移**：注册原来是「写 `session:{sid}` → `SADD` 索引」两条命令，
+`RevokeAll` 是「`SMEMBERS` → 逐个删会话键 → 删索引」三条命令。若登录正好落在 `SMEMBERS` 之后、
+删索引之前，索引被整把删掉而新会话键还在——该会话**有效但不在索引里**，之后任何 `RevokeAll`
+（改密、禁用账号）都看不到它，而 `RevokeAll` 仍返回成功。索引是唯一枚举来源，漂移后没有兜底，
+所以注册/登出/全量吊销全部收敛为单条 Lua 脚本。
+
+> 这类缺陷 `go test -race` 抓不到：问题不在共享内存竞态，而在 Redis 多条命令之间的窗口。
+> 回归用例见 `internal/session/session_test.go`：
+> `TestStore_SingleDevice_InterleavedRegisterLeavesOneValidSession`、
+> `TestStore_SingleDevice_ConcurrentRegisterKeepsSingleSession`、
+> `TestStore_MultiDevice_RegisterDuringRevokeAllStaysRevocable`（用阻塞 hook 固定交错时序，改回多步实现即转红）。
+
 ## 有效期语义（绝对过期）
 
 Session 采用**绝对过期**，不是滑动过期：
@@ -52,16 +74,50 @@ refresh token 是**一次性凭证**：每次 `Refresh` 用 `SET NX` 原子地�
 从而踢掉整个会话。这是严格轮换的预期行为——客户端应串行化刷新；如果将来要容忍这种并发，
 应在重放分支加短 grace 窗口返回同一次签发结果，而不是放宽吊销语义。
 
+**唯一性前提**：每次签发都写入随机 `jti`（`Claims.ID`）。同用户、同角色、同会话的 payload
+其余字段只有 `sub/aud/iat/exp`，而 `jwt.NumericDate` 默认按秒截断、HS256 又是确定性签名——
+缺少 `jti` 时同一秒内签出的两张票逐字节相同，`Refresh` 返回的“新票”就是刚被写进黑名单的那张，
+客户端下一次刷新必被判重放并吊销会话。改动签发逻辑时不要移除 `jti`，
+回归用例见 `internal/auth/token_test.go` 的 `TestIssueTokenPair_SameSecondTokensAreUnique`。
+
 ## 技术实现
 
 1. 每次登录生成 `session_id`（UUID），写入 JWT 的 `sid` 声明（access + refresh 均携带）。
-2. Redis 记录会话状态，详见 [redis-keys.md](redis-keys.md) 第 7 节。
+2. Redis 记录会话状态，详见 [redis-keys.md](redis-keys.md) 第 7 节。单设备模式的注册/登出/全量吊销
+   均为单条 Lua 原子脚本，避免多命令交错留下多个有效会话。
 3. `Auth` 中间件校验：`sid` 在 Redis 中仍有效 **且** 未命中用户级 `revoke:uid`。
    两项检查合并为一次 MGET（`session.Store.CheckAccess`），每个已鉴权请求只需 1 次 Redis 往返。
 4. Redis 故障时按 `auth.redis_fail_open` 策略降级（默认开发 `true`=放行，生产 `false`=拒绝）。
 5. `Refresh` 保持同一 `sid` 轮换 token，不新建 session，也不续期 session（绝对过期，见上节）；
    同一 token 二次使用视为重放，吊销该 `sid` 会话并计入 `auth_refresh_replay_total`。
 6. `Logout` 仅吊销当前 `sid` 对应 session（多设备下不影响其他设备）。
+7. 后台改角色/禁用的全端吊销是两段式（ADR 0006）：管理事务内 upsert
+   `pending_session_revocations`（同一用户一行，`version` 每次 +1，`boundary_at` 记录本次
+   失效边界），提交后立即用**本次任务的版本与边界**吊销并删除该行；失败时行保留，
+   由 `internal/revocation.Compensator`（启动即跑一次，之后每 30s）重试，进程重启不丢。
+   补偿完成前，`/admin` 路由由 `RequireRoleDB` 回查 DB 角色，旧令牌拿不到管理权限。
+8. 吊销带固定边界，因此**可重复执行**：会话值里存了创建时间（`uid|createdUnixMs`），
+   `RevokeAllBefore` 只删边界之前创建的会话；`revoke:uid` 写入的是同一个边界
+   （Unix 毫秒，取大值不回退），鉴权侧按「会话创建时间 <= 边界」判定，**不看 token 的
+   秒级 iat**——否则边界同一秒内新登录的票会「Validate 通过、鉴权被拒」。
+   重试、多副本重复执行都不会踢掉权限变更之后重新登录的会话。
+9. 失败任务按 `30s × attempts`（封顶 10 分钟）退避，调度只取到期任务，
+   避免最早的一批失败任务长期占满批次、让后面的健康任务排不上。
+
+**观测补偿积压**：
+
+```sql
+SELECT user_id, request_id, version, boundary_at, requested_at, attempts,
+       last_attempt_at, next_attempt_at, last_error
+  FROM pending_session_revocations
+ ORDER BY next_attempt_at;
+```
+
+任务身份是 `request_id`（每次登记换新；`version` 只用于排障）。
+
+日志关键字：单条失败 `session revocation retry failed`（带 `user_id`/`version`/`boundary`/`attempts`），
+整轮仍有积压 `some revocations still pending`，恢复收尾 `pending revocations completed`。
+有积压说明 Redis 侧写入持续失败，需先恢复 Redis；行不会自动过期。
 
 ## 涉及文件
 
@@ -74,7 +130,9 @@ refresh token 是**一次性凭证**：每次 `Refresh` 用 `SET NX` 原子地�
 | 改密 | `internal/service/user/service.go` |
 | 重置密码 | `internal/service/auth/reset.go` |
 | 禁用用户 | `internal/service/admin/service.go` |
-| 中间件 | `internal/http/middleware/auth.go` |
+| 吊销与补偿 | `internal/revocation/revoker.go`、`internal/revocation/compensator.go` |
+| 补偿表 | `backend/migrations/000009_pending_session_revocations.up.sql`、`backend/migrations/mysql/000006_pending_session_revocations.up.sql` |
+| 中间件 | `internal/http/middleware/auth.go`（`Auth` / `RequireRoleDB`） |
 | 装配 | `internal/app/app.go` |
 
 ## 本地验证

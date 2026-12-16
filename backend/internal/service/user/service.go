@@ -207,7 +207,9 @@ func (s *userServiceImpl) ChangePassword(ctx context.Context, userID string, in 
 	}
 	if s.rdb != nil {
 		revokeKey := fmt.Sprintf("%s:revoke:uid:%s", s.keyPrefix, revokedUserID)
-		if err := s.rdb.Set(ctx, revokeKey, time.Now().Unix(), s.accessTTL).Err(); err != nil {
+		// 毫秒边界：与 CheckAccess 的比较口径一致（它按会话创建时间的毫秒精度判新旧）。
+		// 写成秒会被当成 1970 年，等于这条吊销没生效。
+		if err := s.rdb.Set(ctx, revokeKey, time.Now().UnixMilli(), s.accessTTL).Err(); err != nil {
 			revoked = false
 			s.LogInternal(ctx, "ChangePassword revoke access tokens", err, baseservice.UserIDField(revokedUserID))
 		}

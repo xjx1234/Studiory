@@ -63,6 +63,12 @@ func canonicalPGType(udtName string, maxLen *int64) string {
 	switch udtName {
 	case "uuid", "timestamptz", "bool", "jsonb":
 		return udtName
+	case "int4":
+		// PG 的 INTEGER 在 udt_name 里叫 int4，MySQL 侧 columnType 就是 int。
+		return "int"
+	case "int8":
+		// 同理：PG 的 BIGINT 是 int8，MySQL 侧是 bigint。
+		return "bigint"
 	case "varchar":
 		if maxLen == nil {
 			return "varchar"

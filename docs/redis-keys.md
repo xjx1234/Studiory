@@ -40,12 +40,22 @@
 |--------|------|-----|------|
 | `app:revoke:uid:{user_id}` | string（Unix 时间戳） | 与 Access Token 有效期一致 | 改密、重置密码或禁用账号后，吊销该用户此前签发的 access token |
 
-- 写入当前时间戳；`Auth` 中间件校验 token 的 `iat` 是否早于该时间戳。
+- 写入的是**任务边界**（权限变更的登记时刻，Unix 毫秒），不是执行时刻；补偿重试沿用同一边界，
+  因此不会把之后签发的 token 一起拒掉。
+- **读者按会话创建时间判新旧**：`CheckAccess` 用 `session.created <= 边界` 决定是否拒绝，
+  不看 token 的秒级 `iat`——否则边界同一秒内新登录的票会被误杀。没有 sid 的历史 token
+  退回 `iat` 比较（秒级截断，更保守）。
+- 早期版本写入的是**秒**；读取时小于 1e12 的值按秒换算成毫秒（否则升级瞬间已存在的
+  吊销键会被当成 1970 年）。
+- 写入用 Lua「取较大值」，保证乱序任务不会把边界推回过去（推回会让已失效的 token 复活）。
 - `{user_id}` 一律是 canonical UUID 字符串（小写 + 连字符）。写入方是管理员请求里的路径参数，读取方是 JWT `uid` claim，
   两者形式不同（大写、`{...}`、`urn:uuid:`）时键会对不上：接口照样返回成功，旧 token 却一个都没吊销。
   归一化在 `service.CanonicalUserID` 一处完成，任何新增的写入/读取方都应先过它。
 - **不再用于普通登出**（登出改为按 session 吊销，见第 7 节），避免多设备模式下误伤其他设备。
 - 改密、后台禁用账号仍会写入该键，作为 access token 的兜底吊销。
+- **写失败不再丢**：后台改角色/禁用会先在 `pending_session_revocations` 表登记
+  （与业务变更同事务），本键与会话的吊销由 `internal/revocation.Compensator` 重试直到成功
+  （见 [ADR 0006](adr/0006-session-revocation-outbox.md)）。本键本身不承担持久化职责。
 - Redis 故障时按 `auth.redis_fail_open` 策略降级（默认开发 `true`=放行，生产 `false`=拒绝），打 Warn 日志。
 
 ---
@@ -56,15 +66,21 @@
 
 | 键格式 | 类型 | TTL | 说明 |
 |--------|------|-----|------|
-| `app:session:{session_id}` | string（user_id） | 与 Refresh Token 一致（登录时写入，**绝对过期**） | 单个会话是否存在（唯一的有效性依据） |
+| `app:session:{session_id}` | string（`user_id\|createdUnixMs`） | 与 Refresh Token 一致（登录时写入，**绝对过期**） | 单个会话是否存在（多设备模式的唯一有效性依据；单设备模式还要求活动指针指向它）。**创建时间用于按边界吊销**：只删边界之前创建的会话，重试不会误踢新登录 |
 | `app:sessions:uid:{user_id}` | SET（session_id…） | 滚动设为「最新一次登录 + Refresh TTL」 | **多设备模式**：`RevokeAll` 的枚举索引，不参与有效性判断 |
-| `app:active_session:uid:{user_id}` | string（session_id） | 与 Refresh Token 一致 | **单设备模式**：当前唯一有效 session |
+| `app:active_session:uid:{user_id}` | string（session_id） | 与 Refresh Token 一致 | **单设备模式**：当前唯一有效 session。`Validate` / `CheckAccess` 要求 sid 与该指针一致 |
 
 - JWT 的 `sid` 声明与 Redis 会话一一对应。
 - `{user_id}` 与第 2 节同样按 canonical UUID 拼键（`session` 包在键构造点统一归一化），
   所以「用 canonical 形式登录、用大写形式吊销」仍然命中同一把键；`app:session:{id}` 的 value 也存归一化后的 ID。
 - **多设备模式**（`multi_device_enabled=true`，默认）：每次登录新建 session，互不影响；登出仅 `Revoke` 当前 session。
-- **单设备模式**（`multi_device_enabled=false`）：新登录前 `RevokeAll` 并写入新的 `active_session`，旧设备 token 立即失效。
+  注册（写 `session:{sid}` + `SADD` 索引 + 续索引 TTL）、登出（删会话键 + `SREM`）、`RevokeAll`（读成员 + 删会话键 + 删索引）
+  都是**单条 Lua 原子操作**。否则并发登录可能插进 `RevokeAll` 的「读成员 → 删索引」之间：
+  新会话的键还在、却不在索引里，后续 `RevokeAll` 永远看不到它（索引是唯一枚举来源，漂移后无兜底）。
+- **单设备模式**（`multi_device_enabled=false`）：登录在**一次 Lua 原子操作**里完成「删旧会话 → 写新会话 → 切 `active_session`」，
+  旧设备 token 立即失效。有效性判断要求 `session:{sid}` 存在**且**活动指针指向该 sid——
+  指针是「同一时刻最多一个有效会话」的最终裁决者，即使并发交错或历史数据残留了别的 session 键也不会放行。
+  登出与改密/禁用同样用原子脚本（登出是比较并删除指针，避免误删并发新登录的指针）。
 - **绝对过期**：`Refresh` 不续期 `session:{sid}`；`sessions:uid` 集合会随新登录续期，但它只是 `RevokeAll` 的枚举索引，
   有效性判断只看 `session:{sid}`，所以旧 sid 的键到期后即使仍在集合里也会被拒绝。
 - `Auth` 中间件除用户级 `revoke:uid` 外，会校验 `sid` 对应的 `session:{sid}` 键是否存在且 userID 匹配。

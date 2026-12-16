@@ -8,21 +8,27 @@ import (
 	"github.com/google/uuid"
 )
 
-// FakeUserAuditTx 是 repo.UserAuditTxRunner 的内存实现：用预设的 Users/Audit
+// FakeUserAuditTx 是 repo.UserAuditTxRunner 的内存实现：用预设的 Users/Audit/Pending
 // 执行闭包，可注入开启事务的错误，并记录调用次数。Users 为 *FakeUserRepo 时
-// 会模拟回滚：闭包返回错误则还原执行前的用户快照（审计无回滚语义，失败即未写入）。
+// 会模拟回滚：闭包返回错误则还原执行前的用户快照（审计无回滚语义，失败即未写入）；
+// Pending 为 *FakePendingRevocationRepo 时同样还原登记行（补偿任务与变更同生共死）。
 type FakeUserAuditTx struct {
-	Users repo.UserRepo
-	Audit repo.AdminAuditRepo
+	Users   repo.UserRepo
+	Audit   repo.AdminAuditRepo
+	Pending repo.PendingRevocationRepo
 
 	Calls    int
 	BeginErr error
 }
 
-func (f *FakeUserAuditTx) WithUserAuditTx(_ context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo) error) error {
+func (f *FakeUserAuditTx) WithUserAuditTx(_ context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo, repo.PendingRevocationRepo) error) error {
 	f.Calls++
 	if f.BeginErr != nil {
 		return f.BeginErr
+	}
+
+	if f.Pending == nil {
+		f.Pending = NewFakePendingRevocationRepo()
 	}
 
 	fakeUsers, ok := f.Users.(*FakeUserRepo)
@@ -35,9 +41,20 @@ func (f *FakeUserAuditTx) WithUserAuditTx(_ context.Context, fn func(repo.UserRe
 		}
 	}
 
-	err := fn(f.Users, f.Audit)
-	if err != nil && ok {
-		fakeUsers.Users = snapshot
+	fakePending, pendingOK := f.Pending.(*FakePendingRevocationRepo)
+	var pendingSnapshot map[uuid.UUID]*repo.PendingRevocation
+	if pendingOK {
+		pendingSnapshot = fakePending.snapshot()
+	}
+
+	err := fn(f.Users, f.Audit, f.Pending)
+	if err != nil {
+		if ok {
+			fakeUsers.Users = snapshot
+		}
+		if pendingOK {
+			fakePending.restore(pendingSnapshot)
+		}
 	}
 	return err
 }

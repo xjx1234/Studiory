@@ -10,6 +10,7 @@ type Storage interface {
 	OAuth() OAuthRepo
 	Todos() TodoRepo
 	Audit() AdminAuditRepo
+	PendingRevocations() PendingRevocationRepo
 	Ping(context.Context) error
 	Close()
 }

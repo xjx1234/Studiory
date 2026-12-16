@@ -18,6 +18,7 @@ import (
 	"backend/internal/oauth"
 	"backend/internal/repo"
 	storagefactory "backend/internal/repo/factory"
+	"backend/internal/revocation"
 	"backend/internal/sender"
 	adminservice "backend/internal/service/admin"
 	authservice "backend/internal/service/auth"
@@ -50,6 +51,9 @@ type App struct {
 	HTTP   *internalhttp.Deps
 	Router *gin.Engine
 	Server *http.Server
+
+	// cancelReconcile 停止会话吊销补偿循环；零值 App 允许为 nil。
+	cancelReconcile context.CancelFunc
 }
 
 // New 装配整个应用：初始化追踪 → 连接 PG/Redis → 创建 Repo → 创建 Service → 构建路由。
@@ -116,6 +120,11 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 	}
 
 	sessionStore := session.NewStore(rdb, cfg.RedisKeyPrefix, cfg.AuthMultiDeviceEnabled, tokenIssuer.RefreshTokenTTL(), cfg.AuthRedisFailOpen)
+
+	// 吊销组件与补偿器：权限变更的吊销写在 Redis，与管理事务不在同一存储，
+	// 因此「提交后立即吊销 + outbox 持久化重试」两段式完成（ADR 0006）。
+	revoker := revocation.NewRevoker(sessionStore, rdb, cfg.RedisKeyPrefix, tokenIssuer.AccessTokenTTL())
+	compensator := revocation.NewCompensator(storage.PendingRevocations(), revoker, revocation.WithLogger(logger))
 
 	// 可观测：装配 Prometheus 指标（在 app 层注册 collector，保持 handler 不碰基础设施）。
 	var (
@@ -190,8 +199,8 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		adminservice.WithLogger(logger),
 		adminservice.WithUserAuditTxRunner(storage),
 		adminservice.WithAuditObserver(auditObserver),
-		adminservice.WithRevokeSupport(rdb, cfg.RedisKeyPrefix, tokenIssuer.AccessTokenTTL()),
-		adminservice.WithSessionStore(sessionStore),
+		adminservice.WithSessionRevoker(revoker),
+		adminservice.WithPendingRevocations(storage.PendingRevocations()),
 	)
 	todoSvc := todoservice.New(storage.Todos(), todoservice.WithLogger(logger))
 
@@ -217,7 +226,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 			internalhttp.AuthModule{Svc: authSvc, AuthRateLimit: authRateLimit},
 			internalhttp.UserModule{Svc: userSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 			internalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},
-			internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit},
+			internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit, RoleLookup: adminSvc.Authorize},
 		},
 	}
 
@@ -237,16 +246,21 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		IdleTimeout:       cfg.ServerIdleTimeout,
 	}
 
+	// 补偿循环在装配全部成功后才启动（失败路径不再需要收尾它）。
+	reconcileCtx, cancelReconcile := context.WithCancel(context.Background())
+	go compensator.Run(reconcileCtx)
+
 	return &App{
-		Cfg:       cfg,
-		Logger:    logger,
-		SQLDB:     sqlDB,
-		Redis:     rdb,
-		Store:     storage,
-		Telemetry: tel,
-		HTTP:      deps,
-		Router:    router,
-		Server:    server,
+		Cfg:             cfg,
+		Logger:          logger,
+		SQLDB:           sqlDB,
+		Redis:           rdb,
+		Store:           storage,
+		Telemetry:       tel,
+		HTTP:            deps,
+		Router:          router,
+		Server:          server,
+		cancelReconcile: cancelReconcile,
 	}, nil
 }
 
@@ -396,6 +410,11 @@ func (a *App) Shutdown(ctx context.Context) {
 // 数据库句柄由 Storage 持有并关闭（PG/MySQL 的 Store 都拥有句柄）；
 // nil 判断只兜底零值 App，不承担异常装配下的句柄清理。
 func (a *App) Close() {
+	// 先停后台补偿循环：它持有 DB/Redis 句柄，必须在关闭连接前退出。
+	if a.cancelReconcile != nil {
+		a.cancelReconcile()
+		a.cancelReconcile = nil
+	}
 	// 先刷出在途 span：追踪导出依赖 batch goroutine，必须在进程退出前收尾（幂等）。
 	if a.Telemetry != nil {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

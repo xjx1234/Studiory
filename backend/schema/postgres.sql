@@ -74,3 +74,19 @@ CREATE TABLE "public"."user_oauth" (
 );
 -- Create index "idx_user_oauth_user_id" to table: "user_oauth"
 CREATE INDEX "idx_user_oauth_user_id" ON "public"."user_oauth" ("user_id");
+-- Create "pending_session_revocations" table
+CREATE TABLE "public"."pending_session_revocations" (
+  "user_id" uuid NOT NULL,
+  "request_id" uuid NOT NULL,
+  "version" bigint NOT NULL DEFAULT 1,
+  "boundary_at" timestamptz NOT NULL,
+  "requested_at" timestamptz NOT NULL DEFAULT now(),
+  "attempts" integer NOT NULL DEFAULT 0,
+  "last_attempt_at" timestamptz NULL,
+  "next_attempt_at" timestamptz NOT NULL,
+  "last_error" text NULL,
+  PRIMARY KEY ("user_id"),
+  CONSTRAINT "pending_session_revocations_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."users" ("id") ON UPDATE NO ACTION ON DELETE CASCADE
+);
+-- Create index "idx_pending_session_revocations_next_attempt" to table: "pending_session_revocations"
+CREATE INDEX "idx_pending_session_revocations_next_attempt" ON "public"."pending_session_revocations" ("next_attempt_at");

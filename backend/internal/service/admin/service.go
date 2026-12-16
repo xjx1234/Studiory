@@ -12,11 +12,9 @@ import (
 	"backend/internal/repo"
 	baseservice "backend/internal/service"
 	"backend/internal/service/domainerr"
-	"backend/internal/session"
 	"backend/pkg/pagination"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
 
@@ -49,7 +47,8 @@ type UserItem struct {
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 	// SessionsRevoked 仅在「改角色 / 禁用」的响应中出现（omitempty）：
-	// true=旧会话与 access token 已吊销；false=更新已生效但吊销未完成（Redis 异常）。
+	// true=旧会话与 access token 已吊销；false=更新已生效但吊销未完成（Redis 异常），
+	// 已登记到 pending_session_revocations，由后台补偿器持续重试，进程重启也不丢。
 	SessionsRevoked *bool `json:"sessions_revoked,omitempty"`
 }
 
@@ -68,6 +67,16 @@ type Service interface {
 	GetUser(ctx context.Context, userID string) (*UserItem, error)
 	UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*UserItem, error)
 	SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*UserItem, error)
+	// Authorize 以数据库为准解析用户当前角色，供敏感路由每次请求校验（ADR 0006）。
+	// 账号不存在或已禁用返回错误；DB 故障返回 CodeInternal，调用方必须拒绝请求。
+	Authorize(ctx context.Context, userID string) (string, error)
+}
+
+// SessionRevoker 按固定边界吊销用户的会话与已签发 access token
+// （由 internal/revocation.Revoker 实现）。返回 error 表示吊销未完成，调用方应保留
+// outbox 行等待补偿；边界必须来自任务快照，不能用执行时刻。
+type SessionRevoker interface {
+	RevokeUser(ctx context.Context, userID string, boundary time.Time) error
 }
 
 // AuditObserver 记录审计写入失败，用于指标与告警（由 metrics 包实现）。
@@ -81,10 +90,8 @@ type adminServiceImpl struct {
 	users         repo.UserRepo
 	txRunner      repo.UserAuditTxRunner
 	auditObserver AuditObserver
-	sessions      *session.Store
-	rdb           redis.UniversalClient
-	keyPrefix     string
-	accessTTL     time.Duration
+	revoker       SessionRevoker
+	pending       repo.PendingRevocationRepo
 }
 
 type Option func(*adminServiceImpl)
@@ -104,10 +111,20 @@ func WithLogger(logger *zap.Logger) Option {
 	}
 }
 
-// WithSessionStore 注入会话存储，禁用用户时吊销全部 session。
-func WithSessionStore(store *session.Store) Option {
+// WithSessionRevoker 注入吊销组件：改角色/禁用提交后立即吊销旧会话与 access token；
+// 吊销失败时 outbox 行保留，由后台补偿器重试（ADR 0006）。
+// 生产装配必注入（app.go）；未注入时写操作仍成功，但响应恒为 sessions_revoked=false。
+func WithSessionRevoker(r SessionRevoker) Option {
 	return func(s *adminServiceImpl) {
-		s.sessions = store
+		s.revoker = r
+	}
+}
+
+// WithPendingRevocations 注入待补偿吊销仓储：提交后吊销成功时清除对应 outbox 行。
+// 未注入时吊销成功后行会留给补偿器再处理一次（幂等，只是多一次 Redis 往返）。
+func WithPendingRevocations(p repo.PendingRevocationRepo) Option {
+	return func(s *adminServiceImpl) {
+		s.pending = p
 	}
 }
 
@@ -124,15 +141,6 @@ func WithUserAuditTxRunner(runner repo.UserAuditTxRunner) Option {
 func WithAuditObserver(o AuditObserver) Option {
 	return func(s *adminServiceImpl) {
 		s.auditObserver = o
-	}
-}
-
-// WithRevokeSupport 注入 Redis，禁用用户后立即吊销其旧 access token。
-func WithRevokeSupport(rdb redis.UniversalClient, keyPrefix string, accessTTL time.Duration) Option {
-	return func(s *adminServiceImpl) {
-		s.rdb = rdb
-		s.keyPrefix = keyPrefix
-		s.accessTTL = accessTTL
 	}
 }
 
@@ -204,10 +212,14 @@ func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetU
 		return nil, err
 	}
 
-	// 变更与审计同事务（ADR 0003）：审计写失败即回滚，接口返回 500。
+	// 变更、审计与吊销登记同事务（ADR 0003 / ADR 0006）：审计写失败即回滚，接口返回 500；
+	// 吊销请求也必须先落库，否则「DB 已提交、进程崩溃」会让吊销彻底丢失。
 	// before 来自事务内锁定读，不再有事务外预读被并发改走的窗口。
-	var change *repo.UserChange
-	err = s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
+	var (
+		change *repo.UserChange
+		task   *repo.PendingRevocation
+	)
+	err = s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo, pending repo.PendingRevocationRepo) error {
 		c, err := users.UpdateRole(ctx, id, role)
 		if err != nil {
 			return err
@@ -218,7 +230,14 @@ func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetU
 		); err != nil {
 			return err
 		}
-		change = c
+		// 边界必须在事务内取：它是「本次变更生效时刻」，既用于删除边界之前创建的会话，
+		// 也用于 revoke:uid（毫秒边界，鉴权侧按会话创建时间判新旧）。
+		// 取执行时刻会让重试误伤新登录。
+		t, err := pending.Upsert(ctx, id, time.Now())
+		if err != nil {
+			return err
+		}
+		change, task = c, t
 		return nil
 	})
 	if err != nil {
@@ -229,8 +248,8 @@ func (s *adminServiceImpl) UpdateRole(ctx context.Context, actingUserID, targetU
 	// 与 SetStatus 禁用行为保持一致：权限变更必须立即生效，
 	// 否则被降权用户的旧 token 在剩余 TTL 内仍携带旧 role。
 	// 吊销在提交之后执行（不能放闭包内：MySQL 1213 重试会重复执行）；
-	// 吊销失败也要在响应里说明，避免调用方误以为权限已即时收回。
-	revoked := s.revokeAccessTokens(ctx, targetUserID)
+	// 吊销失败时 outbox 行仍在，由补偿器重试，响应里也要说明未完成。
+	revoked := s.revokeSessions(ctx, id, task)
 
 	item := toUserItem(change.After)
 	item.SessionsRevoked = &revoked
@@ -255,9 +274,12 @@ func (s *adminServiceImpl) SetStatus(ctx context.Context, actingUserID, targetUs
 		return nil, err
 	}
 
-	// 变更与审计同事务（ADR 0003），语义与 UpdateRole 一致。
-	var change *repo.UserChange
-	err = s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo) error {
+	// 变更、审计与吊销登记同事务（ADR 0003 / ADR 0006），语义与 UpdateRole 一致。
+	var (
+		change *repo.UserChange
+		task   *repo.PendingRevocation
+	)
+	err = s.runUserAuditTx(ctx, func(users repo.UserRepo, audit repo.AdminAuditRepo, pending repo.PendingRevocationRepo) error {
 		c, err := users.UpdateStatus(ctx, id, status)
 		if err != nil {
 			return err
@@ -267,6 +289,14 @@ func (s *adminServiceImpl) SetStatus(ctx context.Context, actingUserID, targetUs
 			map[string]string{"status": c.After.Status},
 		); err != nil {
 			return err
+		}
+		// 只有「禁用」需要吊销（恢复 active 不吊销，也不登记补偿任务）。
+		if status == repo.StatusDisabled {
+			t, err := pending.Upsert(ctx, id, time.Now())
+			if err != nil {
+				return err
+			}
+			task = t
 		}
 		change = c
 		return nil
@@ -278,36 +308,70 @@ func (s *adminServiceImpl) SetStatus(ctx context.Context, actingUserID, targetUs
 	// 禁用后立即吊销该用户所有旧 access token，使其当前会话即时失效。
 	item := toUserItem(change.After)
 	if status == repo.StatusDisabled {
-		revoked := s.revokeAccessTokens(ctx, targetUserID)
+		revoked := s.revokeSessions(ctx, id, task)
 		item.SessionsRevoked = &revoked
 	}
 	return &item, nil
 }
 
-// revokeAccessTokens 吊销指定用户的会话与 access token，返回是否全部成功。
-// 任一存储写失败都会把结果标记为 false，由调用方在响应中告知「吊销未完成」。
-func (s *adminServiceImpl) revokeAccessTokens(ctx context.Context, userID string) bool {
-	// 吊销键必须和中间件读取的那把完全一致：路径参数允许大写/`{}`/`urn:uuid:` 形式，
-	// 而读取方用的是 JWT 里的 canonical uid。不归一化等于写了一把没人读的键——
-	// 接口返回 200，旧 token 却在剩余 TTL 内继续可用。
-	userID = baseservice.CanonicalUserID(userID)
-	ok := true
+// revokeSessions 在事务提交后立即尝试吊销，返回是否全部成功。
+//
+// task 是本次变更登记的任务快照：吊销使用任务自带的边界（只影响边界之前的凭证），
+// 清理使用任务自带的 request_id（期间若又发生新变更，不能把新请求删掉）。
+// 失败时不动 outbox 行，由补偿器按 interval 重试；成功时尽力删除，删除失败只会让
+// 补偿器用同一边界幂等地多吊销一次，不会误伤新登录。
+func (s *adminServiceImpl) revokeSessions(ctx context.Context, userID uuid.UUID, task *repo.PendingRevocation) bool {
+	if s.revoker == nil {
+		// 装配缺失不能让接口假装吊销成功：outbox 行仍在，补偿器（若已装配）会补做。
+		s.LogInternal(ctx, "revoke sessions: session revoker 未装配，吊销交由补偿器",
+			errors.New("SessionRevoker is nil"), baseservice.UserIDField(userID.String()))
+		return false
+	}
+	if task == nil {
+		// 登记缺失属于装载错误：没有边界就无法安全吊销，交给补偿器（若有行）处理。
+		s.LogInternal(ctx, "revoke sessions: 缺少吊销任务快照",
+			errors.New("pending revocation task is nil"), baseservice.UserIDField(userID.String()))
+		return false
+	}
 
-	if s.sessions != nil {
-		if err := s.sessions.RevokeAll(ctx, userID); err != nil {
-			ok = false
-			s.LogInternal(ctx, "revoke all sessions", err, baseservice.UserIDField(userID))
+	if err := s.revoker.RevokeUser(ctx, userID.String(), task.BoundaryAt); err != nil {
+		s.LogInternal(ctx, "revoke sessions", err, baseservice.UserIDField(userID.String()))
+		return false
+	}
+
+	if s.pending != nil {
+		// 用任务身份（request_id）收尾：期间若又发生新变更，不能删掉新请求。
+		if err := s.pending.Delete(ctx, userID, task.RequestID); err != nil {
+			s.LogInternal(ctx, "clear pending revocation", err, baseservice.UserIDField(userID.String()))
 		}
 	}
-	if s.rdb == nil {
-		return ok
+	return true
+}
+
+// Authorize 以数据库为准解析用户当前角色（ADR 0006）。
+//
+// 为什么不能只看 JWT：降权/禁用是 DB 变更，旧 access token 里的 role 与 status 都会
+// 停留在签发时刻。吊销失败或补偿尚未完成时，只信任 JWT 等于把旧权限原样放行。
+// 敏感路由因此每次请求回查 DB，与 token 声明不一致即拒绝。
+func (s *adminServiceImpl) Authorize(ctx context.Context, userID string) (string, error) {
+	id, err := baseservice.ParseUUIDError(baseservice.CanonicalUserID(userID))
+	if err != nil {
+		return "", err
 	}
-	revokeKey := fmt.Sprintf("%s:revoke:uid:%s", s.keyPrefix, userID)
-	if err := s.rdb.Set(ctx, revokeKey, time.Now().Unix(), s.accessTTL).Err(); err != nil {
-		ok = false
-		s.LogInternal(ctx, "revoke access tokens", err, baseservice.UserIDField(userID))
+
+	user, err := s.users.GetByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			// 账号已不存在：令牌不再代表任何主体，按未认证处理。
+			return "", domainerr.Wrap(domainerr.CodeUnauthenticated, "authorize: user not found", err)
+		}
+		s.LogInternal(ctx, "Authorize lookup", err, baseservice.UserIDField(userID))
+		return "", domainerr.Wrap(domainerr.CodeInternal, "authorize: lookup user", err)
 	}
-	return ok
+	if user.Status != repo.StatusActive {
+		return "", domainerr.New(domainerr.CodeAccountDisabled, "authorize: account disabled")
+	}
+	return user.Role, nil
 }
 
 // parseActor 在开启事务前解析操作者 ID：审计不允许出现 operator 缺失的变更，
@@ -326,7 +390,7 @@ func (s *adminServiceImpl) parseActor(ctx context.Context, actingUserID string) 
 
 // runUserAuditTx 统一守卫同事务执行器未装配：管理写操作不能在没有审计事务通道时执行，
 // 缺装配必须响亮失败，而不是静默跳过审计。
-func (s *adminServiceImpl) runUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo) error) error {
+func (s *adminServiceImpl) runUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo, repo.PendingRevocationRepo) error) error {
 	if s.txRunner == nil {
 		return errors.New("UserAuditTxRunner 未装配：管理写操作必须与审计同事务")
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"backend/internal/repo"
+	"backend/internal/revocation"
 	"backend/internal/service/domainerr"
 	"backend/internal/session"
 	"backend/internal/testutil"
@@ -50,14 +51,35 @@ func newRDB(t *testing.T) (*miniredis.Miniredis, redis.UniversalClient) {
 	return mr, redis.NewClient(&redis.Options{Addr: mr.Addr()})
 }
 
+// newTestRevoker 装配真实吊销组件（miniredis + 会话存储），覆盖 outbox 与吊销链路。
+func newTestRevoker(t *testing.T) (*miniredis.Miniredis, *session.Store, *revocation.Revoker) {
+	t.Helper()
+	mr, rdb := newRDB(t)
+	sessions := session.NewStore(rdb, "test", true, time.Hour, true)
+	return mr, sessions, revocation.NewRevoker(sessions, rdb, "test", time.Hour)
+}
+
 func page(p, size int) pagination.Query { return pagination.Query{Page: p, PageSize: size} }
 
-// newSvc 装配带同事务执行器的服务；runner 复用内存用户仓库并模拟回滚。
+// newSvc 装配带同事务执行器的服务；runner 复用内存用户仓库并模拟回滚，
+// pending 同时作为事务内的登记入口与提交后的清理入口（与生产同一个仓储一致）。
 func newSvc(r *testutil.FakeUserRepo, opts ...Option) (Service, *testutil.FakeUserAuditTx, *testutil.FakeAuditRepo) {
 	audit := &testutil.FakeAuditRepo{}
-	runner := &testutil.FakeUserAuditTx{Users: r, Audit: audit}
-	svc := New(r, append([]Option{WithUserAuditTxRunner(runner)}, opts...)...)
+	pending := testutil.NewFakePendingRevocationRepo()
+	runner := &testutil.FakeUserAuditTx{Users: r, Audit: audit, Pending: pending}
+	base := []Option{WithUserAuditTxRunner(runner), WithPendingRevocations(pending)}
+	svc := New(r, append(base, opts...)...)
 	return svc, runner, audit
+}
+
+// pendingOf 取出 runner 持有的内存 outbox，供 outbox 相关用例断言。
+func pendingOf(t *testing.T, runner *testutil.FakeUserAuditTx) *testutil.FakePendingRevocationRepo {
+	t.Helper()
+	pending, ok := runner.Pending.(*testutil.FakePendingRevocationRepo)
+	if !ok {
+		t.Fatalf("runner.Pending = %T, want *testutil.FakePendingRevocationRepo", runner.Pending)
+	}
+	return pending
 }
 
 // retryAuditRunner 模拟 MySQL 方言对 1213 死锁的整事务重试：闭包失败后从头再执行一次。
@@ -66,7 +88,7 @@ type retryAuditRunner struct {
 	attempts int
 }
 
-func (r *retryAuditRunner) WithUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo) error) error {
+func (r *retryAuditRunner) WithUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo.AdminAuditRepo, repo.PendingRevocationRepo) error) error {
 	r.attempts++
 	if err := r.inner.WithUserAuditTx(ctx, fn); err != nil {
 		r.attempts++
@@ -136,7 +158,9 @@ func TestGetUser_NotFound(t *testing.T) {
 func TestUpdateRole_Success(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
-	svc, runner, _ := newSvc(r)
+	_, _, revoker := newTestRevoker(t)
+	svc, runner, _ := newSvc(r, WithSessionRevoker(revoker))
+	pendingRepo := pendingOf(t, runner)
 
 	item, e := svc.UpdateRole(context.Background(), uuid.New().String(), target.ID.String(), repo.RoleAdmin)
 	if e != nil {
@@ -150,6 +174,13 @@ func TestUpdateRole_Success(t *testing.T) {
 	}
 	if runner.Calls != 1 {
 		t.Fatalf("tx calls = %d, want 1", runner.Calls)
+	}
+	// 吊销成功即清掉 outbox 行：接口返回 true 时库里不该留待补偿任务。
+	if pendingRepo.Deletes != 1 {
+		t.Fatalf("pending deletes = %d, want 1", pendingRepo.Deletes)
+	}
+	if len(pendingRepo.Rows) != 0 {
+		t.Fatalf("pending rows = %d, want 0 after successful revocation", len(pendingRepo.Rows))
 	}
 }
 
@@ -192,8 +223,8 @@ func TestSetStatus_DisableRevokesTokens(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
 
-	mr, rdb := newRDB(t)
-	svc, _, _ := newSvc(r, WithRevokeSupport(rdb, "test", time.Hour))
+	mr, _, revoker := newTestRevoker(t)
+	svc, _, _ := newSvc(r, WithSessionRevoker(revoker))
 
 	item, e := svc.SetStatus(context.Background(), uuid.New().String(), target.ID.String(), repo.StatusDisabled)
 	if e != nil {
@@ -213,14 +244,15 @@ func TestSetStatus_DisableRevokesTokens(t *testing.T) {
 }
 
 // TestSetStatus_ReportsRevocationFailure 吊销写失败时变更已提交，接口仍返回成功，
-// 但必须把 sessions_revoked=false 告诉调用方，避免误以为旧 token 已即时失效。
+// 但必须把 sessions_revoked=false 告诉调用方；outbox 行保留，等待补偿器重试。
 func TestSetStatus_ReportsRevocationFailure(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
 
-	mr, rdb := newRDB(t)
+	mr, _, revoker := newTestRevoker(t)
 	mr.Close() // 让后续 Redis 写入失败
-	svc, _, _ := newSvc(r, WithRevokeSupport(rdb, "test", time.Hour))
+	svc, runner, _ := newSvc(r, WithSessionRevoker(revoker))
+	pendingRepo := pendingOf(t, runner)
 
 	item, e := svc.SetStatus(context.Background(), uuid.New().String(), target.ID.String(), repo.StatusDisabled)
 	if e != nil {
@@ -232,6 +264,13 @@ func TestSetStatus_ReportsRevocationFailure(t *testing.T) {
 	if item.SessionsRevoked == nil || *item.SessionsRevoked {
 		t.Fatalf("expected sessions_revoked=false, got %v", item.SessionsRevoked)
 	}
+	// 吊销失败时 outbox 行必须还在：进程重启后靠它继续补偿。
+	if _, ok := pendingRepo.Rows[target.ID]; !ok {
+		t.Fatal("pending revocation row was cleared despite failed revocation")
+	}
+	if pendingRepo.Deletes != 0 {
+		t.Fatalf("pending deletes = %d, want 0 when revocation failed", pendingRepo.Deletes)
+	}
 }
 
 // TestSetStatus_NonCanonicalUserIDStillRevokes 验证管理员用非 canonical 形式（大写）的 id
@@ -241,12 +280,8 @@ func TestSetStatus_NonCanonicalUserIDStillRevokes(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
 
-	mr, rdb := newRDB(t)
-	sessions := session.NewStore(rdb, "test", true, time.Hour, true)
-	svc, _, _ := newSvc(r,
-		WithRevokeSupport(rdb, "test", time.Hour),
-		WithSessionStore(sessions),
-	)
+	mr, sessions, revoker := newTestRevoker(t)
+	svc, _, _ := newSvc(r, WithSessionRevoker(revoker))
 
 	ctx := context.Background()
 	sid := session.NewSessionID()
@@ -306,11 +341,15 @@ func TestSetStatus_CannotDisableSelf(t *testing.T) {
 func TestSetStatus_SelfReactivateAllowed(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	self := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
-	svc, _, _ := newSvc(r)
+	svc, runner, _ := newSvc(r)
 
 	// 允许对自己设置 active（仅禁用自己被拦截）
 	if _, e := svc.SetStatus(context.Background(), self.ID.String(), self.ID.String(), repo.StatusActive); e != nil {
 		t.Fatalf("self re-activate should be allowed, got %+v", e)
+	}
+	// 恢复 active 不需要吊销，也不该留下待补偿行（否则补偿器会白跑一轮）。
+	if rows := pendingOf(t, runner).Rows; len(rows) != 0 {
+		t.Fatalf("reactivation registered %d pending revocations, want 0", len(rows))
 	}
 }
 
@@ -425,10 +464,10 @@ func TestSetStatus_AuditFailureRollsBack(t *testing.T) {
 	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000002", time.Now())
 
-	mr, rdb := newRDB(t)
+	mr, _, revoker := newTestRevoker(t)
 	obs := &fakeAuditObserver{}
 	svc, runner, audit := newSvc(r,
-		WithRevokeSupport(rdb, "test", time.Hour),
+		WithSessionRevoker(revoker),
 		WithAuditObserver(obs),
 	)
 	audit.Err = errors.New("audit db is down")
@@ -489,8 +528,8 @@ func TestUpdateRole_InvalidActorRejectedBeforeTx(t *testing.T) {
 	r := testutil.NewFakeUserRepo()
 	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
 	obs := &fakeAuditObserver{}
-	mr, rdb := newRDB(t)
-	svc, runner, audit := newSvc(r, WithAuditObserver(obs), WithRevokeSupport(rdb, "test", time.Hour))
+	mr, _, revoker := newTestRevoker(t)
+	svc, runner, audit := newSvc(r, WithAuditObserver(obs), WithSessionRevoker(revoker))
 
 	_, e := svc.UpdateRole(context.Background(), "not-a-uuid", target.ID.String(), repo.RoleAdmin)
 	if !domainerr.IsCode(e, domainerr.CodeInternal) {
@@ -552,5 +591,71 @@ func TestWriteAuditKeepsErrorChain(t *testing.T) {
 	var probe *probeError
 	if !errors.As(err, &probe) || probe != inner {
 		t.Fatalf("error chain lost: %v (dialect retry cannot recognize 1213)", err)
+	}
+}
+
+// TestSetStatus_AuditFailureClearsPendingRevocation 审计失败回滚时，吊销登记也必须回滚：
+// 变更没落地，却留下待补偿行会让补偿器去吊销一次不存在的权限变更。
+func TestSetStatus_AuditFailureClearsPendingRevocation(t *testing.T) {
+	r := testutil.NewFakeUserRepo()
+	operator := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
+	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000002", time.Now())
+
+	svc, runner, audit := newSvc(r)
+	audit.Err = errors.New("audit db is down")
+
+	if _, e := svc.SetStatus(context.Background(), operator.ID.String(), target.ID.String(), repo.StatusDisabled); !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected internal (fail-closed), got %+v", e)
+	}
+	if rows := pendingOf(t, runner).Rows; len(rows) != 0 {
+		t.Fatalf("pending revocations after rollback = %d, want 0", len(rows))
+	}
+}
+
+// TestUpdateRole_NoRevokerReportsNotRevoked 未装配吊销组件时不能假装吊销成功：
+// 响应必须为 sessions_revoked=false，且 outbox 行保留给补偿器。
+func TestUpdateRole_NoRevokerReportsNotRevoked(t *testing.T) {
+	r := testutil.NewFakeUserRepo()
+	target := seedUser(r, repo.RoleUser, repo.StatusActive, "13800000001", time.Now())
+	svc, runner, _ := newSvc(r)
+	pendingRepo := pendingOf(t, runner)
+
+	item, e := svc.UpdateRole(context.Background(), uuid.New().String(), target.ID.String(), repo.RoleAdmin)
+	if e != nil {
+		t.Fatalf("role change should commit even without a revoker: %+v", e)
+	}
+	if item.SessionsRevoked == nil || *item.SessionsRevoked {
+		t.Fatalf("sessions_revoked = %v, want false", item.SessionsRevoked)
+	}
+	if _, ok := pendingRepo.Rows[target.ID]; !ok {
+		t.Fatal("pending revocation row missing: compensation would never happen")
+	}
+}
+
+// TestAuthorize_UsesDatabaseState 敏感路由的授权以 DB 为准：
+// 正常用户返回当前角色，禁用账号与已删除账号一律拒绝。
+func TestAuthorize_UsesDatabaseState(t *testing.T) {
+	r := testutil.NewFakeUserRepo()
+	admin := seedUser(r, repo.RoleAdmin, repo.StatusActive, "13800000001", time.Now())
+	disabled := seedUser(r, repo.RoleAdmin, repo.StatusDisabled, "13800000002", time.Now())
+	svc := New(r)
+
+	ctx := context.Background()
+	role, e := svc.Authorize(ctx, admin.ID.String())
+	if e != nil {
+		t.Fatalf("authorize active admin: %+v", e)
+	}
+	if role != repo.RoleAdmin {
+		t.Fatalf("role = %q, want admin", role)
+	}
+
+	if _, e := svc.Authorize(ctx, disabled.ID.String()); !domainerr.IsCode(e, domainerr.CodeAccountDisabled) {
+		t.Fatalf("disabled account: expected account_disabled, got %+v", e)
+	}
+	if _, e := svc.Authorize(ctx, uuid.New().String()); !domainerr.IsCode(e, domainerr.CodeUnauthenticated) {
+		t.Fatalf("missing account: expected unauthenticated, got %+v", e)
+	}
+	if _, e := svc.Authorize(ctx, "not-a-uuid"); !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		t.Fatalf("malformed id: expected invalid_argument, got %+v", e)
 	}
 }

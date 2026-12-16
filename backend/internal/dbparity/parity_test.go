@@ -21,6 +21,9 @@ func TestTypeCanonicalization(t *testing.T) {
 		{"bool", "bool", nil, "tinyint", "tinyint(1)", nil},
 		{"jsonb", "jsonb", nil, "json", "json", nil},
 		{"varchar", "varchar", int64Ptr(255), "varchar", "varchar(255)", int64Ptr(255)},
+		{"int", "int4", nil, "int", "int", nil},
+		{"bigint", "int8", nil, "bigint", "bigint", nil},
+		{"text", "text", nil, "text", "text", nil},
 	}
 
 	for _, tt := range tests {

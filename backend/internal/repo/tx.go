@@ -7,9 +7,9 @@ type UserOAuthTxRunner interface {
 	WithUserOAuthTx(ctx context.Context, fn func(UserRepo, OAuthRepo) error) error
 }
 
-// UserAuditTxRunner 在单事务内执行用户变更与审计写入（ADR 0003）。
-// 审计与变更同生共死：闭包返回错误即整体回滚（fail-closed）。
+// UserAuditTxRunner 在单事务内执行用户变更、审计写入与吊销补偿登记（ADR 0003 / ADR 0006）。
+// 三者同生共死：闭包返回错误即整体回滚（fail-closed）。
 // MySQL 方言对 1213 死锁会整事务重试，闭包内不得有 DB 外副作用。
 type UserAuditTxRunner interface {
-	WithUserAuditTx(ctx context.Context, fn func(UserRepo, AdminAuditRepo) error) error
+	WithUserAuditTx(ctx context.Context, fn func(UserRepo, AdminAuditRepo, PendingRevocationRepo) error) error
 }

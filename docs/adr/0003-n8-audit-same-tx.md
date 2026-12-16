@@ -94,3 +94,11 @@ T2-8 重估结论（记于 ADR 0002 修订）：bunstore 侧机制成本低—�
 - 跨 tag 编译：`go vet -tags=integration` 与 golangci-lint 双 tag 均 0 issues；CI lint / integration job 全绿。
 
 本 ADR 自 2026-12-10 起生效；N8-1 于 2026-12-11 按此边界实施完成（CI run `48723270790` 六 job 全绿），CODE_REVIEW N-8 转「已修复」。
+
+## 修订（ADR 0006，2026-12-16）
+
+`WithUserAuditTx` 的闭包签名由 `fn(UserRepo, AdminAuditRepo) error` 扩展为
+`fn(UserRepo, AdminAuditRepo, PendingRevocationRepo) error`：后台改角色/禁用的会话吊销请求
+也必须在同一事务内持久化（[ADR 0006](0006-session-revocation-outbox.md)）。
+上文「决策 1」里的代码片段是该 ADR 立时的形态，阅读时以 `repo/tx.go` 与 ADR 0006 为准；
+其余决策（fail-closed、before 快照、闭包纯净性）不变。

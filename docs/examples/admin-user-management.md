@@ -16,7 +16,8 @@
 
 ## API（需 admin 角色）
 
-请求头：`Authorization: Bearer <access_token>`，且 token 内角色为 `admin`。非 admin 访问返回 `403 err_forbidden`。
+请求头：`Authorization: Bearer <access_token>`，且 token 内角色与数据库中的角色都必须为 `admin`
+（以 DB 为准，见「安全约束」）。非 admin 访问返回 `403 err_forbidden`。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -95,7 +96,13 @@ PATCH /api/v1/admin/users/{id}/status
 ## 安全约束
 
 - **不能操作自己**：管理员不能修改自己的角色，也不能禁用自己（返回 `10012 err_cannot_modify_self`），避免把自己锁在系统外或失去管理入口。
-- **禁用即时生效**：`status=disabled` 时写入 `<prefix>:revoke:uid:<id>` 吊销键（TTL=access token 有效期），中间件 `isAccessTokenRevoked` 会立即拦截其现有 access token。
+- **禁用即时生效**：`status=disabled` 时吊销该用户在变更时刻之前创建的全部会话，并写入 `<prefix>:revoke:uid:<id>` 吊销键（值=变更时刻，TTL=access token 有效期），
+  `Auth` 中间件的 `session.Store.CheckAccess` 会立即拦截其现有 access token。
+- **吊销失败会补偿**：改角色/禁用先在业务事务内登记 `pending_session_revocations`，提交后立即吊销；
+  失败时响应 `sessions_revoked=false`，由 `internal/revocation.Compensator` 持续重试，
+  进程重启不丢（[ADR 0006](../adr/0006-session-revocation-outbox.md)）。
+- **`/admin` 以数据库角色为准**：每次请求回查 DB 的 `role`/`status`（`middleware.RequireRoleDB`），
+  被降权用户的旧令牌即使还没被吊销也会被拒绝（[ADR 0006](../adr/0006-session-revocation-outbox.md)）。
 - **禁用后无法续期**：`auth.Refresh` 会重新加载用户，若已禁用则拒绝换发新 token（`10011 err_account_disabled`）；登录入口 `issueResult` 同样拒绝禁用账号。
 - **审计与变更同事务（fail-closed）**：改角色/禁用与 `admin_audit_logs` 写入在同一事务内完成
   （[ADR 0003](../adr/0003-n8-audit-same-tx.md)），审计写失败则变更整体回滚、接口返回 500，
@@ -105,7 +112,7 @@ PATCH /api/v1/admin/users/{id}/status
 ## 本地验证流程
 
 ```bash
-# 1. 迁移（up 到 000003）
+# 1. 迁移到最新版本
 migrate -path backend/migrations -database "$DATABASE_URL" up
 
 # 2. 初始化一个 admin（见 cmd/seed）

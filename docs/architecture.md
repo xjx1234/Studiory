@@ -40,9 +40,11 @@ Client
   （按 `id` 排序 `FOR UPDATE`）后检查并更新；仅当仍存在其他 `role='admin' AND status='active'` 账号时
   才允许降权/禁用，否则返回 `repo.ErrLastAdmin`，service 映射为 409。先查后改或把守卫放回单条 SQL
   都会留下并发窗口，不要把守卫挪回 service。
-- **操作审计**：改角色 / 改状态成功后向 `admin_audit_logs` 追加一条记录
-  （`operator_id`、`target_id`、`action`、`before_value`、`after_value`）。表只追加，不提供 UPDATE/DELETE；
-  审计写失败不回滚已生效的业务变更，但会记录内部错误日志，便于事后补录。
+- **操作审计**：改角色 / 改状态**在同一事务内**向 `admin_audit_logs` 追加一条记录
+  （`operator_id`、`target_id`、`action`、`before_value`、`after_value`）。表只追加，不提供 UPDATE/DELETE。
+  语义是 **fail-closed**：审计写失败即回滚业务变更并返回 500（不是「变更已生效、审计缺失」），
+  同时计入 `admin_audit_write_failed_total{reason}`；before 快照取自事务内的锁定读，不再有事务外预读的竞态。
+  详见 [ADR 0003](adr/0003-n8-audit-same-tx.md)、[admin 示例](examples/admin-user-management.md)。
 
 ### `internal/service/{module}`
 
@@ -179,9 +181,31 @@ make new-module NAME=order
 改密（`PATCH /api/v1/user/password`）或后台禁用用户时：
 
 1. `RevokeAll` 吊销该用户全部 session。
-2. 写入用户级 `revoke:uid:{user_id}` 时间戳，`Auth` 中间件比对 access token 的 `iat`。
+2. 写入用户级 `revoke:uid:{user_id}` 时间戳，`Auth` 中间件比对 token 的 `iat`。
+   改密写执行时刻；后台改角色/禁用写「任务边界」（登记时刻，毫秒），鉴权侧按会话创建时间判新旧。
+   注意：有 `sid` 时以会话创建时间为准，token 的 `iat` 只作为无会话历史票的兜底。
 
 普通登出**不再**写 `revoke:uid`，避免多设备模式下误伤其他设备。
+
+**后台改角色 / 禁用的吊销补偿（ADR 0006）**：吊销写在 Redis，角色/状态写在 DB，两者
+无法同事务，因此采用「事务内登记 + 提交后吊销 + 后台重试」：
+
+1. 业务事务内除改角色/状态、写审计外，还 upsert 一行 `pending_session_revocations`
+   （主键 `user_id`，同一用户只保留最新一条；每次变更换发 `request_id`、推进 `version`，
+   并记录毫秒精度的 `boundary_at`）。事务回滚时这行也一起回滚——变更没落地就不该留下补偿任务。
+2. 提交后立即用本次任务的**身份、版本与边界**吊销；成功则按 `request_id` 删除该行，
+   失败则保留，响应返回 `sessions_revoked=false`。
+3. `internal/revocation.Compensator` 每 30s（启动时先跑一次）扫一遍**到期**任务
+   （失败后按 `30s × attempts` 退避，封顶 10 分钟；吊销失败与删除失败同样退避），
+   重试吊销并清除；进程重启不影响。
+4. 吊销带固定边界：只删边界之前创建的会话；`revoke:uid` 写同一毫秒边界，鉴权侧按
+   「会话创建时间 <= 边界」判定（不看秒级 `iat`）。因此重试与多副本重复执行都不会踢掉
+   边界之后的新登录，旧任务收尾也不会删掉同一用户的新请求（`request_id` 条件）。
+
+**补偿完成前的权限隔离**：`/admin` 路由不再只信任 JWT 里的 `role` claim。
+`middleware.RequireRoleDB` 每次请求用 `adminservice.Authorize` 回查 DB 的 `role`/`status`：
+账号禁用 → 403；DB 角色与 claim 不一致（已降权）→ 403；DB 查询失败 → 500（fail-closed）。
+这样即使 Redis 一直不可用、补偿尚未完成，被降权用户的旧令牌也拿不到管理权限。
 
 ### 中间件校验
 
@@ -194,12 +218,20 @@ make new-module NAME=order
 第 2、3 步共用一次 **MGET** 完成（`session.Store.CheckAccess`）：两个键同属一个 key_prefix，
 合并后每个已鉴权请求只需 **1 次 Redis 往返**，而不是此前的 2 次（session 旧实现内部还有 SIsMember/GET）。
 
+`/admin` 路由在此之上还有第 4 步：`RequireRoleDB` 回查 DB 角色（见上节「补偿完成前的权限隔离」）。
+普通业务路由不查 DB，只依赖 JWT + 会话/吊销状态。
+
 ### 行为约定
 
 - **吊销键按 canonical UUID**：`revoke:uid` 与会话键的用户 ID 部分一律先归一化成小写带连字符的 UUID
   （`service.CanonicalUserID`）。写入方（管理端路径参数）与读取方（JWT claim）形式不一致时，
   吊销会写成一把没人读的键，表面成功而旧 token 继续可用。
 - **登出失败即报错**：refresh 黑名单或 session 吊销写入失败时返回 `ErrInternal`。
+- **权限变更的吊销不会丢**：后台改角色/禁用的吊销请求与管理事务同库持久化
+  （`pending_session_revocations`），Redis 故障恢复后由补偿器完成；响应里的
+  `sessions_revoked=false` 只表示「此刻还没吊销」，不表示「以后也不会吊销」。
+- **敏感路由以 DB 角色为准**：`/admin` 每次请求回查 DB 的 `role`/`status`，
+  不信任可能过期的 `role` claim；DB 不可用时拒绝（500），不回退到只看 JWT。
 - **吊销检查的 Redis 故障策略可配**：由 `auth.redis_fail_open` 决定。开发默认 `true`（Redis 宕机时 `revoke:uid` / session 检查放行并打 Warn，避免缓存故障拖垮本地调试）；生产在 `config.Validate()` 中强制为 `false`（fail-closed，宁可 503 也不放行无法确认的 token）。
 
 Redis 键说明见 [redis-keys.md](redis-keys.md) 第 2、7 节。

@@ -102,8 +102,8 @@ func TestAuth_RevokedAccessTokenReturnsUnauthorized(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	// 全量吊销：把 revoke 时间戳设为未来，任何早于该时刻签发的 token 都视为已吊销。
-	future := time.Now().Add(time.Hour).Unix()
+	// 全量吊销：把失效边界设为未来，任何早于该时刻创建的会话/签发的 token 都视为已吊销。
+	future := time.Now().Add(time.Hour).UnixMilli()
 	if err := rdb.Set(context.Background(), "test:revoke:uid:user-1", future, 0).Err(); err != nil {
 		t.Fatalf("seed revoke key: %v", err)
 	}

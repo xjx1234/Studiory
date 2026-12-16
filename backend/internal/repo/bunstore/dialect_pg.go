@@ -31,3 +31,26 @@ func (pgDialect) ciEqCond(column string) string {
 	// column 仅限本包固定列名；PG 侧用 lower() 对齐 MySQL 的 ci 排序规则语义。
 	return "lower(" + column + ") = lower(?)"
 }
+
+// upsertPendingRevocation：已有行则换发 request_id、version+1 并重置重试状态，
+// RETURNING 直接拿回落库值。
+func (pgDialect) upsertPendingRevocation(ctx context.Context, idb bun.IDB, row *pendingRevocationRow) (*pendingRevocationRow, error) {
+	out := new(pendingRevocationRow)
+	err := idb.NewInsert().
+		Model(row).
+		On("CONFLICT (user_id) DO UPDATE SET"+
+			" request_id = EXCLUDED.request_id,"+
+			" version = pending_session_revocations.version + 1,"+
+			" boundary_at = EXCLUDED.boundary_at,"+
+			" requested_at = EXCLUDED.requested_at,"+
+			" attempts = 0,"+
+			" last_attempt_at = NULL,"+
+			" next_attempt_at = EXCLUDED.next_attempt_at,"+
+			" last_error = NULL").
+		Returning("*").
+		Scan(ctx, out)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

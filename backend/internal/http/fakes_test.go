@@ -23,7 +23,7 @@ func newTestModules(
 		AuthModule{Svc: ts.auth, AuthRateLimit: rateLimit},
 		UserModule{Svc: ts.user, Auth: auth, RateLimit: rateLimit},
 		TodoModule{Svc: ts.todo, Auth: auth, RateLimit: rateLimit},
-		AdminModule{Svc: ts.admin, Auth: auth, RateLimit: rateLimit},
+		AdminModule{Svc: ts.admin, Auth: auth, RateLimit: rateLimit, RoleLookup: ts.admin.Authorize},
 	}
 }
 
@@ -141,6 +141,7 @@ type fakeAdminService struct {
 	getFn        func(ctx context.Context, userID string) (*adminservice.UserItem, error)
 	updateRoleFn func(ctx context.Context, actingUserID, targetUserID, role string) (*adminservice.UserItem, error)
 	setStatusFn  func(ctx context.Context, actingUserID, targetUserID, status string) (*adminservice.UserItem, error)
+	authorizeFn  func(ctx context.Context, userID string) (string, error)
 }
 
 var _ adminservice.Service = (*fakeAdminService)(nil)
@@ -171,6 +172,15 @@ func (f *fakeAdminService) SetStatus(ctx context.Context, actingUserID, targetUs
 		return f.setStatusFn(ctx, actingUserID, targetUserID, status)
 	}
 	return &adminservice.UserItem{ID: targetUserID, Role: "user", Status: status}, nil
+}
+
+// Authorize 默认返回 admin：绝大多数路由用例只关心「有权限时能通」。
+// 需要模拟降权/禁用时用 authorizeFn 覆写（见 TestAdminRoute_RejectsStaleRoleToken）。
+func (f *fakeAdminService) Authorize(ctx context.Context, userID string) (string, error) {
+	if f.authorizeFn != nil {
+		return f.authorizeFn(ctx, userID)
+	}
+	return "admin", nil
 }
 
 // ── fakeTodoService ───────────────────────────────────────────────────────────

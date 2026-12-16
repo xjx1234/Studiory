@@ -52,6 +52,35 @@ func (mysqlDialect) ciEqCond(column string) string {
 	return column + " = ?"
 }
 
+// upsertPendingRevocation：MySQL 没有 RETURNING，写入后在同一事务内回查。
+// 回查是安全的：本事务已对 user_id 持有互斥的行（插入或更新都会加锁）。
+//
+// VALUES(col) 在 8.0.20+ 被标记为 deprecated 但仍受支持（CI 钉 8.4）；
+// 换成 `AS new` 别名语法需要改 bun 生成的 INSERT 前缀，代价大于收益。
+func (mysqlDialect) upsertPendingRevocation(ctx context.Context, idb bun.IDB, row *pendingRevocationRow) (*pendingRevocationRow, error) {
+	_, err := idb.NewInsert().
+		Model(row).
+		On("DUPLICATE KEY UPDATE" +
+			" request_id = VALUES(request_id)," +
+			" version = version + 1," +
+			" boundary_at = VALUES(boundary_at)," +
+			" requested_at = VALUES(requested_at)," +
+			" attempts = 0," +
+			" last_attempt_at = NULL," +
+			" next_attempt_at = VALUES(next_attempt_at)," +
+			" last_error = NULL").
+		Exec(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := new(pendingRevocationRow)
+	if err := idb.NewSelect().Model(out).Where("user_id = ?", row.UserID).Scan(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // retryDeadlock 只重试 *mysql.MySQLError 1213；每次尝试自行开启新事务。
 func retryDeadlock(ctx context.Context, fn func() error) error {
 	var err error
