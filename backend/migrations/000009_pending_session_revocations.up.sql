@@ -15,7 +15,9 @@
 --   时把批次名额占满，让后面的健康任务永远排不上；
 -- - attempts / last_attempt_at / last_error 仅用于排障，不参与语义。
 -- - 外键 ON DELETE CASCADE：用户被物理删除时待补偿任务一并消失，不需要残留孤儿行。
-CREATE TABLE pending_session_revocations (
+-- IF NOT EXISTS：升级回放脚本会 `force` 到旧版本后重放本迁移（force 只改版本号，
+-- 不删对象），不幂等的 CREATE 会让「存量库重放」这条路直接失败。
+CREATE TABLE IF NOT EXISTS pending_session_revocations (
     user_id         UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
     request_id      UUID NOT NULL,
     version         BIGINT NOT NULL DEFAULT 1,
@@ -28,5 +30,5 @@ CREATE TABLE pending_session_revocations (
 );
 
 -- 补偿器只拉到期任务并按到期时间正序处理（WHERE next_attempt_at <= now ORDER BY ...）。
-CREATE INDEX idx_pending_session_revocations_next_attempt
+CREATE INDEX IF NOT EXISTS idx_pending_session_revocations_next_attempt
     ON pending_session_revocations (next_attempt_at);
