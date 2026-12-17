@@ -35,6 +35,8 @@ type Message struct {
 	Channel Channel
 	Target  string // 手机号或邮箱
 	Code    string
+	// Locale 是请求语言标签（zh / en），供邮件模板渲染；空值按中文处理。
+	Locale string
 }
 
 // Provider 是单个下发服务商。

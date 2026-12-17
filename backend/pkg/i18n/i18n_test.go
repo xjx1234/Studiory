@@ -1,7 +1,9 @@
 package i18n
 
 import (
+	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -65,6 +67,55 @@ func TestNewLocalizer_FallsBackToChineseForUnsupportedLanguage(t *testing.T) {
 	}
 	if msg != "成功" {
 		t.Errorf("message for unsupported language = %q, want zh fallback %q", msg, "成功")
+	}
+}
+
+// TestNormalizeLocale 把 ?lang= / Accept-Language 收敛为受支持标签（zh / en）。
+func TestNormalizeLocale(t *testing.T) {
+	cases := map[string]string{
+		"":                        "zh",
+		"en":                      "en",
+		"en-US":                   "en",
+		"en-US,en;q=0.9":          "en",
+		"zh-CN,zh;q=0.9,en;q=0.8": "zh",
+		"fr-FR":                   "zh",
+		"not-a-language":          "zh",
+		"  en-US , zh;q=0.5  ":    "en",
+	}
+	for in, want := range cases {
+		if got := NormalizeLocale(in); got != want {
+			t.Errorf("NormalizeLocale(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestLocaleContextRoundTrip 验证请求语言能穿过 context 到达非 HTTP 层（邮件模板）。
+func TestLocaleContextRoundTrip(t *testing.T) {
+	if got := LocaleFromContext(context.Background()); got != "zh" {
+		t.Errorf("default locale = %q, want zh", got)
+	}
+
+	ctx := WithLocale(context.Background(), "en")
+	if got := LocaleFromContext(ctx); got != "en" {
+		t.Errorf("locale from context = %q, want en", got)
+	}
+}
+
+// TestLocalizeText 按标签渲染非 HTTP 文案（邮件模板），缺失时用 fallback。
+func TestLocalizeText(t *testing.T) {
+	en := LocalizeText("en", "email_code_body", map[string]any{"Code": "123456"}, "fallback")
+	if !strings.Contains(en, "123456") || !strings.Contains(en, "expires") {
+		t.Errorf("en body = %q", en)
+	}
+
+	zh := LocalizeText("", "email_code_subject", nil, "fallback")
+	if zh != "验证码" {
+		t.Errorf("zh subject = %q, want 验证码", zh)
+	}
+
+	missing := LocalizeText("en", "no_such_message_id", nil, "fallback")
+	if missing != "fallback" {
+		t.Errorf("missing message = %q, want fallback", missing)
 	}
 }
 

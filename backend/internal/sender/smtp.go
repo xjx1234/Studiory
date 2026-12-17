@@ -1,15 +1,20 @@
 package sender
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/smtp"
 	"strconv"
 	"strings"
 	"time"
+
+	pkgi18n "backend/pkg/i18n"
 )
 
 const (
@@ -84,9 +89,37 @@ func (p *SMTPProvider) Supports(ch Channel) bool { return ch == ChannelEmail }
 func (p *SMTPProvider) Send(ctx context.Context, msg Message) error {
 	// 剥离 \r\n 防止 SMTP 头注入（防御纵深，上游已做格式校验）
 	target := sanitizeHeader(msg.Target)
-	body := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: 验证码\r\n\r\n您的验证码是 %s，5 分钟内有效。\r\n",
-		p.from, target, msg.Code)
-	return p.deliver(ctx, target, []byte(body))
+	return p.deliver(ctx, target, p.buildMessage(target, msg))
+}
+
+// buildMessage 组装一条 RFC 5322 邮件。
+//
+//   - Subject 用 RFC 2047 的 Q 编码（mime.QEncoding）包裹非 ASCII 文本：裸 UTF-8
+//     标题不符合 RFC 5322，部分服务器会拒收或按本地编码乱码；
+//   - 声明 MIME-Version / Content-Type，并声明正文用 quoted-printable，
+//     避免长行超限与 8bit 传输问题；
+//   - 正文按 msg.Locale 渲染（模板在 locales 中），不再写死中文。
+func (p *SMTPProvider) buildMessage(target string, msg Message) []byte {
+	subject := pkgi18n.LocalizeText(msg.Locale, "email_code_subject", nil, "验证码")
+	text := pkgi18n.LocalizeText(msg.Locale, "email_code_body",
+		map[string]any{"Code": msg.Code}, "您的验证码是 "+msg.Code+"，5 分钟内有效。")
+
+	var buf bytes.Buffer
+	// From 来自服务端配置（风险极低），但同样剥掉 CR/LF：一个误配的换行
+	// 就足以注入额外邮件头。
+	fmt.Fprintf(&buf, "From: %s\r\n", sanitizeHeader(p.from))
+	fmt.Fprintf(&buf, "To: %s\r\n", target)
+	fmt.Fprintf(&buf, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", subject))
+	buf.WriteString("MIME-Version: 1.0\r\n")
+	buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+	buf.WriteString("Content-Transfer-Encoding: quoted-printable\r\n")
+	buf.WriteString("\r\n")
+
+	qp := quotedprintable.NewWriter(&buf)
+	// 正文以换行结尾：RFC 5322 要求最后一行有行结束符，QP writer 会统一转成 CRLF。
+	_, _ = qp.Write([]byte(text + "\n"))
+	_ = qp.Close()
+	return buf.Bytes()
 }
 
 func (p *SMTPProvider) deliver(ctx context.Context, to string, body []byte) error {

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
+	"mime/quotedprintable"
 	"net"
 	"strings"
 	"testing"
@@ -71,6 +73,70 @@ func startFakeSMTP(t *testing.T, advertiseSTARTTLS, silent bool) (string, int) {
 
 	addr := ln.Addr().(*net.TCPAddr)
 	return addr.IP.String(), addr.Port
+}
+
+// TestSMTPProvider_BuildMessageHeaders 固定邮件头契约：标题必须按 RFC 2047 编码，
+// 并声明 MIME 版本 / Content-Type / 传输编码。裸 UTF-8 标题不符合 RFC 5322，
+// 部分服务器会拒收或按本地编码显示成乱码。
+func TestSMTPProvider_BuildMessageHeaders(t *testing.T) {
+	p := NewSMTPProvider("smtp.example.com", 25, "", "", "no-reply@example.com")
+	raw := string(p.buildMessage("a@b.c", Message{Channel: ChannelEmail, Target: "a@b.c", Code: "123456"}))
+
+	if strings.Contains(raw, "Subject: 验证码") {
+		t.Error("Subject 仍然直接写入裸 UTF-8，未按 RFC 2047 编码")
+	}
+	if !strings.Contains(raw, "Subject: =?utf-8?") {
+		t.Errorf("Subject 缺少 RFC 2047 编码: %q", raw)
+	}
+	for _, header := range []string{
+		"MIME-Version: 1.0\r\n",
+		"Content-Type: text/plain; charset=UTF-8\r\n",
+		"Content-Transfer-Encoding: quoted-printable\r\n",
+	} {
+		if !strings.Contains(raw, header) {
+			t.Errorf("缺少邮件头 %q", strings.TrimSpace(header))
+		}
+	}
+
+	if body := decodedBody(t, raw); !strings.Contains(body, "123456") {
+		t.Errorf("正文缺少验证码: %q", body)
+	}
+}
+
+// TestSMTPProvider_RendersBodyByLocale 验证正文随请求语言切换，不再写死中文。
+func TestSMTPProvider_RendersBodyByLocale(t *testing.T) {
+	p := NewSMTPProvider("smtp.example.com", 25, "", "", "no-reply@example.com")
+
+	zh := string(p.buildMessage("a@b.c", Message{Channel: ChannelEmail, Target: "a@b.c", Code: "111111"}))
+	enRaw := string(p.buildMessage("a@b.c", Message{
+		Channel: ChannelEmail, Target: "a@b.c", Code: "654321", Locale: "en",
+	}))
+	// 纯 ASCII 标题不需要编码，保持可读即可。
+	if !strings.Contains(enRaw, "Subject: Verification code\r\n") {
+		t.Errorf("英文标题未生效: %q", enRaw)
+	}
+	en := decodedBody(t, enRaw)
+	if !strings.Contains(en, "654321") || !strings.Contains(en, "expires") {
+		t.Errorf("英文正文未生效: %q", en)
+	}
+	if zhBody := decodedBody(t, zh); !strings.Contains(zhBody, "验证码") {
+		t.Errorf("默认（中文）正文未生效: %q", zhBody)
+	}
+}
+
+// decodedBody 取出 quoted-printable 编码后的正文并解码。
+func decodedBody(t *testing.T, raw string) string {
+	t.Helper()
+
+	sep := strings.Index(raw, "\r\n\r\n")
+	if sep < 0 {
+		t.Fatalf("邮件缺少头/正文分隔: %q", raw)
+	}
+	decoded, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(raw[sep+4:])))
+	if err != nil {
+		t.Fatalf("decode quoted-printable body: %v", err)
+	}
+	return string(decoded)
 }
 
 // TestSMTPProvider_RequiresSTARTTLSForAuth 固定「配置了凭据就不允许明文提交」这条契约。

@@ -12,6 +12,7 @@ import (
 	"backend/internal/sender"
 	baseservice "backend/internal/service"
 	"backend/internal/service/domainerr"
+	pkgi18n "backend/pkg/i18n"
 	"backend/pkg/strutil"
 
 	"go.uber.org/zap"
@@ -225,6 +226,8 @@ func (s *AuthServiceImpl) SendCode(ctx context.Context, codeType, target, client
 			Channel: sender.Channel(codeType),
 			Target:  target,
 			Code:    code,
+			// 邮件正文按请求语言渲染（短信 Provider 忽略该字段）。
+			Locale: pkgi18n.LocaleFromContext(ctx),
 		}); err != nil {
 			s.observeCodeSend(codeType, codeOutcomeDispatchError)
 			s.LogInternal(ctx, "SendCode dispatch", err,

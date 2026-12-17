@@ -79,3 +79,12 @@ other = "Internal server error, please try again later"
 
 [err_service_unavailable]
 other = "Service temporarily unavailable, please try again later"
+
+# ── Email templates ────────────────────────────────────────────────────────────
+
+[email_code_subject]
+other = "Verification code"
+
+[email_code_body]
+other = "Your verification code is {{.Code}}. It expires in 5 minutes."
+

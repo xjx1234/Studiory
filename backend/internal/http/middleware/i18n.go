@@ -21,6 +21,11 @@ func I18n() gin.HandlerFunc {
 
 		localizer := pkgi18n.NewLocalizer(lang)
 		c.Set(pkgi18n.LocalizerKey, localizer)
+		// 同时把收敛后的标签放进 request context：HTTP 层之后的 service/邮件模板
+		// 需要它，但不能依赖 gin.Context。
+		c.Request = c.Request.WithContext(
+			pkgi18n.WithLocale(c.Request.Context(), pkgi18n.NormalizeLocale(lang)),
+		)
 		c.Next()
 	}
 }

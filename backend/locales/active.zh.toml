@@ -79,3 +79,12 @@ other = "服务器内部错误，请稍后重试"
 
 [err_service_unavailable]
 other = "服务暂时不可用，请稍后重试"
+
+# ── 邮件模板 ──────────────────────────────────────────────────────────────────
+
+[email_code_subject]
+other = "验证码"
+
+[email_code_body]
+other = "您的验证码是 {{.Code}}，5 分钟内有效。"
+

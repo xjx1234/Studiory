@@ -64,6 +64,19 @@
 - **ctx 取消立即打断阻塞读写**：`context.AfterFunc` 在取消时把连接 deadline 拉到当前时刻；
 - **有凭据时强制 STARTTLS**：`username` 非空但服务端未声明 STARTTLS 时直接报错，避免 `net/smtp` 明文提交邮箱密码。未配置凭据（内网中继）时允许明文，此时没有可泄漏的认证信息。
 
+### SMTPProvider 的邮件格式与语言
+
+- **标题按 RFC 2047 编码**：`Subject` 用 `mime.QEncoding.Encode("utf-8", ...)` 包裹，裸 UTF-8
+  非 ASCII 标题不符合 RFC 5322，部分服务器会拒收或按本地编码显示成乱码；
+- **声明 MIME 头**：`MIME-Version: 1.0`、`Content-Type: text/plain; charset=UTF-8`、
+  `Content-Transfer-Encoding: quoted-printable`，正文按 quoted-printable 编码（避免长行与 8bit 传输问题）；
+- **正文按请求语言渲染**：模板在 `backend/locales/active.{zh,en}.toml`（`email_code_subject` /
+  `email_code_body`），语言来自 `?lang=` 或 `Accept-Language`（I18n 中间件写入 request context），
+  缺省中文；短信 Provider 忽略 `Message.Locale`；
+- **仍是同步发送**：一次 `Send` = 一次 TCP + STARTTLS 握手，并在 HTTP 请求内等待。超时链保证
+  它不会拖垮 worker，但 SMTP 抖动仍会降低 `send-code` 的成功率；异步队列/Worker 是后续可选项，
+  未在本版本实现。
+
 ## 配置（SMTP，可选）
 
 `smtp.host` 为空则不启用 SMTP，回退到 mock。
