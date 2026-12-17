@@ -128,6 +128,29 @@ func TestUpdateProfile_NilInput(t *testing.T) {
 	}
 }
 
+func TestUpdateProfile_InvalidAvatarURLRejected(t *testing.T) {
+	id := uuid.New()
+	fakeRepo := testutil.NewFakeUserRepo()
+	fakeRepo.Users[id] = &repo.User{ID: id, Nickname: "n", Avatar: "https://example.com/old.png"}
+	svc := New(fakeRepo)
+
+	for _, bad := range []string{
+		"http://example.com/a.png",
+		"javascript:alert(1)",
+		"data:text/html,<script>",
+		"relative/path.png",
+		"https:///no-host.png",
+	} {
+		_, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Avatar: strPtr(bad)})
+		if !domainerr.IsCode(e, domainerr.CodeValidation) {
+			t.Errorf("avatar=%q: expected CodeValidation, got %+v", bad, e)
+		}
+	}
+	if fakeRepo.Users[id].Avatar != "https://example.com/old.png" {
+		t.Fatalf("rejected avatar mutated stored value to %q", fakeRepo.Users[id].Avatar)
+	}
+}
+
 func TestUpdateProfile_UserNotFound(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 

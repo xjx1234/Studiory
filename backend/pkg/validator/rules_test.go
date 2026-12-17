@@ -161,3 +161,54 @@ func TestValidation_PassesForValidRequest(t *testing.T) {
 		t.Errorf("expected valid request to pass validation, got: %v", err)
 	}
 }
+
+func TestAvatarURL_ValidAndInvalid(t *testing.T) {
+	v := engine(t)
+
+	valid := []string{
+		"",
+		"https://example.com/avatar.png",
+		"HTTPS://cdn.example.com:8443/u/1.jpg?v=2",
+	}
+	for _, raw := range valid {
+		if !IsValidAvatarURL(raw) {
+			t.Errorf("IsValidAvatarURL(%q) = false, want true", raw)
+		}
+		if raw != "" {
+			if err := v.Var(raw, "avatar_url"); err != nil {
+				t.Errorf("avatar_url(%q) returned error: %v", raw, err)
+			}
+		}
+	}
+
+	invalid := []string{
+		"http://example.com/avatar.png",
+		"javascript:alert(1)",
+		"data:image/png;base64,AAAA",
+		"/static/avatar.png",
+		"https:///missing-host.png",
+		"://broken",
+	}
+	for _, raw := range invalid {
+		if IsValidAvatarURL(raw) {
+			t.Errorf("IsValidAvatarURL(%q) = true, want false", raw)
+		}
+		if err := v.Var(raw, "avatar_url"); err == nil {
+			t.Errorf("avatar_url(%q) = nil, want validation error", raw)
+		}
+	}
+
+	type avatarReq struct {
+		Avatar string `json:"avatar" binding:"avatar_url"`
+	}
+	err := v.Struct(avatarReq{Avatar: "javascript:alert(1)"})
+	ve, ok := err.(govalidator.ValidationErrors)
+	if !ok {
+		t.Fatalf("expected ValidationErrors, got %T (%v)", err, err)
+	}
+	zh := TranslateErrors(ve, "zh")
+	en := TranslateErrors(ve, "en")
+	if zh["avatar"] == "" || en["avatar"] == "" || zh["avatar"] == en["avatar"] {
+		t.Fatalf("unexpected avatar translations: zh=%q en=%q", zh["avatar"], en["avatar"])
+	}
+}

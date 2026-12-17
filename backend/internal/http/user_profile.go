@@ -30,7 +30,7 @@ func NewUserProfileHandler(svc userservice.Service) *UserProfileHandler {
 // 与「显式传空串（清空该字段）」。
 type updateProfileReq struct {
 	Nickname *string `json:"nickname" binding:"omitempty,max=30"`
-	Avatar   *string `json:"avatar"   binding:"omitempty,max=500"`
+	Avatar   *string `json:"avatar"   binding:"omitempty,max=500,avatar_url"`
 }
 
 // GetProfile 获取当前登录用户的个人资料。

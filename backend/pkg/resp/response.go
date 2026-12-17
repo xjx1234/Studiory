@@ -40,15 +40,25 @@ func OK(c *gin.Context, data interface{}) {
 	})
 }
 
+// normalizeErr 把 nil *errcode.Error 兜底为 ErrInternal，并在请求超时时改写为 503。
+func normalizeErr(c *gin.Context, err *errcode.Error, rewriteTimeout bool) *errcode.Error {
+	if rewriteTimeout && c.Request != nil && errors.Is(c.Request.Context().Err(), context.DeadlineExceeded) {
+		return errcode.ErrServiceUnavailable
+	}
+	if err == nil {
+		return errcode.ErrInternal
+	}
+	return err
+}
+
 // Fail 返回业务错误响应，HTTP 状态码由 errcode.Error.HTTPStatus 决定，
 // 并终止后续 Handler（AbortWithStatusJSON）。
 //
+// 若传入 nil，兜底为 ErrInternal（500），避免意外解引用导致 panic；
 // 若请求 context 已超时，则统一改写为 503：此时底层错误（DB/Redis）只是超时的
 // 表现形式，按 500 返回会误导客户端与告警。
 func Fail(c *gin.Context, err *errcode.Error) {
-	if c.Request != nil && errors.Is(c.Request.Context().Err(), context.DeadlineExceeded) {
-		err = errcode.ErrServiceUnavailable
-	}
+	err = normalizeErr(c, err, true)
 
 	status := err.HTTPStatus
 	if status == 0 {
@@ -63,8 +73,10 @@ func Fail(c *gin.Context, err *errcode.Error) {
 }
 
 // FailWithMessage 返回带自定义文本消息的错误响应（不经过 i18n 翻译）。
-// 适合在业务层直接传入已格式化好的错误描述。
+// 适合在业务层直接传入已格式化好的错误描述；若 err 为 nil，兜底为 ErrInternal。
 func FailWithMessage(c *gin.Context, err *errcode.Error, msg string) {
+	err = normalizeErr(c, err, false)
+
 	status := err.HTTPStatus
 	if status == 0 {
 		status = http.StatusBadRequest
@@ -79,9 +91,7 @@ func FailWithMessage(c *gin.Context, err *errcode.Error, msg string) {
 
 // FailWithData 与 Fail 相同，但把附加信息放进 data（例如 /ready 的逐项探活结果）。
 func FailWithData(c *gin.Context, err *errcode.Error, data interface{}) {
-	if c.Request != nil && errors.Is(c.Request.Context().Err(), context.DeadlineExceeded) {
-		err = errcode.ErrServiceUnavailable
-	}
+	err = normalizeErr(c, err, true)
 
 	status := err.HTTPStatus
 	if status == 0 {

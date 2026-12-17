@@ -9,6 +9,7 @@ import (
 	"backend/internal/revocation"
 	baseservice "backend/internal/service"
 	"backend/internal/service/domainerr"
+	pkgvalidator "backend/pkg/validator"
 
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
@@ -103,6 +104,9 @@ func (s *userServiceImpl) UpdateProfile(ctx context.Context, userID string, in *
 	}
 	if in == nil {
 		return nil, domainerr.New(domainerr.CodeInvalidArgument, "nil profile input")
+	}
+	if in.Avatar != nil && !pkgvalidator.IsValidAvatarURL(*in.Avatar) {
+		return nil, domainerr.New(domainerr.CodeValidation, "invalid avatar url")
 	}
 
 	user, err := s.users.GetByID(ctx, id)

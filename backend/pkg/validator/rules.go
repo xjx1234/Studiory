@@ -1,7 +1,9 @@
 package validator
 
 import (
+	"net/url"
 	"regexp"
+	"strings"
 
 	"backend/pkg/strutil"
 
@@ -23,6 +25,7 @@ const maxPasswordBytes = 72
 func registerCustomRules(v *validator.Validate, zhTrans, enTrans ut.Translator) {
 	registerPhoneCN(v, zhTrans, enTrans)
 	registerPassword(v, zhTrans, enTrans)
+	registerAvatarURL(v, zhTrans, enTrans)
 }
 
 // phone_cn 校验中国大陆手机号（1[3-9]xxxxxxxxx）。
@@ -83,6 +86,46 @@ func registerPassword(v *validator.Validate, zhTrans, enTrans ut.Translator) {
 		},
 		func(ut ut.Translator, fe validator.FieldError) string {
 			t, _ := ut.T("strong_password", fe.Field())
+			return t
+		},
+	)
+}
+
+// IsValidAvatarURL 校验用户头像地址：允许空串（PATCH 显式清空头像）或带主机名的绝对 https URL。
+// 拒绝 javascript:/data:/http:/相对路径等输入，避免存储危险 scheme 或无效链接。
+func IsValidAvatarURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "https") && u.Host != "" && u.Hostname() != ""
+}
+
+// avatar_url 校验头像 URL：空串允许（用于清空），非空时必须是带主机名的绝对 https URL。
+func registerAvatarURL(v *validator.Validate, zhTrans, enTrans ut.Translator) {
+	_ = v.RegisterValidation("avatar_url", func(fl validator.FieldLevel) bool {
+		return IsValidAvatarURL(fl.Field().String())
+	})
+
+	_ = v.RegisterTranslation("avatar_url", zhTrans,
+		func(ut ut.Translator) error {
+			return ut.Add("avatar_url", "{0} 必须是有效的 https URL", true)
+		},
+		func(ut ut.Translator, fe validator.FieldError) string {
+			t, _ := ut.T("avatar_url", fe.Field())
+			return t
+		},
+	)
+
+	_ = v.RegisterTranslation("avatar_url", enTrans,
+		func(ut ut.Translator) error {
+			return ut.Add("avatar_url", "{0} must be a valid https URL", true)
+		},
+		func(ut ut.Translator, fe validator.FieldError) string {
+			t, _ := ut.T("avatar_url", fe.Field())
 			return t
 		},
 	)

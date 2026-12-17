@@ -24,6 +24,8 @@ import (
 	pkgvalidator "backend/pkg/validator"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestMain(m *testing.M) {
@@ -738,5 +740,77 @@ func TestResetPasswordHandler_ReportsRevocationStatus(t *testing.T) {
 		if result.SessionsRevoked == nil || *result.SessionsRevoked != revoked {
 			t.Fatalf("data=%s want sessions_revoked=%v", body.Data, revoked)
 		}
+	}
+}
+
+// TestNewRouter_UsesInjectedLogger 验证路由与 5xx 兜底日志都使用 Deps.Logger，
+// 不依赖全局 zap.L()，即使全局 logger 为 Nop 也能收到访问日志、告警与 failDomain 5xx 日志。
+func TestNewRouter_UsesInjectedLogger(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	injected := zap.New(core)
+
+	ts := newTestServices()
+	ts.user.getProfileFn = func(context.Context, string) (*userservice.ProfileResult, error) {
+		return nil, domainerr.New(domainerr.CodeInternal, "boom")
+	}
+
+	deps := &Deps{
+		Cfg:     &config.Config{AppEnv: "production", CORSAllowOrigins: []string{"*"}},
+		Logger:  injected,
+		Modules: newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		ReadyChecks: []ReadyCheck{
+			{Name: "noop", Check: func(context.Context) error { return nil }},
+		},
+	}
+
+	r, err := NewRouter(deps)
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+
+	w, body := doJSON(t, r, http.MethodGet, "/api/v1/user/profile", nil, authHeaders(repo.RoleUser)...)
+	assertStatusCode(t, w, body, http.StatusInternalServerError, errcode.ErrInternal.Code)
+
+	var sawTrustedProxyWarn, saw5xxError, sawAccessLog bool
+	for _, entry := range logs.All() {
+		switch {
+		case entry.Level == zap.WarnLevel && strings.Contains(entry.Message, "trusted_proxies"):
+			sawTrustedProxyWarn = true
+		case entry.Level == zap.ErrorLevel && strings.Contains(entry.Message, "5xx"):
+			saw5xxError = true
+		case entry.Level == zap.InfoLevel && entry.ContextMap()["path"] == "/api/v1/user/profile":
+			sawAccessLog = true
+		}
+	}
+	if !sawTrustedProxyWarn {
+		t.Errorf("expected trusted_proxies warning on Deps.Logger, got %+v", logs.All())
+	}
+	if !saw5xxError {
+		t.Errorf("expected failDomain 5xx error log on Deps.Logger, got %+v", logs.All())
+	}
+	if !sawAccessLog {
+		t.Errorf("expected ginzap access log on Deps.Logger, got %+v", logs.All())
+	}
+
+	// 未注入 Logger 时回退到 zap.NewNop()，不再读取全局 zap.L()（即使全局被替换也能隔离）。
+	globalCore, globalLogs := observer.New(zap.InfoLevel)
+	undo := zap.ReplaceGlobals(zap.New(globalCore))
+	defer undo()
+
+	noLoggerDeps := &Deps{
+		Cfg:     &config.Config{AppEnv: "production", CORSAllowOrigins: []string{"*"}},
+		Modules: newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		ReadyChecks: []ReadyCheck{
+			{Name: "noop", Check: func(context.Context) error { return nil }},
+		},
+	}
+	rNoLogger, err := NewRouter(noLoggerDeps)
+	if err != nil {
+		t.Fatalf("NewRouter(nil Logger) error = %v", err)
+	}
+	w, body = doJSON(t, rNoLogger, http.MethodGet, "/api/v1/user/profile", nil, authHeaders(repo.RoleUser)...)
+	assertStatusCode(t, w, body, http.StatusInternalServerError, errcode.ErrInternal.Code)
+	if globalLogs.Len() != 0 {
+		t.Errorf("expected no logs on global zap.L() when Deps.Logger is nil, got %+v", globalLogs.All())
 	}
 }

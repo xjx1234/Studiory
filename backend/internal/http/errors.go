@@ -75,6 +75,28 @@ var (
 	errChannelUnavailable = errcode.ErrBadRequest.WithMessage("err_code_channel_unavailable")
 )
 
+const contextKeyLogger = "http:logger"
+
+// injectRequestLogger 把路由层选定的 *zap.Logger 注入 Gin Context，
+// 供 failDomain 等包内错误出口复用，彻底消除对全局 zap.L() 的依赖。
+func injectRequestLogger(logger *zap.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Set(contextKeyLogger, logger)
+		c.Next()
+	}
+}
+
+func requestLogger(c *gin.Context) *zap.Logger {
+	if c != nil {
+		if raw, ok := c.Get(contextKeyLogger); ok {
+			if l, ok := raw.(*zap.Logger); ok && l != nil {
+				return l
+			}
+		}
+	}
+	return zap.NewNop()
+}
+
 // failDomain 是已迁移模块的统一错误出口。
 // resp.Fail 仍负责请求超时改写 503 与 i18n 翻译。
 //
@@ -92,7 +114,7 @@ func failDomain(c *gin.Context, err error) {
 			)
 		}
 		fields = append(fields, zap.Int("biz_code", e.Code), zap.Error(err))
-		zap.L().Error("请求以 5xx 结束：domainerr 未映射或内部错误", fields...)
+		requestLogger(c).Error("请求以 5xx 结束：domainerr 未映射或内部错误", fields...)
 	}
 	resp.Fail(c, e)
 }

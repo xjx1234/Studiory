@@ -400,7 +400,7 @@ components:
           type: string
           maxLength: 500
           nullable: true
-          description: 传空串表示清空头像；省略则保持原值
+          description: 须为 https URL（带主机名）；传空串表示清空头像；省略则保持原值
 
     ChangePasswordReq:
       type: object

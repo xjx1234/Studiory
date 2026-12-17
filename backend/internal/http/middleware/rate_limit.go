@@ -172,7 +172,7 @@ func newLimiterStore(rdb redis.UniversalClient, redisKeyPrefix, scope string, op
 
 	logger := opts.logger
 	if logger == nil {
-		logger = zap.L()
+		logger = zap.NewNop()
 	}
 
 	if opts.strict {

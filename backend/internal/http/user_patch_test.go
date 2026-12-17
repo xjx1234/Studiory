@@ -132,3 +132,49 @@ func TestUpdateProfile_ExplicitEmptyAvatar(t *testing.T) {
 		t.Fatalf("nickname 未提供却被传成 %q", *got.Nickname)
 	}
 }
+
+// TestUpdateProfile_AvatarURLValidation 校验 PATCH /api/v1/user/profile 的 avatar scheme：
+// 允许绝对 https URL 与显式空串；拒绝 http/javascript/data/相对路径/缺主机名。
+func TestUpdateProfile_AvatarURLValidation(t *testing.T) {
+	t.Run("accepts valid https url", func(t *testing.T) {
+		r, ts := newTestServer(t)
+		var got *userservice.UpdateProfileInput
+		ts.user.updateProfileFn = func(_ context.Context, userID string, in *userservice.UpdateProfileInput) (*userservice.ProfileResult, error) {
+			got = in
+			p := defaultProfile(userID)
+			p.Avatar = *in.Avatar
+			return p, nil
+		}
+
+		w, body := doJSON(t, r, http.MethodPatch, "/api/v1/user/profile",
+			map[string]any{"avatar": "https://cdn.example.com/a.png"}, authHeaders(repo.RoleUser)...)
+		assertStatusCode(t, w, body, http.StatusOK, 0)
+		if got == nil || got.Avatar == nil || *got.Avatar != "https://cdn.example.com/a.png" {
+			t.Fatalf("unexpected avatar input: %+v", got)
+		}
+	})
+
+	for _, bad := range []string{
+		"http://example.com/a.png",
+		"javascript:alert(1)",
+		"data:image/png;base64,AAA=",
+		"/avatars/a.png",
+		"https:///a.png",
+	} {
+		t.Run("rejects "+bad, func(t *testing.T) {
+			r, ts := newTestServer(t)
+			called := false
+			ts.user.updateProfileFn = func(_ context.Context, userID string, _ *userservice.UpdateProfileInput) (*userservice.ProfileResult, error) {
+				called = true
+				return defaultProfile(userID), nil
+			}
+
+			w, body := doJSON(t, r, http.MethodPatch, "/api/v1/user/profile",
+				map[string]any{"avatar": bad}, authHeaders(repo.RoleUser)...)
+			assertStatusCode(t, w, body, http.StatusBadRequest, errcode.ErrValidation.Code)
+			if called {
+				t.Fatalf("invalid avatar %q reached service layer", bad)
+			}
+		})
+	}
+}

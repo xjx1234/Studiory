@@ -33,6 +33,11 @@ func NewRouter(deps *Deps) (*gin.Engine, error) {
 		return nil, err
 	}
 
+	logger := deps.Logger
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+
 	r := gin.New()
 	// Gin 出厂默认信任所有代理（0.0.0.0/0），客户端只要带上 X-Forwarded-For 就能自定义
 	// 限流分桶键，IP 限流形同虚设。这里改成按配置收紧：trusted_proxies 为空时不信任任何
@@ -41,11 +46,12 @@ func NewRouter(deps *Deps) (*gin.Engine, error) {
 		return nil, fmt.Errorf("invalid server.trusted_proxies: %w", err)
 	}
 	if deps.Cfg.IsProd() && len(deps.Cfg.ServerTrustedProxies) == 0 {
-		zap.L().Warn("server.trusted_proxies 为空：忽略 X-Forwarded-For，限流按 TCP 对端地址计数；" +
+		logger.Warn("server.trusted_proxies 为空：忽略 X-Forwarded-For，限流按 TCP 对端地址计数；" +
 			"若部署在反向代理/LB 之后，所有用户会共享同一个 IP 限流桶，请配置代理网段")
 	}
 
 	r.Use(middleware.RequestID())
+	r.Use(injectRequestLogger(logger))
 	// 追踪紧跟 RequestID：span 必须早于访问日志与业务中间件建立，
 	// AccessLogFields 与 service 日志才能从 ctx 读到 trace_id/span_id。
 	if deps.TracingMiddleware != nil {
@@ -56,13 +62,13 @@ func NewRouter(deps *Deps) (*gin.Engine, error) {
 	}
 	r.Use(middleware.SecurityHeaders(deps.Cfg.IsProd()))
 	r.Use(middleware.I18n())
-	r.Use(ginzap.GinzapWithConfig(zap.L(), &ginzap.Config{
+	r.Use(ginzap.GinzapWithConfig(logger, &ginzap.Config{
 		TimeFormat:   time.RFC3339,
 		UTC:          true,
 		DefaultLevel: zapcore.InfoLevel,
 		Context:      middleware.AccessLogFields,
 	}))
-	r.Use(ginzap.RecoveryWithZap(zap.L(), true))
+	r.Use(ginzap.RecoveryWithZap(logger, true))
 	r.Use(middleware.Safe())
 	// 请求级超时：ctx 透传给 CORS/限流/Auth 以及 handler 内的 DB/Redis 调用。
 	// 放在访问日志与 Recovery 之内、业务中间件之外——这样 503 仍会被 ginzap 记录为最终状态码，
