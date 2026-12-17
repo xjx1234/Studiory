@@ -55,19 +55,25 @@ func (s *AuthServiceImpl) Refresh(ctx context.Context, refreshToken string) (*au
 	}
 
 	// 校验账号当前状态：被禁用的用户即使持有有效 refresh token 也不能换取新 token。
-	if uid, err := baseservice.ParseUUIDError(claims.UserID); err == nil {
-		user, lookupErr := s.users.GetByID(ctx, uid)
-		switch {
-		case lookupErr == nil:
-			if user.Status == repo.StatusDisabled {
-				return nil, domainerr.New(domainerr.CodeAccountDisabled, "account disabled")
-			}
-		case errors.Is(lookupErr, repo.ErrNotFound):
-			return nil, domainerr.Wrap(domainerr.CodeInvalidToken, "refresh token user missing", lookupErr)
-		default:
-			s.LogInternal(ctx, "Refresh lookup user", lookupErr, baseservice.UserIDField(claims.UserID))
-			return nil, domainerr.Wrap(domainerr.CodeInternal, "refresh: lookup user", lookupErr)
+	//
+	// fail-closed：uid 声明不是合法 UUID 时直接拒绝。以前写成 `if err == nil {...}`，
+	// 非标准 uid 会静默跳过禁用/存在性检查继续签发新票——签名合法但声明异常，
+	// 只能说明 token 不是本系统正常签发的，不能假设账号状态可信。
+	uid, err := baseservice.ParseUUIDError(claims.UserID)
+	if err != nil {
+		return nil, domainerr.Wrap(domainerr.CodeInvalidToken, "refresh token user id invalid", err)
+	}
+	user, lookupErr := s.users.GetByID(ctx, uid)
+	switch {
+	case lookupErr == nil:
+		if user.Status == repo.StatusDisabled {
+			return nil, domainerr.New(domainerr.CodeAccountDisabled, "account disabled")
 		}
+	case errors.Is(lookupErr, repo.ErrNotFound):
+		return nil, domainerr.Wrap(domainerr.CodeInvalidToken, "refresh token user missing", lookupErr)
+	default:
+		s.LogInternal(ctx, "Refresh lookup user", lookupErr, baseservice.UserIDField(claims.UserID))
+		return nil, domainerr.Wrap(domainerr.CodeInternal, "refresh: lookup user", lookupErr)
 	}
 
 	sessionID := claims.SessionID

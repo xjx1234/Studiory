@@ -188,6 +188,24 @@ func TestRefresh_DisabledUser(t *testing.T) {
 	}
 }
 
+// TestRefresh_NonUUIDUserIDRejected 是 fail-closed 回归：签名合法但 uid 声明不是
+// UUID 的 refresh token 无法做禁用/存在性检查，必须直接拒绝，不能跳过检查继续签发。
+func TestRefresh_NonUUIDUserIDRejected(t *testing.T) {
+	_, rdb := newTestRDB(t)
+	users := testutil.NewFakeUserRepo()
+	issuer := testTokenIssuer()
+	svc := New(users, NewRedisCacheStore(rdb), WithTokenIssuer(issuer)).(*AuthServiceImpl)
+
+	pair, err := issuer.IssueTokenPair("not-a-uuid", repo.RoleUser, "sess-1")
+	if err != nil {
+		t.Fatalf("issue token pair: %v", err)
+	}
+
+	if _, e := svc.Refresh(context.Background(), pair.RefreshToken); !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
+		t.Fatalf("expected ErrInvalidToken, got %+v", e)
+	}
+}
+
 // TestRefresh_ReplayRejected 验证同一 refresh token 二次刷新被 SetNX 拒绝。
 func TestRefresh_ReplayRejected(t *testing.T) {
 	svc, _, refreshToken := tokenTestSvc(t)
