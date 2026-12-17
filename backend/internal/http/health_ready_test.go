@@ -31,9 +31,8 @@ func newReadyRouter(t *testing.T, checks []ReadyCheck) *gin.Engine {
 			CORSAllowOrigins:   []string{"*"},
 			RateLimitPerMinute: 1000,
 		},
-		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(newTestServices(), fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
-		ReadyChecks:         checks,
+		Modules:     newTestModules(newTestServices(), fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		ReadyChecks: checks,
 	}
 
 	r, err := NewRouter(deps)

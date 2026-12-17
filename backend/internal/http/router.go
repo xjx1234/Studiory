@@ -22,11 +22,12 @@ const sendCodeRoute = "/api/v1/auth/send-code"
 
 // NewRouter 构建 Gin 路由：先挂全局中间件，再逐个注册 deps.Modules。
 //
-// 中间件顺序：RequestID → Tracing(可选) → Metrics(可选) → … → Safe → Timeout → CORS → RateLimit(IP)
+// 中间件顺序：RequestID → Tracing(可选) → Metrics(可选) → … → Safe → Timeout → CORS
 // CORS 必须在限流之前：429/503 也是浏览器要读的响应，缺了 Access-Control-Allow-Origin
 // 前端只会看到 CORS 报错，看不到「请求过于频繁」或「服务不可用」。
-// 预检 OPTIONS 由 CORS 直接 204 结束，不会被计入 IP 限流。
-// 已鉴权路由由各模块自行挂载 Auth / UserRateLimit，见 module.go。
+// 预检 OPTIONS 由 CORS 直接 204 结束，不会被计入任何路由级限流。
+// 限流不再全局挂载：/health、/ready、/metrics 不限流；公开模块/路由自行挂载 PublicRateLimit(IP)，
+// 已鉴权模块自行挂载 Auth + UserRateLimit(user_id)，详见 module.go。
 func NewRouter(deps *Deps) (*gin.Engine, error) {
 	if err := validateDeps(deps); err != nil {
 		return nil, err
@@ -69,12 +70,11 @@ func NewRouter(deps *Deps) (*gin.Engine, error) {
 	// send-code 单独放宽预算：它同步外呼 SMTP/短信，全局 5s 装不下内层超时之和。
 	r.Use(middleware.Timeout(deps.Cfg.ServerRequestTimeout,
 		middleware.RouteBudget{Path: sendCodeRoute, Budget: deps.Cfg.SendCodeRequestBudget()}))
-	// CORS 先于限流：让 429/503 也带上跨域头；预检在这里直接结束，不占用限流配额。
+	// CORS 先于模块路由级限流：让 429/503 也带上跨域头；预检在这里直接结束，不占用限流配额。
 	r.Use(middleware.CORS(middleware.CORSOptions{
 		AllowOrigins:     deps.Cfg.CORSAllowOrigins,
 		AllowCredentials: deps.Cfg.CORSAllowCredentials,
 	}))
-	r.Use(deps.RateLimitMiddleware)
 
 	registerHealthRoutes(r, deps)
 
@@ -104,9 +104,6 @@ func validateDeps(deps *Deps) error {
 	}
 	if deps.Cfg == nil {
 		return errors.New("cfg is required")
-	}
-	if deps.RateLimitMiddleware == nil {
-		return errors.New("RateLimitMiddleware is required")
 	}
 	if len(deps.ReadyChecks) == 0 {
 		return errors.New("ReadyChecks is required")

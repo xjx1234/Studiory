@@ -255,7 +255,7 @@ Redis 键说明见 [redis-keys.md](redis-keys.md) 第 2、7 节。
 
 ## 中间件顺序
 
-`RequestID` → `Tracing(可选)` → `Metrics` → `SecurityHeaders` → `I18n` → `Zap` → `Recovery` → `Safe` → `Timeout` → `CORS` → `RateLimit(IP)` → 路由级 `Auth` → `RateLimit(user_id)` → `RequireRole`。
+`RequestID` → `Tracing(可选)` → `Metrics` → `SecurityHeaders` → `I18n` → `Zap` → `Recovery` → `Safe` → `Timeout` → `CORS` → 路由分组限流（公开分组 `PublicRateLimit(IP)`，敏感认证路由再叠加 `AuthRateLimit(IP)`；已鉴权分组 `Auth` → `RateLimitByUser(user_id)` → `RequireRoleDB`）。
 
 `Tracing` 只在 `tracing.enabled=true` 时挂载，位置紧跟 `RequestID`：span 必须先于访问日志与业务中间件建立，
 日志才能从 ctx 读到 `trace_id`/`span_id`（见 [tracing.md](tracing.md)）。
@@ -284,7 +284,7 @@ type Module interface {
 
 // internal/app/app.go
 Modules: []internalhttp.Module{
-	internalhttp.AuthModule{Svc: authSvc, AuthRateLimit: authRateLimit},
+	internalhttp.AuthModule{Svc: authSvc, PublicRateLimit: publicRateLimit, AuthRateLimit: authRateLimit},
 	internalhttp.UserModule{Svc: userSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 	internalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 	internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit},

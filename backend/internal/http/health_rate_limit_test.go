@@ -13,21 +13,23 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// newRedisBackedTestRouter 复刻生产链路：全局限流走 Redis store，/ready 里也有 Redis 探活。
+// newRedisBackedTestRouter 复刻生产链路：公开分组与鉴权分组均走 Redis store，/ready 里也有 Redis 探活。
 //
 // 这是 internal/app 那个 Docker 集成用例（TestNew_StartupHealthCheckAndShutdown）的
 // 无网络版本——它保证了「Redis 掉线时 /ready 报 503」这条断言在本机 go test 下也能跑。
 func newRedisBackedTestRouter(t *testing.T, rdb *redis.Client) *gin.Engine {
 	t.Helper()
 
+	publicRL := middleware.RateLimit(1000, rdb, "test")
+	userRL := middleware.RateLimitByUser(1000, rdb, "test")
+	authRL := middleware.AuthRateLimit(1000, rdb, "test")
 	deps := &Deps{
 		Cfg: &config.Config{
 			AppEnv:             "test",
 			CORSAllowOrigins:   []string{"*"},
 			RateLimitPerMinute: 1000,
 		},
-		RateLimitMiddleware: middleware.RateLimit(1000, rdb, "test"),
-		Modules:             newTestModules(newTestServices(), fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Modules: newTestModulesWithRateLimits(newTestServices(), fakeAuthMiddleware, publicRL, authRL, userRL),
 		ReadyChecks: []ReadyCheck{
 			{Name: "PostgreSQL", Check: func(context.Context) error { return nil }},
 			{Name: "Redis", Check: func(ctx context.Context) error { return rdb.Ping(ctx).Err() }},

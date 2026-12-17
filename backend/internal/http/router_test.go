@@ -82,9 +82,8 @@ func newTestServer(t *testing.T) (*gin.Engine, *testServer) {
 	ts := newTestServices()
 
 	deps := &Deps{
-		Cfg:                 &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}},
-		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Cfg:     &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}},
+		Modules: newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		ReadyChecks: []ReadyCheck{
 			{Name: "noop", Check: func(context.Context) error { return nil }},
 		},
@@ -551,9 +550,8 @@ func newMetricsTestServer(t *testing.T, token string) *gin.Engine {
 	t.Helper()
 	ts := newTestServices()
 	deps := &Deps{
-		Cfg:                 &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}, MetricsToken: token},
-		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Cfg:     &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}, MetricsToken: token},
+		Modules: newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		MetricsHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("# metrics ok\n"))
@@ -626,18 +624,22 @@ func TestMetrics_NoTokenConfigured(t *testing.T) {
 	}
 }
 
-// TestAuthModule_AppliesAuthRateLimit 登录/注册必须挂专用限流（缺失直接报错），
-// 而 send-code 不应占用这个更严的桶。
+// TestAuthModule_AppliesAuthRateLimit 登录/注册/重置密码必须同时受分组公开限流与专用限流保护（任一缺失直接报错），
+// 而 send-code 只走公开桶，不应占用更严的 auth 专用桶。
 func TestAuthModule_AppliesAuthRateLimit(t *testing.T) {
 	svc := &fakeAuthService{}
+	pass := func(c *gin.Context) { c.Next() }
 
-	if err := (AuthModule{Svc: svc}).Register(gin.New().Group("/api/v1")); err == nil {
+	if err := (AuthModule{Svc: svc, AuthRateLimit: pass}).Register(gin.New().Group("/api/v1")); err == nil {
+		t.Fatal("expected Register to fail when PublicRateLimit is nil")
+	}
+	if err := (AuthModule{Svc: svc, PublicRateLimit: pass}).Register(gin.New().Group("/api/v1")); err == nil {
 		t.Fatal("expected Register to fail when AuthRateLimit is nil")
 	}
 
 	blocked := func(c *gin.Context) { c.AbortWithStatus(http.StatusTooManyRequests) }
 	r := gin.New()
-	if err := (AuthModule{Svc: svc, AuthRateLimit: blocked}).Register(r.Group("/api/v1")); err != nil {
+	if err := (AuthModule{Svc: svc, PublicRateLimit: pass, AuthRateLimit: blocked}).Register(r.Group("/api/v1")); err != nil {
 		t.Fatalf("register module: %v", err)
 	}
 
@@ -654,6 +656,9 @@ func TestAuthModule_AppliesAuthRateLimit(t *testing.T) {
 	}
 	if code := do("/api/v1/auth/register"); code != http.StatusTooManyRequests {
 		t.Fatalf("register must be blocked by auth limiter, got %d", code)
+	}
+	if code := do("/api/v1/auth/reset-password"); code != http.StatusTooManyRequests {
+		t.Fatalf("reset-password must be blocked by auth limiter, got %d", code)
 	}
 	if code := do("/api/v1/auth/send-code"); code == http.StatusTooManyRequests {
 		t.Fatal("send-code must not use the auth bucket")

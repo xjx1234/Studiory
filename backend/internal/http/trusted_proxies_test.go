@@ -80,9 +80,11 @@ func TestTrustedProxiesControlsXFF(t *testing.T) {
 	})
 }
 
-// newTrustedProxiesDeps 按 perMinute=1 装配真实 IP 限流中间件（memory store，无外部依赖）：
+// newTrustedProxiesDeps 按 perMinute=1 装配真实公开 IP 限流中间件（memory store，无外部依赖）：
 // 桶是否被 XFF 换掉，一次请求之后就能从状态码上读出来。
 func newTrustedProxiesDeps(proxies []string) *Deps {
+	noop := func(c *gin.Context) { c.Next() }
+	publicRL := middleware.RateLimit(1, nil, "tp-test")
 	return &Deps{
 		Cfg: &config.Config{
 			AppEnv:               "test",
@@ -91,8 +93,7 @@ func newTrustedProxiesDeps(proxies []string) *Deps {
 			ServerTrustedProxies: proxies,
 			RedisKeyPrefix:       "tp-test",
 		},
-		RateLimitMiddleware: middleware.RateLimit(1, nil, "tp-test"),
-		Modules:             newTestModules(newTestServices(), fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Modules: newTestModulesWithRateLimits(newTestServices(), fakeAuthMiddleware, publicRL, noop, noop),
 		ReadyChecks: []ReadyCheck{
 			{Name: "noop", Check: func(context.Context) error { return nil }},
 		},

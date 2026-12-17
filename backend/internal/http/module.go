@@ -28,12 +28,14 @@ type Module interface {
 	Register(v1 *gin.RouterGroup) error
 }
 
-// AuthModule 注册 /auth（注册、登录、刷新、登出），无需鉴权。
+// AuthModule 注册 /auth（注册、登录、刷新、登出），无需鉴权，按路由分组显式限流。
 type AuthModule struct {
 	Svc authservice.Service
-	// AuthRateLimit 是登录/注册专用限流（按 IP，独立于公开桶，登录与注册共用额度）。
-	// 这两个端点每次请求都要做一次 bcrypt，必须比公共限流更严；为 nil 时直接报错，
-	// 避免忘记接线后悄悄退化成公共桶。
+	// PublicRateLimit 是公开路由级 IP 限流，挂在 /auth 分组上（覆盖 send-code/refresh/logout 及敏感入口外层）。
+	PublicRateLimit gin.HandlerFunc
+	// AuthRateLimit 是登录/注册/重置密码专用限流（按 IP，独立于公开桶，在 PublicRateLimit 之后叠加）。
+	// 这些端点涉及 bcrypt / 敏感账号变更，必须比公共限流更严；任一限流中间件为 nil 时直接报错，
+	// 避免忘记接线后悄悄退化成无保护或仅公共桶。
 	AuthRateLimit gin.HandlerFunc
 }
 
@@ -43,11 +45,14 @@ func (m AuthModule) Register(v1 *gin.RouterGroup) error {
 	if m.Svc == nil {
 		return errors.New("AuthService is required")
 	}
+	if m.PublicRateLimit == nil {
+		return errors.New("AuthModule: PublicRateLimit middleware is required")
+	}
 	if m.AuthRateLimit == nil {
 		return errors.New("AuthModule: AuthRateLimit middleware is required")
 	}
 	h := NewAuthHandler(m.Svc)
-	g := v1.Group("/auth")
+	g := v1.Group("/auth", m.PublicRateLimit)
 	g.POST("/register", m.AuthRateLimit, h.Register)
 	g.POST("/login", m.AuthRateLimit, h.Login)
 	g.POST("/send-code", h.SendCode)

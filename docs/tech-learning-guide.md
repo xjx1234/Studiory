@@ -51,12 +51,11 @@ type Deps struct {
     Cfg    *config.Config
     Logger *zap.Logger
 
-    RateLimitMiddleware gin.HandlerFunc  // 全局 IP 限流
     MetricsMiddleware   gin.HandlerFunc  // 可选
     MetricsHandler      http.Handler     // 可选
     ReadyChecks         []ReadyCheck
 
-    Modules []Module  // /api/v1 下的业务路由模块
+    Modules []Module  // /api/v1 下的业务路由模块（各模块自带路由级鉴权与限流）
 }
 
 // internal/http/module.go
@@ -102,11 +101,10 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 
     // 5. 组装 Deps（全局依赖 + 模块列表）
     deps := &internalhttp.Deps{
-        Cfg:                 cfg,
-        Logger:              logger,
-        RateLimitMiddleware: middleware.RateLimit(...),
+        Cfg:    cfg,
+        Logger: logger,
         Modules: []internalhttp.Module{
-            internalhttp.AuthModule{Svc: authSvc},
+            internalhttp.AuthModule{Svc: authSvc, PublicRateLimit: publicRateLimit, AuthRateLimit: authRateLimit},
             // ... 其余模块
         },
     }
@@ -595,18 +593,20 @@ return count
   ├── Ginzap              ← 结构化访问日志（request_id + user_id）
   ├── Recovery            ← panic 恢复
   ├── Safe                ← Body 2MB 上限（MaxBytesReader）；Bind 已写响应时只做兜底，不二次写
-  ├── CORS                ← 跨域；先于限流，保证 429/503 也带 ACAO，预检 204 不计配额
-  ├── RateLimit(IP)       ← 公开路由按客户端 IP 限流（IP 只在 TCP 对端属于 trusted_proxies 时才取 XFF）
+  ├── CORS                ← 跨域；先于路由级限流，保证 429/503 也带 ACAO，预检 204 不计配额
   │
   └── [路由分组]
-        ├── /api/v1/auth/*        ← 无需鉴权
-        ├── /api/v1/user/*        ← Auth + RateLimitByUser
-        └── /api/v1/admin/*       ← Auth + RateLimitByUser + RequireRole(admin)
+        ├── /health, /ready, /metrics ← 不挂载限流
+        ├── /api/v1/auth/*            ← PublicRateLimit(IP)（登录/注册/重置密码再叠加 AuthRateLimit）
+        ├── /api/v1/user/*            ← Auth + RateLimitByUser
+        └── /api/v1/admin/*           ← Auth + RateLimitByUser + RequireRoleDB(admin)
 ```
 
-**限流分层**（`internal/http/middleware/rate_limit.go`）：
-- `RateLimit(IP)`：跳过 `/api/v1/user`、`/api/v1/admin`（避免同 NAT 误伤），也跳过 `/health`、`/ready`、`/metrics`（探针与监控端点不能被 429 或限流层自身的依赖故障干扰）
-- `RateLimitByUser(user_id)`：挂在 Auth 中间件之后，按用户 ID 独立计数
+**限流分层**（`internal/http/middleware/rate_limit.go` + `internal/http/module.go`）：
+- 按路由分组显式选择限流策略，不使用全局路径前缀跳过名单：
+  - `/health`、`/ready`、`/metrics` 直接挂在 root 上，不挂任何限流中间件（探针与监控端点不能被 429 或限流层自身的依赖故障干扰）
+  - 公开路由分组（如 `/api/v1/auth/*`）显式挂载 `RateLimit(IP)`；其中登录/注册/重置密码额外叠加 `AuthRateLimit(IP)`
+  - 已鉴权路由分组（如 `/api/v1/user/*`、`/api/v1/admin/*`、新增 `/api/v1/orders/*`）挂 `Auth + RateLimitByUser(user_id)`，不消费公开 IP 额度，避免同 NAT 误伤
 - Redis 不可用时回退到内存 store
 - store 报错时返回统一 JSON 信封 `503 / code 50002`：limiter 库默认的 `OnError` 会 panic，被 Recovery 兜成"500 + 空 body"，客户端无法解析（见 `WithErrorHandler`）
 

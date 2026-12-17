@@ -220,25 +220,26 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 	todoSvc := todoservice.New(storage.Todos(), todoservice.WithLogger(logger))
 
 	authMiddleware := middleware.Auth(tokenIssuer, sessionStore, cfg.AuthRedisFailOpen, logger)
+	publicRateLimit := middleware.RateLimit(cfg.RateLimitPerMinute, rdb, cfg.RedisKeyPrefix, rateLimitOpts...)
 	userRateLimit := middleware.RateLimitByUser(cfg.RateLimitUserPerMinute, rdb, cfg.RedisKeyPrefix, rateLimitOpts...)
-	// 登录/注册单独限流：这两个端点每次请求都要做一次 bcrypt（cost 12），
-	// 公共桶的 60–120/min/IP 挡不住撞库与 CPU 放大，因此设更小的独立配额。
+	// 登录/注册/重置密码单独限流：公共桶（60–120/min/IP）挡不住撞库与 bcrypt CPU 放大，
+	// 因此在 AuthModule 的分组级 IP 限流之外再叠加更小的独立配额。
 	authRateLimit := middleware.AuthRateLimit(cfg.AuthRateLimitPerMinuteOrDefault(), rdb, cfg.RedisKeyPrefix, rateLimitOpts...)
 
 	deps := &internalhttp.Deps{
-		Cfg:                 cfg,
-		Logger:              logger,
-		RateLimitMiddleware: middleware.RateLimit(cfg.RateLimitPerMinute, rdb, cfg.RedisKeyPrefix, rateLimitOpts...),
-		MetricsMiddleware:   metricsMiddleware,
-		MetricsHandler:      metricsHandler,
-		TracingMiddleware:   tel.HTTPMiddleware(),
+		Cfg:               cfg,
+		Logger:            logger,
+		MetricsMiddleware: metricsMiddleware,
+		MetricsHandler:    metricsHandler,
+		TracingMiddleware: tel.HTTPMiddleware(),
 		ReadyChecks: []internalhttp.ReadyCheck{
 			{Name: cfg.DBDriver, Check: databaseReadyCheck(storage)},
 			{Name: "Redis", Check: redisReadyCheck(rdb)},
 		},
 		// 每新增一个业务模块，只需在此追加一项，router 与 Deps 无需改动。
+		// 限流策略由各模块按路由分组显式声明：公开模块传 publicRateLimit，鉴权模块传 authMiddleware + userRateLimit。
 		Modules: []internalhttp.Module{
-			internalhttp.AuthModule{Svc: authSvc, AuthRateLimit: authRateLimit},
+			internalhttp.AuthModule{Svc: authSvc, PublicRateLimit: publicRateLimit, AuthRateLimit: authRateLimit},
 			internalhttp.UserModule{Svc: userSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 			internalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 			internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit, RoleLookup: adminSvc.Authorize},

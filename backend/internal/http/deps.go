@@ -27,9 +27,7 @@ type Deps struct {
 	Cfg    *config.Config
 	Logger *zap.Logger
 
-	// RateLimitMiddleware 是全局 IP 限流，挂在所有路由上（含未鉴权的 /auth）。
-	RateLimitMiddleware gin.HandlerFunc
-	ReadyChecks         []ReadyCheck
+	ReadyChecks []ReadyCheck
 
 	// MetricsMiddleware / MetricsHandler 为可选项（metrics.enabled=false 时为 nil）。
 	// 由 app 层装配：handler 不直接持有基础设施，仅挂载 Prometheus 暴露端点。

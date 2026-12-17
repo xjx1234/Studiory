@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"backend/internal/http/middleware"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -24,7 +22,6 @@ func TestCORSPrecedesRateLimit(t *testing.T) {
 	deps.Cfg.CORSAllowOrigins = []string{origin}
 	deps.Cfg.CORSAllowCredentials = true
 	deps.Cfg.RedisKeyPrefix = "cors-order"
-	deps.RateLimitMiddleware = middleware.RateLimit(1, nil, "cors-order")
 
 	r, err := NewRouter(deps)
 	if err != nil {

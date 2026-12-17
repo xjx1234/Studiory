@@ -16,44 +16,58 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func TestRateLimitByIP_SkipsUserScopedPaths(t *testing.T) {
+func TestRateLimitByIP_AppliesToMountedGroupOnly(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var hits int
 	r := gin.New()
-	r.Use(RateLimit(2, nil, "test"))
-	r.GET("/api/v1/auth/ping", func(c *gin.Context) {
+	r.GET("/health", func(c *gin.Context) {
 		hits++
 		c.Status(http.StatusOK)
 	})
-	r.GET("/api/v1/user/profile", func(c *gin.Context) {
+	public := r.Group("/api/v1/public", RateLimit(2, nil, "test"))
+	public.GET("/ping", func(c *gin.Context) {
+		hits++
+		c.Status(http.StatusOK)
+	})
+	authed := r.Group("/api/v1/orders")
+	authed.GET("", func(c *gin.Context) {
 		hits++
 		c.Status(http.StatusOK)
 	})
 
 	for i := 0; i < 3; i++ {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/user/profile", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/orders", nil)
 		req.RemoteAddr = "1.2.3.4:1234"
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
-			t.Fatalf("user path should skip IP limiter, request %d: %d", i+1, w.Code)
+			t.Fatalf("unmounted group should not be limited by IP limiter, request %d: %d", i+1, w.Code)
 		}
 	}
-	if hits != 3 {
-		t.Fatalf("expected 3 handler hits, got %d", hits)
+	for i := 0; i < 3; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/health", nil)
+		req.RemoteAddr = "1.2.3.4:1234"
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("health should not be limited, request %d: %d", i+1, w.Code)
+		}
+	}
+	if hits != 6 {
+		t.Fatalf("expected 6 handler hits, got %d", hits)
 	}
 
 	for i := 0; i < 3; i++ {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/ping", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/public/ping", nil)
 		req.RemoteAddr = "1.2.3.4:1234"
 		r.ServeHTTP(w, req)
 		if i < 2 && w.Code != http.StatusOK {
-			t.Fatalf("auth request %d: expected 200, got %d", i+1, w.Code)
+			t.Fatalf("public request %d: expected 200, got %d", i+1, w.Code)
 		}
 		if i == 2 && w.Code != http.StatusTooManyRequests {
-			t.Fatalf("auth request 3: expected 429, got %d", w.Code)
+			t.Fatalf("public request 3: expected 429, got %d", w.Code)
 		}
 	}
 }
@@ -221,9 +235,10 @@ func TestRateLimit_DefaultPerMinuteAndRedisStore(t *testing.T) {
 	}
 }
 
-// TestRateLimit_SkipsInfraEndpoints 固定探针/监控端点不参与 IP 限流：
-// LB 高频探活不该被 429 干扰，/ready 更要真实反映依赖状态而不是被限流层短路。
-func TestRateLimit_SkipsInfraEndpoints(t *testing.T) {
+// TestRateLimit_NoLongerSkipsByPathPrefix 验证移除了路径前缀特判：
+// 只要某个路由（即便是 /api/v1/user/*）显式挂载了 RateLimit(IP)，就必须严格按 IP 限流；
+// 未挂载该中间件的探针/鉴权路由则不受其影响。
+func TestRateLimit_NoLongerSkipsByPathPrefix(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var hits int
@@ -233,10 +248,12 @@ func TestRateLimit_SkipsInfraEndpoints(t *testing.T) {
 	}
 
 	r := gin.New()
-	r.Use(RateLimit(1, nil, "test"))
-	for _, path := range []string{"/health", "/ready", "/metrics", "/api/v1/auth/ping"} {
+	for _, path := range []string{"/health", "/ready", "/metrics"} {
 		r.GET(path, handler)
 	}
+	public := r.Group("/api/v1", RateLimit(1, nil, "test"))
+	public.GET("/user-guide", handler)
+	public.GET("/user/public-preview", handler)
 
 	do := func(path string) int {
 		w := httptest.NewRecorder()
@@ -249,17 +266,17 @@ func TestRateLimit_SkipsInfraEndpoints(t *testing.T) {
 	for _, path := range []string{"/health", "/ready", "/metrics"} {
 		for i := 0; i < 3; i++ {
 			if code := do(path); code != http.StatusOK {
-				t.Fatalf("%s request %d: infra path should skip IP limiter, got %d", path, i+1, code)
+				t.Fatalf("%s request %d: infra path without limiter should pass, got %d", path, i+1, code)
 			}
 		}
 	}
 
-	// 对照组：业务路由仍按 IP 限流（perMinute=1）。
-	if code := do("/api/v1/auth/ping"); code != http.StatusOK {
-		t.Fatalf("first business request: expected 200, got %d", code)
+	// /api/v1/user/public-preview 也受 IP 限流管辖（perMinute=1），不再因前缀为 /api/v1/user 而跳过。
+	if code := do("/api/v1/user/public-preview"); code != http.StatusOK {
+		t.Fatalf("first public request: expected 200, got %d", code)
 	}
-	if code := do("/api/v1/auth/ping"); code != http.StatusTooManyRequests {
-		t.Fatalf("second business request: expected 429, got %d", code)
+	if code := do("/api/v1/user-guide"); code != http.StatusTooManyRequests {
+		t.Fatalf("second public request sharing IP bucket: expected 429, got %d", code)
 	}
 
 	// 3 条 infra × 3 次 + 业务首次；被限流的第二次不会进入 handler。

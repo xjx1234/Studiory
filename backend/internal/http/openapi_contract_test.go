@@ -44,10 +44,9 @@ func newContractRouter(t *testing.T) *gin.Engine {
 	ts := newTestServices()
 
 	deps := &Deps{
-		Cfg:                 &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}},
-		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
-		MetricsHandler:      http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		Cfg:            &config.Config{AppEnv: "test", CORSAllowOrigins: []string{"*"}},
+		Modules:        newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		MetricsHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 		ReadyChecks: []ReadyCheck{
 			{Name: "noop", Check: func(context.Context) error { return nil }},
 		},

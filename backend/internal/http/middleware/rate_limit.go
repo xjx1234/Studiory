@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"errors"
-	"strings"
 	"time"
 
 	"backend/pkg/errcode"
@@ -49,29 +48,17 @@ func WithRateLimitFallbackObserver(observer RateLimitFallbackObserver) RateLimit
 	}
 }
 
-// RateLimit 对未登录/公开路由按客户端 IP 限流。
+// RateLimit 对公开/未登录路由按客户端 IP 限流，应挂在公开路由分组或模块上（不再全局挂载）。
 //
-// /api/v1/user 与 /api/v1/admin 由 RateLimitByUser 单独按 user_id 限流，此处跳过以免同 NAT 误伤。
-// /health、/ready、/metrics 是探针与监控端点，同样跳过：LB 高频探活不该被 429 干扰，
-// 更重要的是 /ready 必须真实反映依赖状态，不能被限流层（也依赖 Redis）短路掉。
+// /health、/ready、/metrics 应在 root 引擎上直接注册且不挂载任何限流中间件，
+// 避免 LB 高频探活触发 429 或被限流层自身（依赖 Redis）短路；
+// 已鉴权模块（如 /user、/admin、/orders）应单独挂载 Auth + RateLimitByUser，
+// 不叠加本中间件，避免同 NAT 下多用户共享 IP 配额。
 // rdb 非空时使用 Redis 分布式 store，否则回退进程内 memory store。
 func RateLimit(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) gin.HandlerFunc {
 	return newRateLimiter(perMinute, rdb, redisKeyPrefix, "ip", func(c *gin.Context) string {
-		if isInfraPath(c.Request.URL.Path) || isUserScopedAPIPath(c.Request.URL.Path) {
-			return ""
-		}
 		return c.ClientIP()
 	}, opts...)
-}
-
-// isInfraPath 判断是否为不参与限流的基础设施端点。
-func isInfraPath(path string) bool {
-	switch path {
-	case "/health", "/ready", "/metrics":
-		return true
-	default:
-		return false
-	}
 }
 
 // RateLimitByUser 对已鉴权路由按 user_id 限流，应挂在 Auth 中间件之后。
@@ -89,21 +76,17 @@ func RateLimitByUser(perMinute int, rdb redis.UniversalClient, redisKeyPrefix st
 	}, opts...)
 }
 
-// AuthRateLimit 对登录/注册按客户端 IP 限流，配额独立于公开路由的公共桶（scope=auth）。
+// AuthRateLimit 对登录/注册/重置密码按客户端 IP 限流，配额独立于公开路由的公共桶（scope=auth）。
 //
-// 为什么要单独一层：这两个端点每次请求都要做一次 bcrypt（cost 12 约 200–400ms），
-// 而公共桶按 60–120/min/IP 放行，等于允许单 IP 每分钟打满数秒 CPU——撞库和资源放大
-// 都卡不住。这里用更小的额度单独计数，且登录与注册共用一个桶，
-// 避免在两端的之间交替请求把额度翻倍。
+// 为什么要单独一层：这些端点涉及高开销凭证校验（如 bcrypt）或敏感账号操作，
+// 而公开桶按 60–120/min/IP 放行，挡不住撞库与资源放大。
+// 在 AuthModule 中会在分组级 PublicRateLimit 之后再叠加本中间件：
+// 同一客户端既受公开 IP 总桶约束，也在登录/注册/重置密码上受更严的专用桶限制。
 // 客户端 IP 取值沿用全局配置的 trusted_proxies：未配置时只认 TCP 对端，XFF 一律忽略。
 func AuthRateLimit(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) gin.HandlerFunc {
 	return newRateLimiter(perMinute, rdb, redisKeyPrefix, "auth", func(c *gin.Context) string {
 		return c.ClientIP()
 	}, opts...)
-}
-
-func isUserScopedAPIPath(path string) bool {
-	return strings.HasPrefix(path, "/api/v1/user") || strings.HasPrefix(path, "/api/v1/admin")
 }
 
 func newRateLimiter(

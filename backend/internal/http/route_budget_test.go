@@ -25,8 +25,7 @@ func budgetDeps(t *testing.T, global, sendCode time.Duration) (*gin.Engine, *tes
 			ServerRequestTimeout:         global,
 			ServerSendCodeRequestTimeout: sendCode,
 		},
-		RateLimitMiddleware: func(c *gin.Context) { c.Next() },
-		Modules:             newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
+		Modules: newTestModules(ts, fakeAuthMiddleware, func(c *gin.Context) { c.Next() }),
 		ReadyChecks: []ReadyCheck{
 			{Name: "noop", Check: func(context.Context) error { return nil }},
 		},

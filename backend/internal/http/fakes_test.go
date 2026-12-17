@@ -19,8 +19,16 @@ func newTestModules(
 	ts *testServer,
 	auth, rateLimit gin.HandlerFunc,
 ) []Module {
+	noop := func(c *gin.Context) { c.Next() }
+	return newTestModulesWithRateLimits(ts, auth, noop, rateLimit, rateLimit)
+}
+
+func newTestModulesWithRateLimits(
+	ts *testServer,
+	auth, publicRateLimit, authRateLimit, rateLimit gin.HandlerFunc,
+) []Module {
 	return []Module{
-		AuthModule{Svc: ts.auth, AuthRateLimit: rateLimit},
+		AuthModule{Svc: ts.auth, PublicRateLimit: publicRateLimit, AuthRateLimit: authRateLimit},
 		UserModule{Svc: ts.user, Auth: auth, RateLimit: rateLimit},
 		TodoModule{Svc: ts.todo, Auth: auth, RateLimit: rateLimit},
 		AdminModule{Svc: ts.admin, Auth: auth, RateLimit: rateLimit, RoleLookup: ts.admin.Authorize},
