@@ -44,28 +44,12 @@ func TestMain(m *testing.M) {
 	ctx := context.Background()
 
 	driver := os.Getenv("E2E_DB_DRIVER")
-	var (
-		databaseURL string
-		closeDB     func(context.Context)
-	)
-	switch driver {
-	case "", factory.DriverPostgres:
+	if driver == "" {
 		driver = factory.DriverPostgres
-		pgEnv, err := integration.StartPostgres(ctx)
-		if err != nil {
-			log.Fatalf("start postgres: %v", err)
-		}
-		databaseURL, closeDB = pgEnv.DSN, pgEnv.Close
-	case factory.DriverMySQL:
-		mysqlEnv, err := integration.StartMySQL(ctx)
-		if err != nil {
-			log.Fatalf("start mysql: %v", err)
-		}
-		// StartMySQL 返回的 DSN 已经过 config.NormalizeMySQLDSN（parseTime/loc/time_zone）；
-		// testConfig 直构 Config 会旁路 config.Load 里的归一，依赖这一保证。
-		databaseURL, closeDB = mysqlEnv.DSN, mysqlEnv.Close
-	default:
-		log.Fatalf("unsupported E2E_DB_DRIVER %q（可选：%s、%s）", driver, factory.DriverPostgres, factory.DriverMySQL)
+	}
+	databaseURL, closeDB, err := startE2EDatabase(ctx, driver)
+	if err != nil {
+		log.Fatal(err)
 	}
 	e2eDBDriver = driver
 
@@ -93,6 +77,28 @@ func TestMain(m *testing.M) {
 	closeDB(ctx)
 	redisEnv.Close(ctx)
 	os.Exit(code)
+}
+
+// startE2EDatabase 每次启动独立数据库并跑迁移。重启用例不能与共享应用共用
+// outbox，否则共享应用的后台补偿器也可能抢先处理本用例的任务。
+func startE2EDatabase(ctx context.Context, driver string) (string, func(context.Context), error) {
+	switch driver {
+	case factory.DriverPostgres:
+		env, err := integration.StartPostgres(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		return env.DSN, env.Close, nil
+	case factory.DriverMySQL:
+		env, err := integration.StartMySQL(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		// StartMySQL 已归一化 DSN（parseTime/loc/time_zone），testConfig 可直接使用。
+		return env.DSN, env.Close, nil
+	default:
+		return "", nil, fmt.Errorf("unsupported E2E_DB_DRIVER %q", driver)
+	}
 }
 
 func testConfig(driver, databaseURL, redisURL string) *config.Config {
@@ -166,6 +172,11 @@ func uniquePhone() string {
 
 func doJSON(t *testing.T, method, path string, body any, headers ...string) (*httptest.ResponseRecorder, apiResponse) {
 	t.Helper()
+	return doJSONOn(t, e2eRouter, method, path, body, headers...)
+}
+
+func doJSONOn(t *testing.T, handler http.Handler, method, path string, body any, headers ...string) (*httptest.ResponseRecorder, apiResponse) {
+	t.Helper()
 
 	var reader *bytes.Reader
 	if body != nil {
@@ -178,14 +189,14 @@ func doJSON(t *testing.T, method, path string, body any, headers ...string) (*ht
 		reader = bytes.NewReader(nil)
 	}
 
-	req := httptest.NewRequest(method, path, reader)
+	req := httptest.NewRequestWithContext(t.Context(), method, path, reader)
 	req.Header.Set("Content-Type", "application/json")
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
 	}
 
 	w := httptest.NewRecorder()
-	e2eRouter.ServeHTTP(w, req)
+	handler.ServeHTTP(w, req)
 
 	var parsed apiResponse
 	if w.Body.Len() > 0 {
@@ -202,13 +213,18 @@ func bearer(token string) []string {
 
 func registerAndLogin(t *testing.T, phone, password string) loginData {
 	t.Helper()
+	return registerAndLoginOn(t, e2eRouter, phone, password)
+}
+
+func registerAndLoginOn(t *testing.T, handler http.Handler, phone, password string) loginData {
+	t.Helper()
 
 	const strongPass = "Str0ng!Pass"
 	if password == "" {
 		password = strongPass
 	}
 
-	w, body := doJSON(t, http.MethodPost, "/api/v1/auth/register", map[string]any{
+	w, body := doJSONOn(t, handler, http.MethodPost, "/api/v1/auth/register", map[string]any{
 		"grant_type": "password",
 		"phone":      phone,
 		// 密码注册要先证明持有该手机号（auth.require_code_for_password_register），
@@ -221,7 +237,12 @@ func registerAndLogin(t *testing.T, phone, password string) loginData {
 		t.Fatalf("register: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
 	}
 
-	w, body = doJSON(t, http.MethodPost, "/api/v1/auth/login", map[string]any{
+	return loginOn(t, handler, phone, password)
+}
+
+func loginOn(t *testing.T, handler http.Handler, phone, password string) loginData {
+	t.Helper()
+	w, body := doJSONOn(t, handler, http.MethodPost, "/api/v1/auth/login", map[string]any{
 		"grant_type": "password",
 		"phone":      phone,
 		"password":   password,
@@ -234,8 +255,8 @@ func registerAndLogin(t *testing.T, phone, password string) loginData {
 	if err := json.Unmarshal(body.Data, &data); err != nil {
 		t.Fatalf("decode login data: %v", err)
 	}
-	if data.Tokens.AccessToken == "" {
-		t.Fatal("expected access_token")
+	if data.Tokens.AccessToken == "" || data.Tokens.RefreshToken == "" {
+		t.Fatal("expected an access/refresh token pair")
 	}
 	return data
 }

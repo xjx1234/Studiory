@@ -167,3 +167,19 @@
   `PasswordRevocationOutboxFailureRollsBack`（真实外键失败）、
   `PasswordRevocationCallbackFailureRollsBack`（两次写入后主动回滚）。
 - 现有双引擎 E2E 的 `TestResetPassword` 增加成功响应中 `sessions_revoked=true` 的断言。
+
+### NEXT-03：单应用实例重启验收
+
+`backend/e2e` 的 `TestChangePassword_RevocationRecoversAfterRestart` 使用独立数据库，避免套件
+共享应用的补偿器抢先处理任务。只对旧应用的 Redis 客户端注入目标用户的吊销写入故障，不阻断
+鉴权读取或新会话登记。测试确认改密返回 `sessions_revoked=false`、待办已落库、旧会话仍在线，
+随后用新密码登录，生成边界后的会话。
+
+关闭旧应用，再用同一数据库和 Redis 命名空间启动新应用。不手动调用补偿器，不修改任务状态；
+在短于默认轮询周期（30s）的窗口内，断言任务由启动扫描清理、旧 access/refresh token 均被
+拒绝、新 access/refresh token 仍可用。现有 PostgreSQL E2E 和 MySQL E2E 作业都会执行此用例。
+该测试验证应用实例重新装配，不模拟 Redis 数据丢失、操作系统级强杀或多副本并发。
+
+吊销仓储统一将登记边界、到期查询与重试记账参数转为 UTC，避免 MySQL `DATETIME(6)`
+写入本地时间、按 UTC 读回时产生偏移。双数据库共享用例 `RevocationTimestampsPreserveInstant`
+混用 UTC 与固定 UTC+8 时间，验证边界往返、到期过滤和失败退避不改变实际时刻。

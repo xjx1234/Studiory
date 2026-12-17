@@ -19,6 +19,7 @@ func RunUserRevocationTx(t *testing.T, env Env) {
 	requireBase(t, env)
 	runCases(t, env, []suiteCase{
 		{"PasswordRevocationCommit", testPasswordRevocationCommit},
+		{"RevocationTimestampsPreserveInstant", testRevocationTimestampsPreserveInstant},
 		{"PasswordRevocationOutboxFailureRollsBack", testPasswordRevocationOutboxFailureRollsBack},
 		{"PasswordRevocationCallbackFailureRollsBack", testPasswordRevocationCallbackFailureRollsBack},
 	})
@@ -85,5 +86,39 @@ func testPasswordRevocationRollback(t *testing.T, env Env, failInsert bool) {
 	}
 	if rows := mustListPending(t, env); len(rows) != 0 {
 		t.Fatalf("task escaped rollback: %+v", rows)
+	}
+}
+
+// 故意混用时区：即使 CI 和数据库都在 UTC，也能发现 DATETIME 丢失时区偏移的错误。
+func testRevocationTimestampsPreserveInstant(t *testing.T, env Env) {
+	ctx := t.Context()
+	uid := createUser(t, env, repo.RoleUser).ID
+	pending := env.Storage.PendingRevocations()
+	boundary := time.Date(2026, time.December, 17, 12, 0, 0, 123456000, time.FixedZone("UTC+8", 8*60*60))
+	task, err := pending.Upsert(ctx, uid, boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !task.BoundaryAt.Equal(boundary) || !task.RequestedAt.Equal(boundary) || !task.NextAttemptAt.Equal(boundary) {
+		t.Fatalf("upsert must preserve instant %v: %+v", boundary, task)
+	}
+	assertDue := func(due time.Time, want int) []*repo.PendingRevocation {
+		t.Helper()
+		rows, err := pending.List(ctx, due, 0)
+		if err != nil || len(rows) != want {
+			t.Fatalf("list at %v: rows=%d want=%d err=%v", due, len(rows), want, err)
+		}
+		return rows
+	}
+	assertDue(boundary.UTC().Add(-time.Microsecond), 0)
+	assertDue(boundary.UTC(), 1)
+	at, next := boundary.Add(time.Second), boundary.Add(30*time.Second)
+	if err := pending.RecordAttempt(ctx, uid, task.RequestID, "redis unavailable", at, next); err != nil {
+		t.Fatal(err)
+	}
+	assertDue(next.Add(-time.Microsecond), 0)
+	row := assertDue(next, 1)[0]
+	if row.Attempts != 1 || row.LastAttemptAt == nil || !row.LastAttemptAt.Equal(at) || !row.NextAttemptAt.Equal(next) || !row.BoundaryAt.Equal(boundary) {
+		t.Fatalf("retry must preserve instants: %+v, want attempted at %v, next at %v", row, at, next)
 	}
 }

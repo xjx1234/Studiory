@@ -11,7 +11,7 @@ import (
 )
 
 // pendingRevocationRow 是 pending_session_revocations 的写入/读取模型。
-// 该表只在管理事务内登记、由补偿器读取与删除，没有对外契约。
+// 该表在业务事务内登记、由补偿器读取与删除，没有对外契约。
 type pendingRevocationRow struct {
 	bun.BaseModel `bun:"table:pending_session_revocations,alias:pr"`
 
@@ -52,6 +52,8 @@ type pendingRevocationRepo struct {
 // request_id 是任务身份：删除后重新登记会得到新的 ID（version 则回到 1），
 // 因此旧任务的条件删除/记账不会命中新请求。方言差异见 Dialect。
 func (r *pendingRevocationRepo) Upsert(ctx context.Context, userID uuid.UUID, boundary time.Time) (*repo.PendingRevocation, error) {
+	// MySQL DATETIME 不带时区，DSN 按 UTC 读回；写入和查询参数也必须先转 UTC。
+	boundary = boundary.UTC()
 	row := &pendingRevocationRow{
 		UserID:        userID,
 		RequestID:     uuid.New(),
@@ -71,7 +73,7 @@ func (r *pendingRevocationRepo) List(ctx context.Context, due time.Time, limit i
 	rows := make([]pendingRevocationRow, 0)
 	q := r.idb.NewSelect().
 		Model(&rows).
-		Where("next_attempt_at <= ?", due).
+		Where("next_attempt_at <= ?", due.UTC()).
 		Order("next_attempt_at ASC", "requested_at ASC")
 	if limit > 0 {
 		q = q.Limit(int64(limit))
@@ -103,8 +105,8 @@ func (r *pendingRevocationRepo) RecordAttempt(ctx context.Context, userID, reque
 	_, err := r.idb.NewUpdate().
 		Model((*pendingRevocationRow)(nil)).
 		Set("attempts = attempts + 1").
-		Set("last_attempt_at = ?", at).
-		Set("next_attempt_at = ?", nextAttemptAt).
+		Set("last_attempt_at = ?", at.UTC()).
+		Set("next_attempt_at = ?", nextAttemptAt.UTC()).
 		Set("last_error = ?", cause).
 		Where("user_id = ?", userID).
 		Where("request_id = ?", requestID).
