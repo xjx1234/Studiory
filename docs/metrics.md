@@ -116,6 +116,21 @@ request_id、操作者与目标）定位审计库故障，恢复后由调用方�
     description: "凭证可能泄露或客户端并发刷新；revoked 表示会话已被吊销，revoke_failed 需立即排查 Redis 与会话状态"
 ```
 
+### 会话吊销补偿（revocation）
+
+| 指标 | 类型 | label | 说明 |
+|------|------|-------|------|
+| `session_revocation_pending` | gauge | — | 最近一轮补偿读到的到期任务数（outbox 积压量） |
+| `session_revocation_reconcile_total` | counter | `result` | 单条补偿任务的处置结果 |
+
+- `result`：`revoked`（吊销并清除成功）/ `failed`（吊销失败，已按退避重试）/
+  `clear_failed`（吊销成功但 outbox 行清除失败，已按退避重试）。
+- 补偿器每轮有独立超时（默认 30s），停机时 `App.Close` 会等待在途轮次退出再关 DB/Redis；
+  因此这两个指标的突然中断不一定是故障，也可能是进程正在退出。
+- 只在 `metrics.enabled=true` 时装配；关闭指标时 observer 为 nil，业务逻辑不受影响。
+- 积压持续非 0 时，用 `docs/session.md` 里的 SQL 直接查 `pending_session_revocations`
+  并按 `last_error` 定位（通常是 Redis 不可用）。
+
 ### SQL 连接池（database/sql，两种驱动均为 bun 单池）
 
 | 指标 | 类型 | 说明 |

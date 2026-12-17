@@ -2,6 +2,7 @@ package revocation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,6 +24,11 @@ const (
 	RetryDelay = 30 * time.Second
 	// MaxRetryDelay 是退避上限：Redis 长时间不可用时也要保证恢复后能较快收敛。
 	MaxRetryDelay = 10 * time.Minute
+
+	// DefaultRoundTimeout 是单轮补偿的总预算（含列表查询与逐条吊销）。
+	// 没有它时一轮会跟随 background ctx 无限期挂着：Redis 半死不活时
+	// 单轮可能拖到进程退出，与关库/关 Redis 并发。
+	DefaultRoundTimeout = 30 * time.Second
 )
 
 // retryDelay 计算失败任务的下次执行延迟（线性退避，封顶）。
@@ -42,6 +48,16 @@ type UserRevoker interface {
 	RevokeUser(ctx context.Context, userID string, boundary time.Time) error
 }
 
+// Observer 接收补偿器的积压量与重试结果（由 metrics 实现）。
+//
+// 取值约定：ReconcileOnce 每轮都会上报一次 pending（本轮读到的到期积压行数），
+// 并对每条任务上报一次 result：revoked（成功）/ failed（吊销失败）/
+// clear_failed（吊销成功但 outbox 清理失败，下一轮重试）。
+type Observer interface {
+	ObservePendingRevocations(pending int)
+	ObserveRevocationReconcile(result string)
+}
+
 // Compensator 按 outbox 表重试未完成的会话吊销。
 //
 // 设计取舍：
@@ -51,12 +67,17 @@ type UserRevoker interface {
 //   - 单轮失败不返回致命错误：补偿器是后台兜底，不能因为 Redis 长时间不可用而退出；
 //   - 多副本部署时每个副本都会跑：吊销带固定边界且幂等，重复执行不会误伤新会话。
 type Compensator struct {
-	pending  repo.PendingRevocationRepo
-	revoker  UserRevoker
-	interval time.Duration
-	batch    int
-	logger   *zap.Logger
-	now      func() time.Time
+	pending      repo.PendingRevocationRepo
+	revoker      UserRevoker
+	interval     time.Duration
+	batch        int
+	roundTimeout time.Duration
+	observer     Observer
+	logger       *zap.Logger
+	now          func() time.Time
+
+	// done 在 Run 退出后关闭，供 App.Close 等待在途补偿结束再关 DB/Redis。
+	done chan struct{}
 }
 
 // Option 配置补偿器。
@@ -87,19 +108,43 @@ func WithBatch(n int) Option {
 	}
 }
 
+// WithRoundTimeout 覆盖单轮补偿的总预算（测试用）。
+func WithRoundTimeout(d time.Duration) Option {
+	return func(c *Compensator) {
+		if d > 0 {
+			c.roundTimeout = d
+		}
+	}
+}
+
+// WithObserver 注入积压/重试结果观察者（指标）；未注入时不输出。
+func WithObserver(o Observer) Option {
+	return func(c *Compensator) {
+		c.observer = o
+	}
+}
+
 // NewCompensator 创建补偿器。
 func NewCompensator(pending repo.PendingRevocationRepo, revoker UserRevoker, opts ...Option) *Compensator {
 	c := &Compensator{
-		pending:  pending,
-		revoker:  revoker,
-		interval: DefaultInterval,
-		batch:    DefaultBatch,
-		now:      time.Now,
+		pending:      pending,
+		revoker:      revoker,
+		interval:     DefaultInterval,
+		batch:        DefaultBatch,
+		roundTimeout: DefaultRoundTimeout,
+		now:          time.Now,
+		done:         make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	return c
+}
+
+// Done 返回一个在 Run 退出后关闭的 channel：调用方（App.Close）必须等它关闭，
+// 再关闭补偿器持有的 DB / Redis，否则在途的 ReconcileOnce 会撞上 "is closed"。
+func (c *Compensator) Done() <-chan struct{} {
+	return c.done
 }
 
 // Stats 是一轮补偿的结果，供测试与日志使用。
@@ -115,8 +160,10 @@ type Stats struct {
 }
 
 // Run 启动补偿循环：先立即补偿一次（进程重启前积压的任务不必再等一个 interval），
-// 之后按 interval 周期执行，直到 ctx 取消。
+// 之后按 interval 周期执行，直到 ctx 取消；退出时关闭 Done()。
 func (c *Compensator) Run(ctx context.Context) {
+	defer close(c.done)
+
 	c.reconcile(ctx)
 
 	ticker := time.NewTicker(c.interval)
@@ -131,9 +178,22 @@ func (c *Compensator) Run(ctx context.Context) {
 	}
 }
 
+// reconcile 执行一轮，并给整轮套上独立超时：单条任务卡住不能拖住后续轮次，
+// 也不能让停机等待无限延长。父 ctx 取消时子 ctx 立即结束，ReconcileOnce
+// 在逐条循环里会观察到并尽快返回。
 func (c *Compensator) reconcile(ctx context.Context) {
-	stats := c.ReconcileOnce(ctx)
+	roundCtx, cancel := context.WithTimeout(ctx, c.roundTimeout)
+	defer cancel()
+
+	stats := c.ReconcileOnce(roundCtx)
 	switch {
+	case stats.Err != nil && (errors.Is(stats.Err, context.Canceled) || errors.Is(stats.Err, context.DeadlineExceeded)):
+		// 停机取消或单轮超时：不是补偿失败，降级为 debug，避免停机时刷 warn 误导排障。
+		c.debug("session revocation compensator: round interrupted",
+			zap.Error(stats.Err),
+			zap.Int("pending", stats.Pending),
+			zap.Int("revoked", stats.Revoked),
+		)
 	case stats.Err != nil:
 		c.warn("session revocation compensator: list pending failed", zap.Error(stats.Err))
 	case stats.Failed > 0:
@@ -160,6 +220,7 @@ func (c *Compensator) ReconcileOnce(ctx context.Context) Stats {
 		return stats
 	}
 	stats.Pending = len(rows)
+	c.observePending(len(rows))
 
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -170,6 +231,7 @@ func (c *Compensator) ReconcileOnce(ctx context.Context) Stats {
 		// 边界来自任务本身，不取执行时刻：重试与多副本重复执行都只影响边界之前的凭证。
 		if err := c.revoker.RevokeUser(ctx, row.UserID.String(), row.BoundaryAt); err != nil {
 			stats.Failed++
+			c.observeReconcile(resultFailed)
 			c.warn("session revocation retry failed",
 				zap.String("user_id", row.UserID.String()),
 				zap.Int64("version", row.Version),
@@ -187,6 +249,7 @@ func (c *Compensator) ReconcileOnce(ctx context.Context) Stats {
 			// 否则这一行永远排在批次最前面，把后面的健康任务饿死（下一轮会用同一边界
 			// 幂等地重试，不会误伤新登录）。
 			stats.Failed++
+			c.observeReconcile(resultClearFailed)
 			c.warn("clear pending revocation failed",
 				zap.String("user_id", row.UserID.String()),
 				zap.Int64("version", row.Version),
@@ -196,8 +259,28 @@ func (c *Compensator) ReconcileOnce(ctx context.Context) Stats {
 			continue
 		}
 		stats.Revoked++
+		c.observeReconcile(resultRevoked)
 	}
 	return stats
+}
+
+// 单条任务的处置结果，用于 session_revocation_reconcile_total{result}。
+const (
+	resultRevoked     = "revoked"
+	resultFailed      = "failed"
+	resultClearFailed = "clear_failed"
+)
+
+func (c *Compensator) observePending(pending int) {
+	if c.observer != nil {
+		c.observer.ObservePendingRevocations(pending)
+	}
+}
+
+func (c *Compensator) observeReconcile(result string) {
+	if c.observer != nil {
+		c.observer.ObserveRevocationReconcile(result)
+	}
 }
 
 // recordFailure 统一处理「本轮没做完」的任务：记账 + 退避。
@@ -225,5 +308,11 @@ func (c *Compensator) warn(msg string, fields ...zap.Field) {
 func (c *Compensator) info(msg string, fields ...zap.Field) {
 	if c.logger != nil {
 		c.logger.Info(msg, fields...)
+	}
+}
+
+func (c *Compensator) debug(msg string, fields ...zap.Field) {
+	if c.logger != nil {
+		c.logger.Debug(msg, fields...)
 	}
 }

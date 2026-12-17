@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/repo"
 	"backend/internal/session"
 	"backend/internal/testutil"
 
@@ -318,23 +319,97 @@ func TestCompensator_FailingTaskDoesNotStarveOthers(t *testing.T) {
 }
 
 // TestCompensator_RunStopsOnContextCancel 后台循环必须能被关闭流程取消，
-// 否则 App.Close 关掉 DB/Redis 后它还会继续访问。
+// 否则 App.Close 关掉 DB/Redis 后它还会继续访问；Done() 必须在退出时关闭，
+// App.Close 依赖它判断「在途补偿真的结束了」。
 func TestCompensator_RunStopsOnContextCancel(t *testing.T) {
 	_, _, revoker := newTestRevoker(t)
 	pending := testutil.NewFakePendingRevocationRepo()
 	compensator := NewCompensator(pending, revoker, WithInterval(10*time.Millisecond))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		compensator.Run(ctx)
-		close(done)
-	}()
+	go compensator.Run(ctx)
 
 	cancel()
 	select {
-	case <-done:
+	case <-compensator.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after context cancel")
+	}
+}
+
+// blockingListRepo 让 List 阻塞到 ctx 结束，模拟 Redis/DB 半死不活的一轮。
+type blockingListRepo struct {
+	*testutil.FakePendingRevocationRepo
+}
+
+func (r *blockingListRepo) List(ctx context.Context, _ time.Time, _ int) ([]*repo.PendingRevocation, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestCompensator_RoundTimeoutBoundsOneRound 验证单轮补偿有独立超时：
+// 没有它时一轮会跟着 background ctx 无限期挂住，拖住停机等待。
+func TestCompensator_RoundTimeoutBoundsOneRound(t *testing.T) {
+	pending := &blockingListRepo{FakePendingRevocationRepo: testutil.NewFakePendingRevocationRepo()}
+	compensator := NewCompensator(pending, hookRevoker{fn: func(context.Context, string, time.Time) error {
+		return nil
+	}}, WithRoundTimeout(20*time.Millisecond))
+
+	start := time.Now()
+	compensator.reconcile(context.Background())
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("reconcile 未受单轮超时约束，耗时 %v", elapsed)
+	}
+}
+
+// recordingObserver 记录补偿器上报的积压量与处置结果。
+type recordingObserver struct {
+	pending int
+	results []string
+}
+
+func (o *recordingObserver) ObservePendingRevocations(pending int) { o.pending = pending }
+
+func (o *recordingObserver) ObserveRevocationReconcile(result string) {
+	o.results = append(o.results, result)
+}
+
+// TestCompensator_ObserverReportsPendingAndResults 验证积压量与重试结果都进入指标：
+// 没有这套信号时，补偿长期失败只能靠日志发现。
+func TestCompensator_ObserverReportsPendingAndResults(t *testing.T) {
+	ctx := context.Background()
+	uid := uuid.New()
+	base := testutil.NewFakePendingRevocationRepo()
+	if _, err := base.Upsert(ctx, uid, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	obs := &recordingObserver{}
+	compensator := NewCompensator(base, hookRevoker{fn: func(context.Context, string, time.Time) error {
+		return nil
+	}}, WithObserver(obs))
+
+	stats := compensator.ReconcileOnce(ctx)
+	if stats.Revoked != 1 {
+		t.Fatalf("stats = %+v, want revoked=1", stats)
+	}
+	if obs.pending != 1 {
+		t.Fatalf("pending = %d, want 1", obs.pending)
+	}
+	if len(obs.results) != 1 || obs.results[0] != "revoked" {
+		t.Fatalf("results = %v, want [revoked]", obs.results)
+	}
+
+	// 清理失败必须单独计数：它和「吊销失败」的处置动作完全不同。
+	if _, err := base.Upsert(ctx, uuid.New(), time.Now().Add(-time.Minute)); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	base.FailDelete = errors.New("db is down")
+	obs.results = nil
+	if stats := compensator.ReconcileOnce(ctx); stats.Failed != 1 {
+		t.Fatalf("stats = %+v, want failed=1", stats)
+	}
+	if len(obs.results) != 1 || obs.results[0] != "clear_failed" {
+		t.Fatalf("results = %v, want [clear_failed]", obs.results)
 	}
 }

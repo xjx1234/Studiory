@@ -35,6 +35,10 @@ import (
 	"go.uber.org/zap"
 )
 
+// compensatorShutdownWait 是 Close 等待补偿循环退出的上限。
+// 取值小于 service/server 的停机预算：超时后只剩一条告警，不能阻塞进程退出。
+const compensatorShutdownWait = 5 * time.Second
+
 // App 是进程内的应用容器，负责持有所有需要关闭的资源。
 type App struct {
 	Cfg    *config.Config
@@ -54,6 +58,8 @@ type App struct {
 
 	// cancelReconcile 停止会话吊销补偿循环；零值 App 允许为 nil。
 	cancelReconcile context.CancelFunc
+	// reconcileDone 在补偿循环真正退出后关闭；Close 必须先等它再关 DB/Redis。
+	reconcileDone <-chan struct{}
 }
 
 // New 装配整个应用：初始化追踪 → 连接 PG/Redis → 创建 Repo → 创建 Service → 构建路由。
@@ -124,7 +130,6 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 	// 吊销组件与补偿器：权限变更的吊销写在 Redis，与管理事务不在同一存储，
 	// 因此「提交后立即吊销 + outbox 持久化重试」两段式完成（ADR 0006）。
 	revoker := revocation.NewRevoker(sessionStore, rdb, cfg.RedisKeyPrefix, tokenIssuer.AccessTokenTTL())
-	compensator := revocation.NewCompensator(storage.PendingRevocations(), revoker, revocation.WithLogger(logger))
 
 	// 可观测：装配 Prometheus 指标（在 app 层注册 collector，保持 handler 不碰基础设施）。
 	var (
@@ -133,6 +138,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		codeObserver          authservice.CodeSendObserver
 		refreshReplayObserver authservice.RefreshReplayObserver
 		auditObserver         adminservice.AuditObserver
+		compensatorObserver   revocation.Observer
 	)
 	var rateLimitObserver middleware.RateLimitFallbackObserver
 	if cfg.MetricsEnabled {
@@ -149,7 +155,15 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		refreshReplayObserver = m
 		auditObserver = m
 		rateLimitObserver = m
+		compensatorObserver = m
 	}
+
+	// 补偿器在指标装配之后创建：积压量与重试结果需要可观测。
+	compensatorOpts := []revocation.Option{revocation.WithLogger(logger)}
+	if compensatorObserver != nil {
+		compensatorOpts = append(compensatorOpts, revocation.WithObserver(compensatorObserver))
+	}
+	compensator := revocation.NewCompensator(storage.PendingRevocations(), revoker, compensatorOpts...)
 
 	// 限流存储降级必须可观测：日志用于即时排障，指标用于告警（多副本下阈值会被放大）。
 	rateLimitOpts := []middleware.RateLimitOption{middleware.WithRateLimitLogger(logger)}
@@ -262,6 +276,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		Router:          router,
 		Server:          server,
 		cancelReconcile: cancelReconcile,
+		reconcileDone:   compensator.Done(),
 	}, nil
 }
 
@@ -415,6 +430,19 @@ func (a *App) Close() {
 	if a.cancelReconcile != nil {
 		a.cancelReconcile()
 		a.cancelReconcile = nil
+	}
+	// 取消信号只保证「下一轮不再开始」，在途的 ReconcileOnce 仍在用 DB/Redis；
+	// 必须等它真正返回再关资源，否则停机瞬间会打出 "database/redis is closed"。
+	// 超时兜底：补偿器卡在不可中断的驱动调用里时，宁可带着告警继续关，也不让停机挂死。
+	if a.reconcileDone != nil {
+		select {
+		case <-a.reconcileDone:
+		case <-time.After(compensatorShutdownWait):
+			if a.Logger != nil {
+				a.Logger.Warn("session revocation compensator did not stop in time, closing DB/Redis anyway")
+			}
+		}
+		a.reconcileDone = nil
 	}
 	// 先刷出在途 span：追踪导出依赖 batch goroutine，必须在进程退出前收尾（幂等）。
 	if a.Telemetry != nil {

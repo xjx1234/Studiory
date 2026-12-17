@@ -103,6 +103,11 @@ refresh token 是**一次性凭证**：每次 `Refresh` 用 `SET NX` 原子地�
    重试、多副本重复执行都不会踢掉权限变更之后重新登录的会话。
 9. 失败任务按 `30s × attempts`（封顶 10 分钟）退避，调度只取到期任务，
    避免最早的一批失败任务长期占满批次、让后面的健康任务排不上。
+10. 每轮补偿有独立超时（默认 30s），避免 Redis 半死不活时一轮无限期挂住；
+    停机时 `App.Close` 先取消循环、再等待在途轮次退出（5s 兜底）才关闭 DB/Redis，
+    因此不会出现「关库瞬间补偿器仍在写」的 `is closed` 报错。
+    积压量与单条处置结果分别由 `session_revocation_pending` 与
+    `session_revocation_reconcile_total{result}` 暴露（见 [metrics.md](metrics.md)）。
 
 **观测补偿积压**：
 

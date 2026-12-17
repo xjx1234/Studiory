@@ -38,6 +38,9 @@ type Metrics struct {
 	auditWriteFailedTotal *prometheus.CounterVec
 
 	refreshReplayTotal *prometheus.CounterVec
+
+	revocationPending   prometheus.Gauge
+	revocationReconcile *prometheus.CounterVec
 }
 
 // New 创建 Metrics，注册 Go runtime / process 默认采集器与 HTTP 指标。
@@ -88,8 +91,17 @@ func New() *Metrics {
 			Name: "auth_refresh_replay_total",
 			Help: "Refresh Token 重放检测次数（按处置结果）。result 取值：revoked（已吊销该会话，refresh/access 立即失效）/ revoke_failed（吊销失败，会话可能在 TTL 内继续有效，需人工排查）/ no_session（token 无 sid 或未启用会话存储，仅拒绝本次刷新）。",
 		}, []string{"result"}),
+
+		revocationPending: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "session_revocation_pending",
+			Help: "最近一轮补偿读到的到期吊销任务数（outbox 积压量）。持续非 0 表示权限变更的 Redis 吊销未收敛。",
+		}),
+		revocationReconcile: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "session_revocation_reconcile_total",
+			Help: "会话吊销补偿的单条任务处置结果。result 取值：revoked（成功）/ failed（吊销失败，已退避）/ clear_failed（吊销成功但 outbox 清理失败，已退避）。",
+		}, []string{"result"}),
 	}
-	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal, m.auditWriteFailedTotal, m.refreshReplayTotal)
+	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal, m.auditWriteFailedTotal, m.refreshReplayTotal, m.revocationPending, m.revocationReconcile)
 	return m
 }
 
@@ -117,6 +129,18 @@ func (m *Metrics) ObserveAuditWriteFailed(reason string) {
 // ObserveRefreshReplay 记录一次 refresh token 重放处置（实现 authservice.RefreshReplayObserver）。
 func (m *Metrics) ObserveRefreshReplay(result string) {
 	m.refreshReplayTotal.WithLabelValues(result).Inc()
+}
+
+// ObservePendingRevocations 记录一轮补偿读到的到期积压量
+// （实现 revocation.Observer）。
+func (m *Metrics) ObservePendingRevocations(pending int) {
+	m.revocationPending.Set(float64(pending))
+}
+
+// ObserveRevocationReconcile 记录一条补偿任务的处置结果
+// （实现 revocation.Observer）。
+func (m *Metrics) ObserveRevocationReconcile(result string) {
+	m.revocationReconcile.WithLabelValues(result).Inc()
 }
 
 // Registerer 返回底层注册表，供注册自定义 Collector（SQL 连接池 / Redis）。
