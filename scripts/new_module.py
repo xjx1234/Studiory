@@ -175,7 +175,9 @@ type @Name@Repo interface {
     ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]@Name@, error)
     GetByIDAndUserID(ctx context.Context, id, userID uuid.UUID) (*@Name@, error)
     Create(ctx context.Context, userID uuid.UUID, title string) (*@Name@, error)
-    Update(ctx context.Context, id, userID uuid.UUID, title string, done bool) (*@Name@, error)
+    // Update 是部分更新（PATCH）：nil 表示该字段未提供、保持原值；
+    // 两者都为 nil 时只推进 updated_at。
+    Update(ctx context.Context, id, userID uuid.UUID, title *string, done *bool) (*@Name@, error)
     Delete(ctx context.Context, id, userID uuid.UUID) error
 }
 """
@@ -292,17 +294,21 @@ func (r *@name@Repo) Create(ctx context.Context, userID uuid.UUID, title string)
     return get@Name@ByIDAndUserIDOn(ctx, r.idb, r.d, row.ID, userID)
 }
 
-// Update 为全量覆盖写；值未变化的 no-op 更新也通过回查返回行，回查带 user_id 守卫。
-func (r *@name@Repo) Update(ctx context.Context, id, userID uuid.UUID, title string, done bool) (*repo.@Name@, error) {
-    _, err := r.idb.NewUpdate().
+// Update 是部分更新（PATCH）：只 SET 非 nil 的列，始终推进 updated_at；
+// 值未变化的 no-op 更新也通过回查返回行，回查带 user_id 守卫。
+func (r *@name@Repo) Update(ctx context.Context, id, userID uuid.UUID, title *string, done *bool) (*repo.@Name@, error) {
+    q := r.idb.NewUpdate().
         Model((*@name@Row)(nil)).
-        Set("title = ?", title).
-        Set("done = ?", done).
         Set("updated_at = "+r.d.updatedAtExpr()).
         Where("id = ?", id).
-        Where("user_id = ?", userID).
-        Exec(ctx)
-    if err != nil {
+        Where("user_id = ?", userID)
+    if title != nil {
+        q = q.Set("title = ?", *title)
+    }
+    if done != nil {
+        q = q.Set("done = ?", *done)
+    }
+    if _, err := q.Exec(ctx); err != nil {
         return nil, wrapErr(r.d, err)
     }
     return get@Name@ByIDAndUserIDOn(ctx, r.idb, r.d, id, userID)
@@ -345,13 +351,13 @@ import (
 
 // 初始模板由 make new-module 生成；按领域调整字段、校验与日志文案。
 
-// Item 对外返回的 @name@ 结构。
+// Item 对外返回的 @name@ 结构。字段命名与全站一致使用 snake_case。
 type Item struct {
     ID        string `json:"id"`
     Title     string `json:"title"`
     Done      bool   `json:"done"`
-    CreatedAt string `json:"createdAt"`
-    UpdatedAt string `json:"updatedAt"`
+    CreatedAt string `json:"created_at"`
+    UpdatedAt string `json:"updated_at"`
 }
 
 // CreateInput 创建 @name@。
@@ -359,10 +365,11 @@ type CreateInput struct {
     Title string
 }
 
-// UpdateInput 更新 @name@（全量字段，模板保持简单）。
+// UpdateInput 更新 @name@（PATCH 语义）：nil 表示未提供、保持原值；
+// 显式传空串/零值的指针才会覆盖。两者都为 nil 由 service 拒绝。
 type UpdateInput struct {
-    Title string
-    Done  bool
+    Title *string
+    Done  *bool
 }
 
 // Service 是 @name@ 模块业务入口。
@@ -468,8 +475,11 @@ func (s *serviceImpl) Update(ctx context.Context, userID, @name@ID string, in *U
     if err != nil {
         return nil, err
     }
-    if in == nil || in.Title == "" {
-        return nil, domainerr.New(domainerr.CodeValidation, "title is required")
+    if in == nil || (in.Title == nil && in.Done == nil) {
+        return nil, domainerr.New(domainerr.CodeValidation, "at least one of title or done is required")
+    }
+    if in.Title != nil && *in.Title == "" {
+        return nil, domainerr.New(domainerr.CodeValidation, "title must not be empty")
     }
 
     row, err := s.items.Update(ctx, id, uid, in.Title, in.Done)
@@ -603,14 +613,19 @@ func (r *fake@Name@Repo) Create(_ context.Context, userID uuid.UUID, title strin
     return &item, nil
 }
 
-func (r *fake@Name@Repo) Update(_ context.Context, id, userID uuid.UUID, title string, done bool) (*repo.@Name@, error) {
+func (r *fake@Name@Repo) Update(_ context.Context, id, userID uuid.UUID, title *string, done *bool) (*repo.@Name@, error) {
     if r.updateErr != nil {
         return nil, r.updateErr
     }
     for i := range r.items {
         if r.items[i].ID == id && r.items[i].UserID == userID {
-            r.items[i].Title = title
-            r.items[i].Done = done
+            // 与真实 repo 一致：只有非 nil 字段被覆盖。
+            if title != nil {
+                r.items[i].Title = *title
+            }
+            if done != nil {
+                r.items[i].Done = *done
+            }
             r.items[i].UpdatedAt = time.Now()
             return &r.items[i], nil
         }
@@ -777,7 +792,9 @@ func TestUpdate_Success(t *testing.T) {
         t.Fatalf("create failed: %+v", e)
     }
 
-    updated, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Title: "new", Done: true})
+    title := "new"
+    done := true
+    updated, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Title: &title, Done: &done})
     if e != nil {
         t.Fatalf("update failed: %+v", e)
     }
@@ -786,10 +803,45 @@ func TestUpdate_Success(t *testing.T) {
     }
 }
 
-func TestUpdate_InvalidIDs(t *testing.T) {
+// TestUpdate_PartialFieldsPreserved 是 PATCH 语义回归：只提供 title 时
+// done 必须保持原值，只提供 done 时 title 必须保持原值。
+func TestUpdate_PartialFieldsPreserved(t *testing.T) {
+    userID := uuid.New()
     svc := New(&fake@Name@Repo{})
 
-    _, e := svc.Update(context.Background(), "not-a-uuid", uuid.New().String(), &UpdateInput{Title: "x"})
+    created, e := svc.Create(context.Background(), userID.String(), &CreateInput{Title: "keep"})
+    if e != nil {
+        t.Fatalf("create failed: %+v", e)
+    }
+    done := true
+    if _, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Done: &done}); e != nil {
+        t.Fatalf("update done failed: %+v", e)
+    }
+
+    title := "renamed"
+    updated, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Title: &title})
+    if e != nil {
+        t.Fatalf("update title failed: %+v", e)
+    }
+    if updated.Title != "renamed" || !updated.Done {
+        t.Fatalf("partial update reset done: %+v", updated)
+    }
+
+    undone := false
+    updated, e = svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Done: &undone})
+    if e != nil {
+        t.Fatalf("update done=false failed: %+v", e)
+    }
+    if updated.Title != "renamed" || updated.Done {
+        t.Fatalf("partial update lost title: %+v", updated)
+    }
+}
+
+func TestUpdate_InvalidIDs(t *testing.T) {
+    svc := New(&fake@Name@Repo{})
+    done := true
+
+    _, e := svc.Update(context.Background(), "not-a-uuid", uuid.New().String(), &UpdateInput{Done: &done})
     if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
         t.Fatalf("expected invalid_argument, got %+v", e)
     }
@@ -798,16 +850,24 @@ func TestUpdate_InvalidIDs(t *testing.T) {
 func TestUpdate_ValidationError(t *testing.T) {
     svc := New(&fake@Name@Repo{})
 
-    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: ""})
+    // 没有任何字段可更新（PATCH 空体）必须显式报错，而不是静默 no-op。
+    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{})
     if e == nil || !domainerr.IsCode(e, domainerr.CodeValidation) {
         t.Fatalf("expected validation, got %+v", e)
+    }
+
+    empty := ""
+    _, e = svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: &empty})
+    if e == nil || !domainerr.IsCode(e, domainerr.CodeValidation) {
+        t.Fatalf("expected validation for empty title, got %+v", e)
     }
 }
 
 func TestUpdate_NotFound(t *testing.T) {
     svc := New(&fake@Name@Repo{})
+    done := true
 
-    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: "x"})
+    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Done: &done})
     if e == nil || !domainerr.IsCode(e, domainerr.CodeNotFound) {
         t.Fatalf("expected not_found, got %+v", e)
     }
@@ -815,8 +875,9 @@ func TestUpdate_NotFound(t *testing.T) {
 
 func TestUpdate_InternalError(t *testing.T) {
     svc := New(&fake@Name@Repo{updateErr: errors.New("db down")})
+    done := true
 
-    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: "x"})
+    _, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Done: &done})
     if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
         t.Fatalf("expected internal, got %+v", e)
     }
@@ -872,6 +933,7 @@ HANDLER_TEMPLATE = r"""package http
 
 import (
     @name@service "@module@/internal/service/@name@"
+    "@module@/pkg/errcode"
     "@module@/pkg/pagination"
     "@module@/pkg/request"
     "@module@/pkg/resp"
@@ -891,9 +953,11 @@ type create@Name@Req struct {
     Title string `json:"title" binding:"required,min=1,max=200"`
 }
 
+// update@Name@Req 是 PATCH 请求体：两个字段都是可选的指针，
+// 用于区分「未提供（nil，保持原值）」与「显式传值（含 done=false）」。
 type update@Name@Req struct {
-    Title string `json:"title" binding:"required,min=1,max=200"`
-    Done  bool   `json:"done"`
+    Title *string `json:"title" binding:"omitempty,min=1,max=200"`
+    Done  *bool   `json:"done"`
 }
 
 type @name@IDParam struct {
@@ -972,6 +1036,12 @@ func (h *User@Name@Handler) Update(c *gin.Context) {
 
     var req update@Name@Req
     if !request.Bind(c, &req) {
+        return
+    }
+    // 没有任何字段的 PATCH 没有可更新的内容：在边界直接拒绝，
+    // 避免一次无意义的写库（service 层保留同样的校验兜底）。
+    if req.Title == nil && req.Done == nil {
+        resp.Fail(c, errcode.ErrValidation)
         return
     }
 
@@ -1057,6 +1127,29 @@ func TestDelete@Name@_Success(t *testing.T) {
         "/api/v1/user/@plural@/11111111-1111-1111-1111-111111111111", nil, authHeaders(repo.RoleUser)...)
     assertStatusCode(t, w, body, http.StatusOK, 0)
 }
+
+// TestUpdate@Name@_Partial 固定 PATCH 语义：只传 title 时，
+// service 收到的 Done 必须是 nil（未提供），不能是 bool 零值 false。
+func TestUpdate@Name@_Partial(t *testing.T) {
+    r, ts := newTestServer(t)
+    var got *@name@service.UpdateInput
+    ts.@name@.updateFn = func(_ context.Context, _, @name@ID string, in *@name@service.UpdateInput) (*@name@service.Item, error) {
+        got = in
+        return &@name@service.Item{ID: @name@ID, Title: "renamed", Done: true}, nil
+    }
+
+    w, body := doJSON(t, r, http.MethodPatch,
+        "/api/v1/user/@plural@/11111111-1111-1111-1111-111111111111",
+        map[string]any{"title": "renamed"}, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusOK, 0)
+
+    if got == nil || got.Title == nil || *got.Title != "renamed" {
+        t.Fatalf("title 未按请求传入: %+v", got)
+    }
+    if got.Done != nil {
+        t.Fatalf("done 未提供却被传成 %v（会把原本 true 的 done 静默重置）", *got.Done)
+    }
+}
 """
 
 FAKE_TEMPLATE = r"""
@@ -1097,7 +1190,14 @@ func (f *fake@Name@Service) Update(ctx context.Context, userID, @name@ID string,
     if f.updateFn != nil {
         return f.updateFn(ctx, userID, @name@ID, in)
     }
-    return &@name@service.Item{ID: @name@ID, Title: in.Title, Done: in.Done}, nil
+    item := &@name@service.Item{ID: @name@ID, Title: "demo"}
+    if in.Title != nil {
+        item.Title = *in.Title
+    }
+    if in.Done != nil {
+        item.Done = *in.Done
+    }
+    return item, nil
 }
 
 func (f *fake@Name@Service) Delete(ctx context.Context, userID, @name@ID string) error {
@@ -1134,7 +1234,7 @@ func (m @Name@Module) Register(v1 *gin.RouterGroup) error {
 
 OPENAPI_SCHEMAS_TEMPLATE = r"""    @Name@Item:
       type: object
-      required: [id, title, done, createdAt, updatedAt]
+      required: [id, title, done, created_at, updated_at]
       properties:
         id:
           type: string
@@ -1142,10 +1242,10 @@ OPENAPI_SCHEMAS_TEMPLATE = r"""    @Name@Item:
           type: string
         done:
           type: boolean
-        createdAt:
+        created_at:
           type: string
           example: "2026-06-05T10:00:00Z"
-        updatedAt:
+        updated_at:
           type: string
           example: "2026-06-05T10:00:00Z"
 
@@ -1178,7 +1278,9 @@ OPENAPI_SCHEMAS_TEMPLATE = r"""    @Name@Item:
 
     Update@Name@Req:
       type: object
-      required: [title]
+      description: |
+        部分更新（PATCH）：只更新请求体中出现的字段，未出现的字段保持原值。
+        两个字段都省略时返回参数校验错误。
       properties:
         title:
           type: string
@@ -1186,7 +1288,7 @@ OPENAPI_SCHEMAS_TEMPLATE = r"""    @Name@Item:
           maxLength: 200
         done:
           type: boolean
-          description: 省略时按 false 处理
+          description: 显式传 false 会把 done 置为未完成；省略则保持原值
 """
 
 OPENAPI_PATHS_TEMPLATE = r"""  /api/v1/user/@plural@:
@@ -1420,8 +1522,9 @@ func test@Name@CreateAndGet(t *testing.T, env Env) {
     }
 }
 
-// test@Name@Update 固定 Update 语义：title/done 全量覆盖，updated_at 前进而
-// created_at 不变；目标行不存在（随机 ID 或错误的 user_id）一律映射 ErrNotFound。
+// test@Name@Update 固定 PATCH 语义：只写非 nil 字段（另一字段保持原值），
+// updated_at 前进而 created_at 不变；目标行不存在（随机 ID 或错误的 user_id）
+// 一律映射 ErrNotFound。
 func test@Name@Update(t *testing.T, env Env) {
     ctx := context.Background()
     u := createUser(t, env, repo.RoleUser)
@@ -1432,12 +1535,14 @@ func test@Name@Update(t *testing.T, env Env) {
     // 2ms 间隔用来消掉微秒并列。
     time.Sleep(2 * time.Millisecond)
 
-    updated, err := items.Update(ctx, created.ID, u.ID, "after", true)
+    // 只更新 done：title 必须保持原值。
+    done := true
+    updated, err := items.Update(ctx, created.ID, u.ID, nil, &done)
     if err != nil {
-        t.Fatalf("Update: %v", err)
+        t.Fatalf("Update(done only): %v", err)
     }
-    if updated.Title != "after" || !updated.Done {
-        t.Errorf("updated @name@ mismatch: %+v", updated)
+    if updated.Title != "before" || !updated.Done {
+        t.Errorf("done-only update overwrote title: %+v", updated)
     }
     if !updated.CreatedAt.Equal(created.CreatedAt) {
         t.Errorf("created_at changed on update: %v -> %v", created.CreatedAt, updated.CreatedAt)
@@ -1446,12 +1551,32 @@ func test@Name@Update(t *testing.T, env Env) {
         t.Errorf("updated_at did not advance: %v -> %v", created.UpdatedAt, updated.UpdatedAt)
     }
 
+    // 只更新 title：done 必须保持 true。
+    title := "after"
+    updated, err = items.Update(ctx, created.ID, u.ID, &title, nil)
+    if err != nil {
+        t.Fatalf("Update(title only): %v", err)
+    }
+    if updated.Title != "after" || !updated.Done {
+        t.Errorf("title-only update reset done: %+v", updated)
+    }
+
+    // 两个字段都覆盖：显式 false 必须生效。
+    no := false
+    updated, err = items.Update(ctx, created.ID, u.ID, &title, &no)
+    if err != nil {
+        t.Fatalf("Update(both): %v", err)
+    }
+    if updated.Done {
+        t.Errorf("explicit done=false was ignored: %+v", updated)
+    }
+
     got := mustGet@Name@(t, env, created.ID, u.ID)
-    if got.Title != "after" || !got.Done {
+    if got.Title != "after" || got.Done {
         t.Errorf("Get after Update = %+v", got)
     }
 
-    if _, err := items.Update(ctx, uuid.New(), u.ID, "ghost", false); !errors.Is(err, repo.ErrNotFound) {
+    if _, err := items.Update(ctx, uuid.New(), u.ID, &title, &done); !errors.Is(err, repo.ErrNotFound) {
         t.Errorf("Update(random) error = %v, want ErrNotFound", err)
     }
 }
@@ -1515,7 +1640,8 @@ func test@Name@CrossUserIsolation(t *testing.T, env Env) {
     if _, err := items.GetByIDAndUserID(ctx, owned.ID, other.ID); !errors.Is(err, repo.ErrNotFound) {
         t.Errorf("Get(owner @name@ as other) error = %v, want ErrNotFound", err)
     }
-    if _, err := items.Update(ctx, owned.ID, other.ID, "hijacked", true); !errors.Is(err, repo.ErrNotFound) {
+    yes := true
+    if _, err := items.Update(ctx, owned.ID, other.ID, nil, &yes); !errors.Is(err, repo.ErrNotFound) {
         t.Errorf("Update(owner @name@ as other) error = %v, want ErrNotFound", err)
     }
     if err := items.Delete(ctx, owned.ID, other.ID); !errors.Is(err, repo.ErrNotFound) {

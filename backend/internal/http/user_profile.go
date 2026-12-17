@@ -26,9 +26,11 @@ func NewUserProfileHandler(svc userservice.Service) *UserProfileHandler {
 	return &UserProfileHandler{svc: svc}
 }
 
+// updateProfileReq 是 PATCH 请求体：指针用于区分「未提供（nil，保持原值）」
+// 与「显式传空串（清空该字段）」。
 type updateProfileReq struct {
-	Nickname string `json:"nickname" binding:"omitempty,max=30"`
-	Avatar   string `json:"avatar"   binding:"omitempty,max=500"`
+	Nickname *string `json:"nickname" binding:"omitempty,max=30"`
+	Avatar   *string `json:"avatar"   binding:"omitempty,max=500"`
 }
 
 // GetProfile 获取当前登录用户的个人资料。
@@ -58,7 +60,8 @@ func (h *UserProfileHandler) UpdateProfile(c *gin.Context) {
 	if !request.Bind(c, &req) {
 		return
 	}
-	if req.Nickname == "" && req.Avatar == "" {
+	// 两个字段都未提供时没有可更新的内容（显式空串是合法输入，用于清空）。
+	if req.Nickname == nil && req.Avatar == nil {
 		resp.Fail(c, errcode.ErrValidation)
 		return
 	}

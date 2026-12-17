@@ -220,7 +220,7 @@ components:
 
     TodoItem:
       type: object
-      required: [id, title, done, createdAt, updatedAt]
+      required: [id, title, done, created_at, updated_at]
       properties:
         id:
           type: string
@@ -228,10 +228,10 @@ components:
           type: string
         done:
           type: boolean
-        createdAt:
+        created_at:
           type: string
           example: "2026-06-05T10:00:00Z"
-        updatedAt:
+        updated_at:
           type: string
           example: "2026-06-05T10:00:00Z"
 
@@ -388,6 +388,9 @@ components:
 
     UpdateProfileReq:
       type: object
+      description: |
+        部分更新（PATCH）：只更新请求体中出现的字段。
+        `avatar` 显式传空串表示清空；省略该字段则保持原值。两个字段都省略时返回参数校验错误。
       properties:
         nickname:
           type: string
@@ -397,6 +400,7 @@ components:
           type: string
           maxLength: 500
           nullable: true
+          description: 传空串表示清空头像；省略则保持原值
 
     ChangePasswordReq:
       type: object
@@ -421,7 +425,9 @@ components:
 
     UpdateTodoReq:
       type: object
-      required: [title]
+      description: |
+        部分更新（PATCH）：只更新请求体中出现的字段，未出现的字段保持原值。
+        两个字段都省略时返回参数校验错误。
       properties:
         title:
           type: string
@@ -429,7 +435,7 @@ components:
           maxLength: 200
         done:
           type: boolean
-          description: 省略时按 false 处理
+          description: 显式传 false 会把 done 置为未完成；省略则保持原值
 
 paths:
   /health:

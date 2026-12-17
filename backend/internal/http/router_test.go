@@ -323,7 +323,8 @@ func TestGetProfile_Success(t *testing.T) {
 
 func TestUpdateProfile_EmptyBody(t *testing.T) {
 	r, _ := newTestServer(t)
-	// nickname 和 avatar 都为空 → handler 返回 ErrValidation
+	// nickname 和 avatar 都未提供（nil）→ handler 返回 ErrValidation；
+	// 显式空串是「清空该字段」的合法输入，见 user_patch_test.go。
 	w, body := doJSON(t, r, http.MethodPatch, "/api/v1/user/profile", gin.H{}, authHeaders(repo.RoleUser)...)
 	assertStatusCode(t, w, body, http.StatusBadRequest, errcode.ErrValidation.Code)
 }

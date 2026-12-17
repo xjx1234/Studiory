@@ -12,13 +12,13 @@ import (
 	"go.uber.org/zap"
 )
 
-// Item 对外返回的待办结构。
+// Item 对外返回的待办结构。字段命名与全站一致使用 snake_case。
 type Item struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	Done      bool   `json:"done"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // CreateInput 创建待办。
@@ -26,10 +26,11 @@ type CreateInput struct {
 	Title string
 }
 
-// UpdateInput 更新待办（全量字段，示例保持简单）。
+// UpdateInput 更新待办（PATCH 语义）：nil 表示未提供、保持原值；
+// 显式传空串/零值的指针才会覆盖。两者都为 nil 由 service 拒绝。
 type UpdateInput struct {
-	Title string
-	Done  bool
+	Title *string
+	Done  *bool
 }
 
 // Service 示例模块业务入口。
@@ -135,8 +136,11 @@ func (s *serviceImpl) Update(ctx context.Context, userID, todoID string, in *Upd
 	if err != nil {
 		return nil, err
 	}
-	if in == nil || in.Title == "" {
-		return nil, domainerr.New(domainerr.CodeValidation, "title is required")
+	if in == nil || (in.Title == nil && in.Done == nil) {
+		return nil, domainerr.New(domainerr.CodeValidation, "at least one of title or done is required")
+	}
+	if in.Title != nil && *in.Title == "" {
+		return nil, domainerr.New(domainerr.CodeValidation, "title must not be empty")
 	}
 
 	row, err := s.todos.Update(ctx, tid, uid, in.Title, in.Done)

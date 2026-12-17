@@ -89,14 +89,19 @@ func (r *fakeTodoRepo) Create(_ context.Context, userID uuid.UUID, title string)
 	return &item, nil
 }
 
-func (r *fakeTodoRepo) Update(_ context.Context, id, userID uuid.UUID, title string, done bool) (*repo.Todo, error) {
+func (r *fakeTodoRepo) Update(_ context.Context, id, userID uuid.UUID, title *string, done *bool) (*repo.Todo, error) {
 	if r.updateErr != nil {
 		return nil, r.updateErr
 	}
 	for i := range r.items {
 		if r.items[i].ID == id && r.items[i].UserID == userID {
-			r.items[i].Title = title
-			r.items[i].Done = done
+			// 与真实 repo 一致：只有非 nil 字段被覆盖。
+			if title != nil {
+				r.items[i].Title = *title
+			}
+			if done != nil {
+				r.items[i].Done = *done
+			}
 			r.items[i].UpdatedAt = time.Now()
 			return &r.items[i], nil
 		}
@@ -265,7 +270,9 @@ func TestUpdate_Success(t *testing.T) {
 		t.Fatalf("create failed: %+v", e)
 	}
 
-	updated, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Title: "new", Done: true})
+	title := "new"
+	done := true
+	updated, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Title: &title, Done: &done})
 	if e != nil {
 		t.Fatalf("update failed: %+v", e)
 	}
@@ -274,10 +281,47 @@ func TestUpdate_Success(t *testing.T) {
 	}
 }
 
-func TestUpdate_InvalidIDs(t *testing.T) {
+// TestUpdate_PartialFieldsPreserved 是 PATCH 语义回归：只提供 title 时
+// done 必须保持原值，只提供 done 时 title 必须保持原值。
+func TestUpdate_PartialFieldsPreserved(t *testing.T) {
+	userID := uuid.New()
 	svc := New(&fakeTodoRepo{})
 
-	_, e := svc.Update(context.Background(), "not-a-uuid", uuid.New().String(), &UpdateInput{Title: "x"})
+	created, e := svc.Create(context.Background(), userID.String(), &CreateInput{Title: "keep"})
+	if e != nil {
+		t.Fatalf("create failed: %+v", e)
+	}
+	done := true
+	if _, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Done: &done}); e != nil {
+		t.Fatalf("update done failed: %+v", e)
+	}
+
+	// 只改标题：done 不能被重置为 false。
+	title := "renamed"
+	updated, e := svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Title: &title})
+	if e != nil {
+		t.Fatalf("update title failed: %+v", e)
+	}
+	if updated.Title != "renamed" || !updated.Done {
+		t.Fatalf("partial update reset done: %+v", updated)
+	}
+
+	// 只改 done=false：标题保持不变。
+	undone := false
+	updated, e = svc.Update(context.Background(), userID.String(), created.ID, &UpdateInput{Done: &undone})
+	if e != nil {
+		t.Fatalf("update done=false failed: %+v", e)
+	}
+	if updated.Title != "renamed" || updated.Done {
+		t.Fatalf("partial update lost title: %+v", updated)
+	}
+}
+
+func TestUpdate_InvalidIDs(t *testing.T) {
+	svc := New(&fakeTodoRepo{})
+	done := true
+
+	_, e := svc.Update(context.Background(), "not-a-uuid", uuid.New().String(), &UpdateInput{Done: &done})
 	if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
@@ -286,16 +330,24 @@ func TestUpdate_InvalidIDs(t *testing.T) {
 func TestUpdate_ValidationError(t *testing.T) {
 	svc := New(&fakeTodoRepo{})
 
-	_, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: ""})
+	// 没有任何字段可更新（PATCH 空体）必须显式报错，而不是静默 no-op。
+	_, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{})
 	if e == nil || !domainerr.IsCode(e, domainerr.CodeValidation) {
 		t.Fatalf("expected validation, got %+v", e)
+	}
+
+	empty := ""
+	_, e = svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: &empty})
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeValidation) {
+		t.Fatalf("expected validation for empty title, got %+v", e)
 	}
 }
 
 func TestUpdate_NotFound(t *testing.T) {
 	svc := New(&fakeTodoRepo{})
+	done := true
 
-	_, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: "x"})
+	_, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Done: &done})
 	if e == nil || !domainerr.IsCode(e, domainerr.CodeNotFound) {
 		t.Fatalf("expected not_found, got %+v", e)
 	}
@@ -303,8 +355,9 @@ func TestUpdate_NotFound(t *testing.T) {
 
 func TestUpdate_InternalError(t *testing.T) {
 	svc := New(&fakeTodoRepo{updateErr: errors.New("db down")})
+	done := true
 
-	_, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Title: "x"})
+	_, e := svc.Update(context.Background(), uuid.New().String(), uuid.New().String(), &UpdateInput{Done: &done})
 	if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("expected internal, got %+v", e)
 	}

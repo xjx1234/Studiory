@@ -79,18 +79,25 @@ func (r *todoRepo) Create(ctx context.Context, userID uuid.UUID, title string) (
 	return getTodoByIDAndUserIDOn(ctx, r.idb, r.d, row.ID, userID)
 }
 
-// Update 为全量覆盖写。RowsAffected 不参与判断：值未变化的 no-op 更新也必须
-// 通过回查返回行；回查带 user_id 守卫，跨用户更新映射 ErrNotFound。
-func (r *todoRepo) Update(ctx context.Context, id, userID uuid.UUID, title string, done bool) (*repo.Todo, error) {
-	_, err := r.idb.NewUpdate().
+// Update 是部分更新（PATCH）：只 SET 非 nil 的列，始终推进 updated_at。
+//
+// 以前是全量覆盖，调用方漏传字段时存储层会把零值写回去——客户端只想改标题，
+// done 却被静默重置为 false。已提供的字段才进 SET 列表，避免这个错误。
+// RowsAffected 不参与判断：值未变化的 no-op 更新也必须通过回查返回行；
+// 回查带 user_id 守卫，跨用户更新映射 ErrNotFound。
+func (r *todoRepo) Update(ctx context.Context, id, userID uuid.UUID, title *string, done *bool) (*repo.Todo, error) {
+	q := r.idb.NewUpdate().
 		Model((*todoRow)(nil)).
-		Set("title = ?", title).
-		Set("done = ?", done).
 		Set("updated_at = "+r.d.updatedAtExpr()).
 		Where("id = ?", id).
-		Where("user_id = ?", userID).
-		Exec(ctx)
-	if err != nil {
+		Where("user_id = ?", userID)
+	if title != nil {
+		q = q.Set("title = ?", *title)
+	}
+	if done != nil {
+		q = q.Set("done = ?", *done)
+	}
+	if _, err := q.Exec(ctx); err != nil {
 		return nil, wrapErr(r.d, err)
 	}
 	return getTodoByIDAndUserIDOn(ctx, r.idb, r.d, id, userID)

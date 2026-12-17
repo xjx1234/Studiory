@@ -67,8 +67,9 @@ func testTodoCreateAndGet(t *testing.T, env Env) {
 	}
 }
 
-// testTodoUpdate 固定 Update 语义：title/done 全量覆盖，updated_at 前进而
-// created_at 不变；目标行不存在（随机 ID 或错误的 user_id）一律映射 ErrNotFound。
+// testTodoUpdate 固定 PATCH 语义：只写非 nil 字段（另一字段保持原值），
+// updated_at 前进而 created_at 不变；目标行不存在（随机 ID 或错误的 user_id）
+// 一律映射 ErrNotFound。
 func testTodoUpdate(t *testing.T, env Env) {
 	ctx := context.Background()
 	u := createUser(t, env, repo.RoleUser)
@@ -80,12 +81,14 @@ func testTodoUpdate(t *testing.T, env Env) {
 	// 前进，断言会响亮失败而非静默漂移）。2ms 间隔用来消掉微秒并列。
 	time.Sleep(2 * time.Millisecond)
 
-	updated, err := todos.Update(ctx, created.ID, u.ID, "after", true)
+	// 只更新 done：title 必须保持原值（修复前会被空串覆盖）。
+	done := true
+	updated, err := todos.Update(ctx, created.ID, u.ID, nil, &done)
 	if err != nil {
-		t.Fatalf("Update: %v", err)
+		t.Fatalf("Update(done only): %v", err)
 	}
-	if updated.Title != "after" || !updated.Done {
-		t.Errorf("updated todo mismatch: %+v", updated)
+	if updated.Title != "before" || !updated.Done {
+		t.Errorf("done-only update overwrote title: %+v", updated)
 	}
 	if !updated.CreatedAt.Equal(created.CreatedAt) {
 		t.Errorf("created_at changed on update: %v -> %v", created.CreatedAt, updated.CreatedAt)
@@ -94,12 +97,32 @@ func testTodoUpdate(t *testing.T, env Env) {
 		t.Errorf("updated_at did not advance: %v -> %v", created.UpdatedAt, updated.UpdatedAt)
 	}
 
+	// 只更新 title：done 必须保持 true（修复前会被静默重置为 false）。
+	title := "after"
+	updated, err = todos.Update(ctx, created.ID, u.ID, &title, nil)
+	if err != nil {
+		t.Fatalf("Update(title only): %v", err)
+	}
+	if updated.Title != "after" || !updated.Done {
+		t.Errorf("title-only update reset done: %+v", updated)
+	}
+
+	// 两个字段都覆盖：显式 false 必须生效。
+	no := false
+	updated, err = todos.Update(ctx, created.ID, u.ID, &title, &no)
+	if err != nil {
+		t.Fatalf("Update(both): %v", err)
+	}
+	if updated.Done {
+		t.Errorf("explicit done=false was ignored: %+v", updated)
+	}
+
 	got := mustGetTodo(t, env, created.ID, u.ID)
-	if got.Title != "after" || !got.Done {
+	if got.Title != "after" || got.Done {
 		t.Errorf("Get after Update = %+v", got)
 	}
 
-	if _, err := todos.Update(ctx, uuid.New(), u.ID, "ghost", false); !errors.Is(err, repo.ErrNotFound) {
+	if _, err := todos.Update(ctx, uuid.New(), u.ID, &title, &done); !errors.Is(err, repo.ErrNotFound) {
 		t.Errorf("Update(random) error = %v, want ErrNotFound", err)
 	}
 }
@@ -163,7 +186,8 @@ func testTodoCrossUserIsolation(t *testing.T, env Env) {
 	if _, err := todos.GetByIDAndUserID(ctx, owned.ID, other.ID); !errors.Is(err, repo.ErrNotFound) {
 		t.Errorf("Get(owner todo as other) error = %v, want ErrNotFound", err)
 	}
-	if _, err := todos.Update(ctx, owned.ID, other.ID, "hijacked", true); !errors.Is(err, repo.ErrNotFound) {
+	yes := true
+	if _, err := todos.Update(ctx, owned.ID, other.ID, nil, &yes); !errors.Is(err, repo.ErrNotFound) {
 		t.Errorf("Update(owner todo as other) error = %v, want ErrNotFound", err)
 	}
 	if err := todos.Delete(ctx, owned.ID, other.ID); !errors.Is(err, repo.ErrNotFound) {

@@ -118,11 +118,11 @@ func (f *fakeUserService) UpdateProfile(ctx context.Context, userID string, in *
 		return f.updateProfileFn(ctx, userID, in)
 	}
 	p := defaultProfile(userID)
-	if in.Nickname != "" {
-		p.Nickname = in.Nickname
+	if in.Nickname != nil {
+		p.Nickname = *in.Nickname
 	}
-	if in.Avatar != "" {
-		p.Avatar = in.Avatar
+	if in.Avatar != nil {
+		p.Avatar = *in.Avatar
 	}
 	return p, nil
 }
@@ -220,7 +220,14 @@ func (f *fakeTodoService) Update(ctx context.Context, userID, todoID string, in 
 	if f.updateFn != nil {
 		return f.updateFn(ctx, userID, todoID, in)
 	}
-	return &todoservice.Item{ID: todoID, Title: in.Title, Done: in.Done}, nil
+	item := &todoservice.Item{ID: todoID, Title: "demo"}
+	if in.Title != nil {
+		item.Title = *in.Title
+	}
+	if in.Done != nil {
+		item.Done = *in.Done
+	}
+	return item, nil
 }
 
 func (f *fakeTodoService) Delete(ctx context.Context, userID, todoID string) error {

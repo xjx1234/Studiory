@@ -54,6 +54,13 @@ POST /api/v1/user/todos
 
 ### 更新
 
+PATCH 是部分更新：只传需要修改的字段，未出现的字段保持原值；两个字段都省略返回参数校验错误。
+
+```json
+PATCH /api/v1/user/todos/{id}
+{ "done": true }
+```
+
 ```json
 PATCH /api/v1/user/todos/{id}
 { "title": "学完第一章", "done": true }

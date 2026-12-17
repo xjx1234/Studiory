@@ -24,10 +24,11 @@ type ProfileResult struct {
 	Role     string `json:"role"`
 }
 
-// UpdateProfileInput 更新资料请求。
+// UpdateProfileInput 更新资料请求（PATCH 语义）：nil 表示未提供、保持原值；
+// 显式传入的空串用于清空该字段。
 type UpdateProfileInput struct {
-	Nickname string
-	Avatar   string
+	Nickname *string
+	Avatar   *string
 }
 
 // ChangePasswordInput 改密请求。
@@ -114,12 +115,12 @@ func (s *userServiceImpl) UpdateProfile(ctx context.Context, userID string, in *
 	}
 
 	nickname := user.Nickname
-	if in.Nickname != "" {
-		nickname = in.Nickname
+	if in.Nickname != nil {
+		nickname = *in.Nickname
 	}
 	avatar := user.Avatar
-	if in.Avatar != "" {
-		avatar = in.Avatar
+	if in.Avatar != nil {
+		avatar = *in.Avatar
 	}
 
 	updated, err := s.users.UpdateProfile(ctx, id, nickname, avatar)

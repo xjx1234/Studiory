@@ -2,6 +2,7 @@ package http
 
 import (
 	todoservice "backend/internal/service/todo"
+	"backend/pkg/errcode"
 	"backend/pkg/pagination"
 	"backend/pkg/request"
 	"backend/pkg/resp"
@@ -21,9 +22,11 @@ type createTodoReq struct {
 	Title string `json:"title" binding:"required,min=1,max=200"`
 }
 
+// updateTodoReq 是 PATCH 请求体：两个字段都是可选的指针，
+// 用于区分「未提供（nil，保持原值）」与「显式传值（含 done=false）」。
 type updateTodoReq struct {
-	Title string `json:"title" binding:"required,min=1,max=200"`
-	Done  bool   `json:"done"`
+	Title *string `json:"title" binding:"omitempty,min=1,max=200"`
+	Done  *bool   `json:"done"`
 }
 
 type todoIDParam struct {
@@ -102,6 +105,12 @@ func (h *UserTodoHandler) Update(c *gin.Context) {
 
 	var req updateTodoReq
 	if !request.Bind(c, &req) {
+		return
+	}
+	// 没有任何字段的 PATCH 没有可更新的内容：在边界直接拒绝，
+	// 避免一次无意义的写库（service 层保留同样的校验兜底）。
+	if req.Title == nil && req.Done == nil {
+		resp.Fail(c, errcode.ErrValidation)
 		return
 	}
 

@@ -43,6 +43,9 @@ func TestGetProfile_IncludesEmail(t *testing.T) {
 	}
 }
 
+// strPtr 构造 PATCH 语义下的「显式传值」指针。
+func strPtr(s string) *string { return &s }
+
 func TestUpdateProfile(t *testing.T) {
 	id := uuid.New()
 	fakeRepo := testutil.NewFakeUserRepo()
@@ -56,14 +59,35 @@ func TestUpdateProfile(t *testing.T) {
 	svc := New(fakeRepo)
 
 	profile, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{
-		Nickname: "新昵称",
-		Avatar:   "https://example.com/a.png",
+		Nickname: strPtr("新昵称"),
+		Avatar:   strPtr("https://example.com/a.png"),
 	})
 	if e != nil {
 		t.Fatalf("update failed: %+v", e)
 	}
 	if profile.Nickname != "新昵称" || profile.Avatar != "https://example.com/a.png" {
 		t.Fatalf("unexpected profile: %+v", profile)
+	}
+}
+
+// TestUpdateProfile_ExplicitEmptyAvatarClears 是清空语义回归：
+// 显式传空串必须清空 avatar，而「未提供（nil）」才保留旧值。
+func TestUpdateProfile_ExplicitEmptyAvatarClears(t *testing.T) {
+	id := uuid.New()
+	fakeRepo := testutil.NewFakeUserRepo()
+	fakeRepo.Users[id] = &repo.User{ID: id, Nickname: "旧昵称", Avatar: "old.png", Role: repo.RoleUser}
+
+	svc := New(fakeRepo)
+
+	profile, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Avatar: strPtr("")})
+	if e != nil {
+		t.Fatalf("update failed: %+v", e)
+	}
+	if profile.Avatar != "" {
+		t.Fatalf("avatar = %q, want cleared", profile.Avatar)
+	}
+	if profile.Nickname != "旧昵称" {
+		t.Fatalf("nickname changed unexpectedly: %+v", profile)
 	}
 }
 
@@ -86,7 +110,7 @@ func TestUpdateProfile_EmptyFieldsKeepOldValues(t *testing.T) {
 func TestUpdateProfile_InvalidUserID(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
-	_, e := svc.UpdateProfile(context.Background(), "not-a-uuid", &UpdateProfileInput{Nickname: "x"})
+	_, e := svc.UpdateProfile(context.Background(), "not-a-uuid", &UpdateProfileInput{Nickname: strPtr("x")})
 	if !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 		t.Fatalf("expected invalid_argument, got %+v", e)
 	}
@@ -107,7 +131,7 @@ func TestUpdateProfile_NilInput(t *testing.T) {
 func TestUpdateProfile_UserNotFound(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 
-	_, e := svc.UpdateProfile(context.Background(), uuid.New().String(), &UpdateProfileInput{Nickname: "x"})
+	_, e := svc.UpdateProfile(context.Background(), uuid.New().String(), &UpdateProfileInput{Nickname: strPtr("x")})
 	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
 		t.Fatalf("expected not_found, got %+v", e)
 	}
@@ -118,7 +142,7 @@ func TestUpdateProfile_LookupInternalError(t *testing.T) {
 	fakeRepo.GetByIDErr = errors.New("db down")
 	svc := New(fakeRepo)
 
-	_, e := svc.UpdateProfile(context.Background(), uuid.New().String(), &UpdateProfileInput{Nickname: "x"})
+	_, e := svc.UpdateProfile(context.Background(), uuid.New().String(), &UpdateProfileInput{Nickname: strPtr("x")})
 	if !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("expected internal, got %+v", e)
 	}
@@ -131,7 +155,7 @@ func TestUpdateProfile_UpdateInternalError(t *testing.T) {
 	fakeRepo.UpdateProfileErr = errors.New("db down")
 	svc := New(fakeRepo)
 
-	_, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Nickname: "x"})
+	_, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Nickname: strPtr("x")})
 	if !domainerr.IsCode(e, domainerr.CodeInternal) {
 		t.Fatalf("expected internal, got %+v", e)
 	}
@@ -144,7 +168,7 @@ func TestUpdateProfile_UpdateReturnsNotFound(t *testing.T) {
 	fakeRepo.UpdateProfileErr = repo.ErrNotFound
 	svc := New(fakeRepo)
 
-	_, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Nickname: "x"})
+	_, e := svc.UpdateProfile(context.Background(), id.String(), &UpdateProfileInput{Nickname: strPtr("x")})
 	if !domainerr.IsCode(e, domainerr.CodeNotFound) {
 		t.Fatalf("expected not_found, got %+v", e)
 	}
