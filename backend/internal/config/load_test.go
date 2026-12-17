@@ -206,6 +206,115 @@ func TestLoad_RateLimitUserPerMinuteFallsBackWhenUnset(t *testing.T) {
 	}
 }
 
+func TestLoad_RateLimitRedisStrictDefaultsAndOverrides(t *testing.T) {
+	t.Run("production defaults to strict", func(t *testing.T) {
+		t.Setenv("CONFIG_PATH", t.TempDir())
+		t.Setenv("APP_ENV", "production")
+
+		cfg := mustLoad(t)
+		if !cfg.RateLimitRedisStrict {
+			t.Fatal("RateLimitRedisStrict = false in production without override, want true")
+		}
+	})
+
+	t.Run("production can opt out explicitly for compatibility", func(t *testing.T) {
+		t.Setenv("CONFIG_PATH", t.TempDir())
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("RATE_LIMIT_REDIS_STRICT", "false")
+
+		cfg := mustLoad(t)
+		if cfg.RateLimitRedisStrict {
+			t.Fatal("RateLimitRedisStrict = true when RATE_LIMIT_REDIS_STRICT=false, want false")
+		}
+	})
+
+	t.Run("development defaults to non-strict and allows opt-in", func(t *testing.T) {
+		t.Setenv("CONFIG_PATH", t.TempDir())
+		t.Setenv("APP_ENV", "development")
+
+		cfg := mustLoad(t)
+		if cfg.RateLimitRedisStrict {
+			t.Fatal("RateLimitRedisStrict = true in development by default, want false")
+		}
+
+		t.Setenv("RATE_LIMIT_REDIS_STRICT", "true")
+		cfg = mustLoad(t)
+		if !cfg.RateLimitRedisStrict {
+			t.Fatal("RateLimitRedisStrict = false when RATE_LIMIT_REDIS_STRICT=true, want true")
+		}
+	})
+
+	t.Run("production with real base.yaml only (no production.yaml) stays strict", func(t *testing.T) {
+		dir := t.TempDir()
+		rawBase, err := os.ReadFile(filepath.Join("..", "..", "config", "base.yaml"))
+		if err != nil {
+			t.Fatalf("read repo base.yaml: %v", err)
+		}
+		writeYAML(t, dir, "base.yaml", string(rawBase))
+
+		t.Setenv("CONFIG_PATH", dir)
+		t.Setenv("APP_ENV", "production")
+
+		cfg := mustLoad(t)
+		if !cfg.RateLimitRedisStrict {
+			t.Fatal("RateLimitRedisStrict = false when loading base.yaml without production.yaml in production, want true")
+		}
+	})
+
+	t.Run("local.yaml app.env=production without APP_ENV defaults to strict and respects explicit false", func(t *testing.T) {
+		dir := t.TempDir()
+		rawBase, err := os.ReadFile(filepath.Join("..", "..", "config", "base.yaml"))
+		if err != nil {
+			t.Fatalf("read repo base.yaml: %v", err)
+		}
+		writeYAML(t, dir, "base.yaml", string(rawBase))
+		writeYAML(t, dir, "local.yaml", "app:\n  env: production\n")
+
+		t.Setenv("CONFIG_PATH", dir)
+		// 先用 t.Setenv 登记自动恢复，再 Unsetenv 确保本用例期间系统环境变量 APP_ENV 未设置。
+		t.Setenv("APP_ENV", "")
+		_ = os.Unsetenv("APP_ENV")
+
+		cfg := mustLoad(t)
+		if !cfg.IsProd() {
+			t.Fatalf("cfg.IsProd() = false (AppEnv=%q), want true from local.yaml", cfg.AppEnv)
+		}
+		if !cfg.RateLimitRedisStrict {
+			t.Fatal("RateLimitRedisStrict = false when app.env=production only in local.yaml, want true")
+		}
+
+		// 不影响显式 false（不论来自 yaml 还是环境变量）。
+		writeYAML(t, dir, "local.yaml", "app:\n  env: production\nrate_limit:\n  redis_strict: false\n")
+		cfg = mustLoad(t)
+		if cfg.RateLimitRedisStrict {
+			t.Fatal("RateLimitRedisStrict = true when local.yaml explicitly sets false, want false")
+		}
+	})
+
+	t.Run("invalid RATE_LIMIT_REDIS_STRICT fails Load instead of silently disabling strict mode", func(t *testing.T) {
+		for _, bad := range []string{"treu", "yes", "invalid", ""} {
+			t.Setenv("CONFIG_PATH", t.TempDir())
+			t.Setenv("APP_ENV", "production")
+			t.Setenv("RATE_LIMIT_REDIS_STRICT", bad)
+
+			if _, err := Load(); err == nil {
+				t.Errorf("Load() succeeded for invalid RATE_LIMIT_REDIS_STRICT=%q, want error", bad)
+			}
+		}
+	})
+
+	t.Run("invalid rate_limit.redis_strict in yaml fails Load", func(t *testing.T) {
+		dir := t.TempDir()
+		writeYAML(t, dir, "base.yaml", "rate_limit:\n  redis_strict: treu\n")
+		t.Setenv("CONFIG_PATH", dir)
+		t.Setenv("APP_ENV", "production")
+
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() succeeded for invalid yaml rate_limit.redis_strict=\"treu\", want error")
+		}
+	})
+}
+
 func TestLoad_YAMLLayersMergeWithCorrectPriority(t *testing.T) {
 	dir := t.TempDir()
 	writeYAML(t, dir, "base.yaml", `

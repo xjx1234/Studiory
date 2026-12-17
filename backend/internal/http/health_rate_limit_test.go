@@ -20,9 +20,18 @@ import (
 func newRedisBackedTestRouter(t *testing.T, rdb *redis.Client) *gin.Engine {
 	t.Helper()
 
-	publicRL := middleware.RateLimit(1000, rdb, "test")
-	userRL := middleware.RateLimitByUser(1000, rdb, "test")
-	authRL := middleware.AuthRateLimit(1000, rdb, "test")
+	publicRL, err := middleware.RateLimit(1000, rdb, "test")
+	if err != nil {
+		t.Fatalf("RateLimit() error = %v", err)
+	}
+	userRL, err := middleware.RateLimitByUser(1000, rdb, "test")
+	if err != nil {
+		t.Fatalf("RateLimitByUser() error = %v", err)
+	}
+	authRL, err := middleware.AuthRateLimit(1000, rdb, "test")
+	if err != nil {
+		t.Fatalf("AuthRateLimit() error = %v", err)
+	}
 	deps := &Deps{
 		Cfg: &config.Config{
 			AppEnv:             "test",

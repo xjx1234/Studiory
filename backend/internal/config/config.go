@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -134,6 +135,10 @@ type Config struct {
 	RateLimitPerMinute     int // 未登录/公开路由：按 IP
 	RateLimitUserPerMinute int // 已鉴权路由：按 user_id
 	RateLimitAuthPerMinute int // 登录/注册：按 IP，独立于公共桶（bcrypt 成本高，需更严）
+	// RateLimitRedisStrict 控制 Redis 限流 store 初始化（如预加载 Lua 脚本）失败时的行为：
+	// true（严格模式）= 中止启动；false = 打 Error 日志并上报降级指标后回退到进程内内存限流。
+	// 生产默认开启（production.yaml / deploy/k8s/configmap.yaml），开发和显式兼容部署可设 false。
+	RateLimitRedisStrict bool
 
 	// ── 可观测 ────────────────────────────────────────────────────────────
 	MetricsEnabled bool
@@ -159,6 +164,11 @@ type Config struct {
 // 读取失败或合并失败都会返回 error，避免带着零值配置静默启动。
 func Load() (*Config, error) {
 	v, err := loadViper()
+	if err != nil {
+		return nil, err
+	}
+
+	rateLimitRedisStrict, err := parseStrictBool(v, "rate_limit.redis_strict")
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +242,7 @@ func Load() (*Config, error) {
 		RateLimitPerMinute:     v.GetInt("rate_limit.per_minute"),
 		RateLimitUserPerMinute: v.GetInt("rate_limit.user_per_minute"),
 		RateLimitAuthPerMinute: v.GetInt("rate_limit.auth_per_minute"),
+		RateLimitRedisStrict:   rateLimitRedisStrict,
 
 		MetricsEnabled: v.GetBool("metrics.enabled"),
 		MetricsToken:   v.GetString("metrics.token"),
@@ -478,6 +489,38 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// parseStrictBool 严格读取布尔配置项：区分「未配置」「显式 true/false」与「拼写错误/非法值」。
+// viper.GetBool 会把 `"treu"` 等非法字符串静默当成 false，用于安全开关时会悄悄降级；
+// 若已通过环境变量设置了空字符串（如 RATE_LIMIT_REDIS_STRICT=""），同样视为非法值直接报错。
+func parseStrictBool(v *viper.Viper, key string) (bool, error) {
+	if envName, ok := envBindings[key]; ok {
+		if raw, exists := os.LookupEnv(envName); exists {
+			b, err := strconv.ParseBool(strings.TrimSpace(raw))
+			if err != nil {
+				return false, fmt.Errorf("环境变量 %s=%q 不是合法布尔值（可选 true/false）: %w", envName, raw, err)
+			}
+			return b, nil
+		}
+	}
+
+	raw := v.Get(key)
+	if raw == nil {
+		return false, nil
+	}
+	switch val := raw.(type) {
+	case bool:
+		return val, nil
+	case string:
+		b, err := strconv.ParseBool(strings.TrimSpace(val))
+		if err != nil {
+			return false, fmt.Errorf("配置项 %s=%q 不是合法布尔值（可选 true/false）: %w", key, val, err)
+		}
+		return b, nil
+	default:
+		return false, fmt.Errorf("配置项 %s 的值 %v（类型 %T）不是合法布尔值", key, raw, raw)
+	}
+}
+
 // IsDev 是否为开发环境。
 func (c *Config) IsDev() bool {
 	return c.AppEnv == "development" || c.AppEnv == ""
@@ -600,6 +643,14 @@ func loadViper() (*viper.Viper, error) {
 	v.SetDefault("smtp.dial_timeout", "5s")
 	v.SetDefault("smtp.send_timeout", "10s")
 
+	// 限流存储启动策略：生产环境默认严格模式（Redis 限流脚本加载失败即中止启动，
+	// 防止多副本退化为各自计数）；显式设为 false 仍可用于兼容/应急降级。
+	// 开发、测试等环境默认 false，允许无 Redis 或兼容模式下回退内存 store。
+	// 必须在合并 local.yaml 与绑定环境变量之后按最终 app.env 判断，保证与 cfg.IsProd() 一致。
+	if v.GetString("app.env") == "production" {
+		v.SetDefault("rate_limit.redis_strict", true)
+	}
+
 	return v, nil
 }
 
@@ -697,6 +748,7 @@ var envBindings = map[string]string{
 	"rate_limit.per_minute":                   "RATE_LIMIT_PER_MINUTE",
 	"rate_limit.user_per_minute":              "RATE_LIMIT_USER_PER_MINUTE",
 	"rate_limit.auth_per_minute":              "RATE_LIMIT_AUTH_PER_MINUTE",
+	"rate_limit.redis_strict":                 "RATE_LIMIT_REDIS_STRICT",
 	"metrics.enabled":                         "METRICS_ENABLED",
 	"metrics.token":                           "METRICS_TOKEN",
 	"tracing.enabled":                         "TRACING_ENABLED",

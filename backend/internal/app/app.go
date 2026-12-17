@@ -165,8 +165,12 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 	}
 	compensator := revocation.NewCompensator(storage.PendingRevocations(), revoker, compensatorOpts...)
 
-	// 限流存储降级必须可观测：日志用于即时排障，指标用于告警（多副本下阈值会被放大）。
-	rateLimitOpts := []middleware.RateLimitOption{middleware.WithRateLimitLogger(logger)}
+	// 限流存储策略：严格模式下 Redis 限流脚本加载失败直接中止启动（生产默认开启）；
+	// 允许降级模式（开发或显式 RATE_LIMIT_REDIS_STRICT=false）则打日志、上报指标并退回进程内内存限流。
+	rateLimitOpts := []middleware.RateLimitOption{
+		middleware.WithRateLimitLogger(logger),
+		middleware.WithRateLimitStrictRedis(cfg.RateLimitRedisStrict),
+	}
 	if rateLimitObserver != nil {
 		rateLimitOpts = append(rateLimitOpts, middleware.WithRateLimitFallbackObserver(rateLimitObserver))
 	}
@@ -220,11 +224,12 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 	todoSvc := todoservice.New(storage.Todos(), todoservice.WithLogger(logger))
 
 	authMiddleware := middleware.Auth(tokenIssuer, sessionStore, cfg.AuthRedisFailOpen, logger)
-	publicRateLimit := middleware.RateLimit(cfg.RateLimitPerMinute, rdb, cfg.RedisKeyPrefix, rateLimitOpts...)
-	userRateLimit := middleware.RateLimitByUser(cfg.RateLimitUserPerMinute, rdb, cfg.RedisKeyPrefix, rateLimitOpts...)
-	// 登录/注册/重置密码单独限流：公共桶（60–120/min/IP）挡不住撞库与 bcrypt CPU 放大，
-	// 因此在 AuthModule 的分组级 IP 限流之外再叠加更小的独立配额。
-	authRateLimit := middleware.AuthRateLimit(cfg.AuthRateLimitPerMinuteOrDefault(), rdb, cfg.RedisKeyPrefix, rateLimitOpts...)
+	publicRateLimit, userRateLimit, authRateLimit, err := buildRateLimitMiddlewares(cfg, rdb, rateLimitOpts...)
+	if err != nil {
+		storage.Close()
+		_ = rdb.Close()
+		return nil, err
+	}
 
 	deps := &internalhttp.Deps{
 		Cfg:               cfg,
@@ -279,6 +284,31 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		cancelReconcile: cancelReconcile,
 		reconcileDone:   compensator.Done(),
 	}, nil
+}
+
+// buildRateLimitMiddlewares 装配公开、用户、敏感认证三组限流中间件。
+// 严格模式下任一 Redis 限流 store 初始化失败（如 Lua 脚本加载失败）都会向上返回错误，
+// 由 app.New 清理已建连接并中止启动。
+func buildRateLimitMiddlewares(
+	cfg *config.Config,
+	rdb redis.UniversalClient,
+	opts ...middleware.RateLimitOption,
+) (publicRL, userRL, authRL gin.HandlerFunc, err error) {
+	publicRL, err = middleware.RateLimit(cfg.RateLimitPerMinute, rdb, cfg.RedisKeyPrefix, opts...)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("init public rate limiter: %w", err)
+	}
+	userRL, err = middleware.RateLimitByUser(cfg.RateLimitUserPerMinute, rdb, cfg.RedisKeyPrefix, opts...)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("init user rate limiter: %w", err)
+	}
+	// 登录/注册/重置密码单独限流：公共桶（60–120/min/IP）挡不住撞库与 bcrypt CPU 放大，
+	// 因此在 AuthModule 的分组级 IP 限流之外再叠加更小的独立配额。
+	authRL, err = middleware.AuthRateLimit(cfg.AuthRateLimitPerMinuteOrDefault(), rdb, cfg.RedisKeyPrefix, opts...)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("init auth rate limiter: %w", err)
+	}
+	return publicRL, userRL, authRL, nil
 }
 
 // databaseReadyCheck 构造 /ready 使用的数据库探针。

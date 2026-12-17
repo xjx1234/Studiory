@@ -139,7 +139,7 @@
 - 按路由分组显式挂载：`PublicRateLimit` 仅挂在公开路由分组，已鉴权业务路由（如 `/api/v1/user`、`/api/v1/admin` 或新增独立模块）仅挂 `RateLimitByUser`，避免同 NAT 下多用户共享 IP 配额；未配置 `user_per_minute` 时默认与 `per_minute` 相同。
 - 登录/注册仍会命中公共 IP 桶，但真正生效的是更严的 `auth` 桶；这样即使公共桶被调大，撞库的 CPU 放大也受独立额度约束。
 - 库内部会在上述前缀下生成计数与时间窗口相关键（具体后缀随实现变化）。
-- Redis 不可用时回退到进程内 memory store（多实例限流不一致）。
+- Redis 限流 store 初始化默认在生产（`rate_limit.redis_strict=true` / `RATE_LIMIT_REDIS_STRICT=true`）下采用严格策略：连接 `PING` 成功但 Lua 脚本加载失败时直接中止启动，避免多副本静默退化为各自计数；开发或显式兼容模式（`redis_strict=false`）下记录 Error 并上报 `rate_limit_store_fallback_total` 指标后回退进程内 memory store。
 - store 在运行期报错（如 Redis 中途断连）时返回 `503` + `code 50002` 的统一 JSON 信封，而不是 panic 后被 Recovery 兜成"500 + 空 body"；`/health`、`/ready`、`/metrics` 不参与限流，探针始终反映真实依赖状态。
 
 ---

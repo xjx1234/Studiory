@@ -14,7 +14,18 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
+
+func mustRateLimit(t *testing.T, fn func() (gin.HandlerFunc, error)) gin.HandlerFunc {
+	t.Helper()
+	mw, err := fn()
+	if err != nil {
+		t.Fatalf("unexpected rate limiter init error: %v", err)
+	}
+	return mw
+}
 
 func TestRateLimitByIP_AppliesToMountedGroupOnly(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -25,7 +36,9 @@ func TestRateLimitByIP_AppliesToMountedGroupOnly(t *testing.T) {
 		hits++
 		c.Status(http.StatusOK)
 	})
-	public := r.Group("/api/v1/public", RateLimit(2, nil, "test"))
+	public := r.Group("/api/v1/public", mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return RateLimit(2, nil, "test")
+	}))
 	public.GET("/ping", func(c *gin.Context) {
 		hits++
 		c.Status(http.StatusOK)
@@ -83,7 +96,9 @@ func TestAuthRateLimit_StricterAndSeparateBucket(t *testing.T) {
 	var hits int
 	r := gin.New()
 	// 只挂专用桶：确认它使用自己的 scope（auth），不写公共桶（ip）的键。
-	r.Use(AuthRateLimit(2, rdb, "test"))
+	r.Use(mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return AuthRateLimit(2, rdb, "test")
+	}))
 	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/register"} {
 		p := path
 		r.POST(p, func(c *gin.Context) {
@@ -153,7 +168,9 @@ func TestRateLimitByUser_UsesUserIDKey(t *testing.T) {
 		c.Set(ContextKeyUserID, c.GetHeader("X-Test-User"))
 		c.Next()
 	})
-	r.Use(RateLimitByUser(2, nil, "test"))
+	r.Use(mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return RateLimitByUser(2, nil, "test")
+	}))
 	r.GET("/api/v1/user/profile", func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
@@ -195,7 +212,9 @@ func TestRateLimitByUser_SkipsWhenUserIDMissingOrInvalid(t *testing.T) {
 		}
 		c.Next()
 	})
-	r.Use(RateLimitByUser(1, nil, "test"))
+	r.Use(mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return RateLimitByUser(1, nil, "test")
+	}))
 	r.GET("/api/v1/user/profile", func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
@@ -221,7 +240,9 @@ func TestRateLimit_DefaultPerMinuteAndRedisStore(t *testing.T) {
 
 	// perMinute<=0 应回退到默认 120；rdb 非空走 Redis store。
 	r := gin.New()
-	r.Use(RateLimit(0, rdb, ""))
+	r.Use(mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return RateLimit(0, rdb, "")
+	}))
 	r.GET("/api/v1/auth/ping", func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
@@ -251,7 +272,9 @@ func TestRateLimit_NoLongerSkipsByPathPrefix(t *testing.T) {
 	for _, path := range []string{"/health", "/ready", "/metrics"} {
 		r.GET(path, handler)
 	}
-	public := r.Group("/api/v1", RateLimit(1, nil, "test"))
+	public := r.Group("/api/v1", mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return RateLimit(1, nil, "test")
+	}))
 	public.GET("/user-guide", handler)
 	public.GET("/user/public-preview", handler)
 
@@ -295,7 +318,9 @@ func TestRateLimit_StoreErrorReturnsJSON503(t *testing.T) {
 
 	// 故意不挂 Recovery：中间件若 panic 会直接冒出 ServeHTTP，测试即失败。
 	r := gin.New()
-	r.Use(RateLimit(100, rdb, "test"))
+	r.Use(mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return RateLimit(100, rdb, "test")
+	}))
 	r.GET("/api/v1/auth/ping", func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
@@ -354,7 +379,9 @@ func TestRateLimit_RedisUnavailableFallsBackWithObservation(t *testing.T) {
 
 	recorder := &rateLimitFallbackRecorder{}
 	r := gin.New()
-	r.Use(RateLimit(100, rdb, "test", WithRateLimitFallbackObserver(recorder)))
+	r.Use(mustRateLimit(t, func() (gin.HandlerFunc, error) {
+		return RateLimit(100, rdb, "test", WithRateLimitFallbackObserver(recorder))
+	}))
 	r.GET("/api/v1/auth/ping", func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
@@ -370,4 +397,108 @@ func TestRateLimit_RedisUnavailableFallsBackWithObservation(t *testing.T) {
 	if len(recorder.scopes) != 1 || recorder.scopes[0] != "ip" {
 		t.Fatalf("expected one fallback event for scope ip, got %v", recorder.scopes)
 	}
+}
+
+// failScriptLoadHook 模拟 Redis 连接与 PING 均正常，但 SCRIPT LOAD 被禁用或失败的场景
+// （如 ACL 限制、只读副本/受限代理环境）。
+type failScriptLoadHook struct {
+	err error
+}
+
+func (h failScriptLoadHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h failScriptLoadHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if strings.EqualFold(cmd.Name(), "script") {
+			cmd.SetErr(h.err)
+			return h.err
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (h failScriptLoadHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+// TestNewRateLimit_ScriptLoadFailureAfterPingSucceeds 重点回归：
+// Redis PING 成功但 Lua 脚本加载失败时，严格模式必须返回错误，兼容模式必须打告警日志并降级。
+func TestNewRateLimit_ScriptLoadFailureAfterPingSucceeds(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	rdb.AddHook(failScriptLoadHook{err: context.DeadlineExceeded})
+
+	if err := rdb.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("precondition failed: PING should succeed, got %v", err)
+	}
+
+	t.Run("strict mode returns error across constructors", func(t *testing.T) {
+		core, logs := observer.New(zap.ErrorLevel)
+		logger := zap.New(core)
+		recorder := &rateLimitFallbackRecorder{}
+
+		if _, err := RateLimit(60, rdb, "test",
+			WithRateLimitStrictRedis(true),
+			WithRateLimitLogger(logger),
+			WithRateLimitFallbackObserver(recorder),
+		); err == nil {
+			t.Fatal("RateLimit strict mode: expected error when SCRIPT LOAD fails")
+		}
+		if _, err := RateLimitByUser(60, rdb, "test", WithRateLimitStrictRedis(true)); err == nil {
+			t.Fatal("RateLimitByUser strict mode: expected error when SCRIPT LOAD fails")
+		}
+		if _, err := AuthRateLimit(20, rdb, "test", WithRateLimitStrictRedis(true)); err == nil {
+			t.Fatal("AuthRateLimit strict mode: expected error when SCRIPT LOAD fails")
+		}
+		if len(recorder.scopes) != 0 {
+			t.Fatalf("strict mode must abort instead of recording fallback, got %v", recorder.scopes)
+		}
+		if logs.Len() == 0 {
+			t.Fatal("expected error log in strict mode")
+		}
+	})
+
+	t.Run("non-strict mode logs error, records metric, and falls back to memory", func(t *testing.T) {
+		core, logs := observer.New(zap.ErrorLevel)
+		logger := zap.New(core)
+		recorder := &rateLimitFallbackRecorder{}
+
+		mw, err := RateLimit(1, rdb, "test",
+			WithRateLimitStrictRedis(false),
+			WithRateLimitLogger(logger),
+			WithRateLimitFallbackObserver(recorder),
+		)
+		if err != nil {
+			t.Fatalf("non-strict mode: unexpected error %v", err)
+		}
+		if len(recorder.scopes) != 1 || recorder.scopes[0] != "ip" {
+			t.Fatalf("expected fallback observation for ip, got %v", recorder.scopes)
+		}
+		if logs.Len() == 0 {
+			t.Fatal("expected error log on fallback")
+		}
+
+		r := gin.New()
+		r.Use(mw)
+		r.GET("/ping", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		w1 := httptest.NewRecorder()
+		req1 := httptest.NewRequest(http.MethodGet, "/ping", nil)
+		req1.RemoteAddr = "10.1.2.3:1111"
+		r.ServeHTTP(w1, req1)
+		if w1.Code != http.StatusOK {
+			t.Fatalf("first fallback request: got %d, want 200", w1.Code)
+		}
+
+		w2 := httptest.NewRecorder()
+		req2 := httptest.NewRequest(http.MethodGet, "/ping", nil)
+		req2.RemoteAddr = "10.1.2.3:1111"
+		r.ServeHTTP(w2, req2)
+		if w2.Code != http.StatusTooManyRequests {
+			t.Fatalf("second fallback request should hit memory limit 429, got %d", w2.Code)
+		}
+	})
 }

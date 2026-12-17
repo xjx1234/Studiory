@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"backend/internal/config"
+	"backend/internal/http/middleware"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -178,4 +180,84 @@ func TestNew_ReturnsErrorWhenPostgresUnreachable(t *testing.T) {
 	if a != nil {
 		t.Fatal("expected nil App on startup failure")
 	}
+}
+
+type scriptFailHook struct {
+	err error
+}
+
+func (h scriptFailHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h scriptFailHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if strings.EqualFold(cmd.Name(), "script") {
+			cmd.SetErr(h.err)
+			return h.err
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (h scriptFailHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+// TestBuildRateLimitMiddlewares_StrictVsCompat 覆盖 app.New 限流装配链路：
+// Redis PING 成功但 SCRIPT LOAD 失败时，严格模式报错拒绝启动，兼容模式打出告警并降级成功。
+func TestBuildRateLimitMiddlewares_StrictVsCompat(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+	rdb.AddHook(scriptFailHook{err: errors.New("ERR unknown command 'SCRIPT'")})
+
+	if err := rdb.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("PING should succeed before testing script failure: %v", err)
+	}
+
+	baseCfg := &config.Config{
+		RedisKeyPrefix:         "app",
+		RateLimitPerMinute:     60,
+		RateLimitUserPerMinute: 120,
+		RateLimitAuthPerMinute: 20,
+	}
+
+	t.Run("strict mode rejects startup", func(t *testing.T) {
+		cfg := *baseCfg
+		cfg.RateLimitRedisStrict = true
+
+		core, logs := observer.New(zap.ErrorLevel)
+		pub, usr, auth, err := buildRateLimitMiddlewares(&cfg, rdb,
+			middleware.WithRateLimitLogger(zap.New(core)),
+			middleware.WithRateLimitStrictRedis(cfg.RateLimitRedisStrict),
+		)
+		if err == nil {
+			t.Fatal("expected buildRateLimitMiddlewares to fail in strict mode when SCRIPT LOAD fails")
+		}
+		if pub != nil || usr != nil || auth != nil {
+			t.Fatal("expected nil middlewares on strict mode error")
+		}
+		if logs.Len() == 0 {
+			t.Fatal("expected error log in strict mode")
+		}
+	})
+
+	t.Run("compat mode logs error and falls back", func(t *testing.T) {
+		cfg := *baseCfg
+		cfg.RateLimitRedisStrict = false
+
+		core, logs := observer.New(zap.ErrorLevel)
+		pub, usr, auth, err := buildRateLimitMiddlewares(&cfg, rdb,
+			middleware.WithRateLimitLogger(zap.New(core)),
+			middleware.WithRateLimitStrictRedis(cfg.RateLimitRedisStrict),
+		)
+		if err != nil {
+			t.Fatalf("compat mode unexpected error: %v", err)
+		}
+		if pub == nil || usr == nil || auth == nil {
+			t.Fatal("expected non-nil middlewares in compat mode")
+		}
+		if logs.Len() < 3 {
+			t.Fatalf("expected error logs for all 3 scopes, got %d", logs.Len())
+		}
+	})
 }

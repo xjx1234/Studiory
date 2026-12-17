@@ -25,9 +25,10 @@ type RateLimitFallbackObserver interface {
 type rateLimitOptions struct {
 	logger   *zap.Logger
 	observer RateLimitFallbackObserver
+	strict   bool
 }
 
-// RateLimitOption 配置限流中间件的可观测行为。
+// RateLimitOption 配置限流中间件的行为与可观测性。
 type RateLimitOption func(*rateLimitOptions)
 
 // WithRateLimitLogger 注入日志器：Redis 存储不可用时用它记录 Error。
@@ -48,21 +49,30 @@ func WithRateLimitFallbackObserver(observer RateLimitFallbackObserver) RateLimit
 	}
 }
 
+// WithRateLimitStrictRedis 配置限流 store 的严格启动模式：
+// 当 strict=true 且 Redis store 初始化（如 Lua 脚本加载）失败或未提供 rdb 时，
+// 构造器返回错误而非降级为进程内内存限流。
+func WithRateLimitStrictRedis(strict bool) RateLimitOption {
+	return func(o *rateLimitOptions) {
+		o.strict = strict
+	}
+}
+
 // RateLimit 对公开/未登录路由按客户端 IP 限流，应挂在公开路由分组或模块上（不再全局挂载）。
 //
 // /health、/ready、/metrics 应在 root 引擎上直接注册且不挂载任何限流中间件，
 // 避免 LB 高频探活触发 429 或被限流层自身（依赖 Redis）短路；
 // 已鉴权模块（如 /user、/admin、/orders）应单独挂载 Auth + RateLimitByUser，
 // 不叠加本中间件，避免同 NAT 下多用户共享 IP 配额。
-// rdb 非空时使用 Redis 分布式 store，否则回退进程内 memory store。
-func RateLimit(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) gin.HandlerFunc {
+// rdb 非空时使用 Redis 分布式 store，否则按严格模式报错或回退进程内 memory store。
+func RateLimit(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) (gin.HandlerFunc, error) {
 	return newRateLimiter(perMinute, rdb, redisKeyPrefix, "ip", func(c *gin.Context) string {
 		return c.ClientIP()
 	}, opts...)
 }
 
 // RateLimitByUser 对已鉴权路由按 user_id 限流，应挂在 Auth 中间件之后。
-func RateLimitByUser(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) gin.HandlerFunc {
+func RateLimitByUser(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) (gin.HandlerFunc, error) {
 	return newRateLimiter(perMinute, rdb, redisKeyPrefix, "uid", func(c *gin.Context) string {
 		raw, exists := c.Get(ContextKeyUserID)
 		if !exists {
@@ -83,7 +93,7 @@ func RateLimitByUser(perMinute int, rdb redis.UniversalClient, redisKeyPrefix st
 // 在 AuthModule 中会在分组级 PublicRateLimit 之后再叠加本中间件：
 // 同一客户端既受公开 IP 总桶约束，也在登录/注册/重置密码上受更严的专用桶限制。
 // 客户端 IP 取值沿用全局配置的 trusted_proxies：未配置时只认 TCP 对端，XFF 一律忽略。
-func AuthRateLimit(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) gin.HandlerFunc {
+func AuthRateLimit(perMinute int, rdb redis.UniversalClient, redisKeyPrefix string, opts ...RateLimitOption) (gin.HandlerFunc, error) {
 	return newRateLimiter(perMinute, rdb, redisKeyPrefix, "auth", func(c *gin.Context) string {
 		return c.ClientIP()
 	}, opts...)
@@ -95,7 +105,7 @@ func newRateLimiter(
 	redisKeyPrefix, scope string,
 	keyGetter ginmiddleware.KeyGetter,
 	opts ...RateLimitOption,
-) gin.HandlerFunc {
+) (gin.HandlerFunc, error) {
 	if perMinute <= 0 {
 		perMinute = 120
 	}
@@ -109,7 +119,10 @@ func newRateLimiter(
 		opt(&cfg)
 	}
 
-	store := newLimiterStore(rdb, redisKeyPrefix, scope, cfg)
+	store, err := newLimiterStore(rdb, redisKeyPrefix, scope, cfg)
+	if err != nil {
+		return nil, err
+	}
 	instance := limiter.New(store, rate)
 
 	return ginmiddleware.NewMiddleware(instance,
@@ -125,43 +138,57 @@ func newRateLimiter(
 			_ = c.Error(err) //nolint:errcheck // gin 内部记录用，不影响响应
 			resp.Fail(c, errcode.ErrServiceUnavailable)
 		}),
-	)
+	), nil
 }
 
 // newLimiterStore 创建限流存储。
 //
-// Redis 不可用时退回进程内 memory store 以保可用性，但必须留下可观测信号：
-// 多副本部署下每个 Pod 各算一份配额，实际阈值会变成 per_minute × 副本数。
-// 修复前这里是完全静默的，线上无从发现。
-func newLimiterStore(rdb redis.UniversalClient, redisKeyPrefix, scope string, opts rateLimitOptions) limiter.Store {
+// 严格模式（opts.strict=true）下：未传 rdb 或 Redis store 初始化失败（如 Lua 脚本加载失败）
+// 会直接返回错误，阻止多副本退化为各自计数；
+// 非严格模式（默认开发/显式兼容）下：记录 Error 日志并上报降级指标，退回进程内 memory store。
+func newLimiterStore(rdb redis.UniversalClient, redisKeyPrefix, scope string, opts rateLimitOptions) (limiter.Store, error) {
 	prefix := redisKeyPrefix
 	if prefix == "" {
 		prefix = "app"
 	}
 
-	if rdb != nil {
-		s, err := limiteredis.NewStoreWithOptions(rdb, limiter.StoreOptions{
-			Prefix:   prefix + ":limiter:" + scope,
-			MaxRetry: 3,
-		})
-		if err == nil && s != nil {
-			return s
+	if rdb == nil {
+		if opts.strict {
+			return nil, errors.New("rate limit (" + scope + "): redis client is nil in strict mode")
 		}
-		if err == nil {
-			err = errors.New("limiter redis store returned nil")
-		}
+		return memory.NewStore(), nil
+	}
 
-		logger := opts.logger
-		if logger == nil {
-			logger = zap.L()
-		}
-		logger.Error("限流存储初始化失败，降级为进程内内存限流；多副本部署下实际阈值会放大为 per_minute × 副本数",
+	s, err := limiteredis.NewStoreWithOptions(rdb, limiter.StoreOptions{
+		Prefix:   prefix + ":limiter:" + scope,
+		MaxRetry: 3,
+	})
+	if err == nil && s != nil {
+		return s, nil
+	}
+	if err == nil {
+		err = errors.New("limiter redis store returned nil")
+	}
+
+	logger := opts.logger
+	if logger == nil {
+		logger = zap.L()
+	}
+
+	if opts.strict {
+		logger.Error("限流存储初始化失败（严格模式已启用，中止启动）",
 			zap.String("scope", scope),
 			zap.Error(err),
 		)
-		if opts.observer != nil {
-			opts.observer.ObserveRateLimitFallback(scope)
-		}
+		return nil, errors.New("rate limit (" + scope + ") redis store init failed: " + err.Error())
 	}
-	return memory.NewStore()
+
+	logger.Error("限流存储初始化失败，降级为进程内内存限流；多副本部署下实际阈值会放大为 per_minute × 副本数",
+		zap.String("scope", scope),
+		zap.Error(err),
+	)
+	if opts.observer != nil {
+		opts.observer.ObserveRateLimitFallback(scope)
+	}
+	return memory.NewStore(), nil
 }

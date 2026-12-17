@@ -84,7 +84,10 @@ func TestTrustedProxiesControlsXFF(t *testing.T) {
 // 桶是否被 XFF 换掉，一次请求之后就能从状态码上读出来。
 func newTrustedProxiesDeps(proxies []string) *Deps {
 	noop := func(c *gin.Context) { c.Next() }
-	publicRL := middleware.RateLimit(1, nil, "tp-test")
+	publicRL, err := middleware.RateLimit(1, nil, "tp-test")
+	if err != nil {
+		panic(err)
+	}
 	return &Deps{
 		Cfg: &config.Config{
 			AppEnv:               "test",

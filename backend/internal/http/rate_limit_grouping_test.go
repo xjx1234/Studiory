@@ -52,9 +52,18 @@ func (m testUserGuideModule) Register(v1 *gin.RouterGroup) error {
 func TestRateLimitRouteGrouping(t *testing.T) {
 	ts := newTestServices()
 
-	publicRL := middleware.RateLimit(3, nil, "group-test")
-	userRL := middleware.RateLimitByUser(2, nil, "group-test")
-	authRL := middleware.AuthRateLimit(2, nil, "group-test")
+	publicRL, err := middleware.RateLimit(3, nil, "group-test")
+	if err != nil {
+		t.Fatalf("RateLimit() error = %v", err)
+	}
+	userRL, err := middleware.RateLimitByUser(2, nil, "group-test")
+	if err != nil {
+		t.Fatalf("RateLimitByUser() error = %v", err)
+	}
+	authRL, err := middleware.AuthRateLimit(2, nil, "group-test")
+	if err != nil {
+		t.Fatalf("AuthRateLimit() error = %v", err)
+	}
 
 	modules := append(
 		newTestModulesWithRateLimits(ts, fakeAuthMiddleware, publicRL, authRL, userRL),
