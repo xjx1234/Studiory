@@ -18,6 +18,9 @@ func TestMySQLDialect(t *testing.T) {
 	if got := d.likeOp(); got != "LIKE" {
 		t.Fatalf("likeOp = %q", got)
 	}
+	if got := d.likeEscapeClause(); got != ` ESCAPE '\\'` {
+		t.Fatalf("likeEscapeClause = %q", got)
+	}
 	if got := d.ciEqCond("email"); got != "email = ?" {
 		t.Fatalf("ciEqCond = %q", got)
 	}

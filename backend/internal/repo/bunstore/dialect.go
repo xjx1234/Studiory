@@ -22,6 +22,10 @@ type Dialect interface {
 	updatedAtExpr() string
 	// likeOp 返回关键字模糊匹配的大小写不敏感算子（ILIKE / LIKE）。
 	likeOp() string
+	// likeEscapeClause 返回 LIKE 的显式转义子句（含前导空格），用于把
+	// likePattern 转义后的 \ % _ 解释为字面量。两种方言的反斜杠字面量写法不同：
+	// PG（standard_conforming_strings=on）里 '\' 就是一个反斜杠，MySQL 需要 '\\'。
+	likeEscapeClause() string
 	// ciEqCond 返回大小写不敏感等值条件，始终带一个 ? 占位符。
 	// column 仅限本包内部固定列名，不得传入外部输入（该值会拼进 SQL）。
 	ciEqCond(column string) string

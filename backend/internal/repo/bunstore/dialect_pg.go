@@ -27,6 +27,9 @@ func (pgDialect) updatedAtExpr() string { return "CURRENT_TIMESTAMP" }
 
 func (pgDialect) likeOp() string { return "ILIKE" }
 
+// likeEscapeClause：PG 的字符串字面量不转义反斜杠，'\' 即单个反斜杠。
+func (pgDialect) likeEscapeClause() string { return ` ESCAPE '\'` }
+
 func (pgDialect) ciEqCond(column string) string {
 	// column 仅限本包固定列名；PG 侧用 lower() 对齐 MySQL 的 ci 排序规则语义。
 	return "lower(" + column + ") = lower(?)"

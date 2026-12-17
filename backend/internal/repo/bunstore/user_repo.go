@@ -3,6 +3,7 @@ package bunstore
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"backend/internal/repo"
 
@@ -131,15 +132,31 @@ func (r *userRepo) Count(ctx context.Context, keyword, status string) (int64, er
 }
 
 // applyUserFilters 的模糊匹配算子由 dialect 提供（PG ILIKE / MySQL LIKE）。
+// 关键字必须先转义 \ % _ 再拼 %pattern%：否则用户输入的 % 会退化成
+// 「匹配任意内容」（全表扫描），_ 会变成单字符通配，得到非预期命中。
+//
+// 性能：三列 OR 的前后双 % 匹配无法走 btree 索引。用户表量级到十万级以后，
+// PG 侧可考虑对 phone/email/nickname 建 pg_trgm GIN 索引（需评估写放大与库版本）。
 func applyUserFilters(q *bun.SelectQuery, d Dialect, keyword, status string) {
 	if keyword != "" {
-		pattern := "%" + keyword + "%"
+		pattern := likePattern(keyword)
 		op := d.likeOp()
-		q.Where("(phone "+op+" ? OR email "+op+" ? OR nickname "+op+" ?)", pattern, pattern, pattern)
+		escape := d.likeEscapeClause()
+		q.Where("(phone "+op+" ?"+escape+" OR email "+op+" ?"+escape+" OR nickname "+op+" ?"+escape+")",
+			pattern, pattern, pattern)
 	}
 	if status != "" {
 		q.Where("status = ?", status)
 	}
+}
+
+// likeEscapeReplacer 把 LIKE 元字符替换为字面量（转义符固定为反斜杠，
+// 与 dialect.likeEscapeClause 的 ESCAPE 子句对应）。
+var likeEscapeReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// likePattern 返回转义后的「包含匹配」模式（%keyword%）。
+func likePattern(keyword string) string {
+	return "%" + likeEscapeReplacer.Replace(keyword) + "%"
 }
 
 // UpdateRole/UpdateStatus 的锁顺序固定为：批量锁 active admin（按 id 排序）

@@ -46,6 +46,10 @@ func (mysqlDialect) updatedAtExpr() string { return "CURRENT_TIMESTAMP(6)" }
 
 func (mysqlDialect) likeOp() string { return "LIKE" }
 
+// likeEscapeClause：MySQL 会解释字符串字面量里的反斜杠，'\\' 才是一个反斜杠
+// （ESCAPE 要求恰好一个字符，写 '\' 会被解析成未闭合的转义序列）。
+func (mysqlDialect) likeEscapeClause() string { return ` ESCAPE '\\'` }
+
 func (mysqlDialect) ciEqCond(column string) string {
 	// 列是 ci 排序规则（000005）：裸等值即大小写不敏感，且与存量唯一索引同口径
 	// （保留 ci 决策，见台账「排序规则语义差」）；包 lower() 会使唯一索引失效。
