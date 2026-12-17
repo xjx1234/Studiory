@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"backend/internal/repo"
+	"backend/internal/revocation"
 	"backend/internal/service/domainerr"
 	"backend/internal/session"
 	"backend/internal/testutil"
@@ -208,7 +209,7 @@ func TestChangePassword_Success(t *testing.T) {
 	hash := hashPassword(t, "OldPass123")
 	fakeRepo := testutil.NewFakeUserRepo()
 	fakeRepo.Users[id] = &repo.User{ID: id, PasswordHash: &hash}
-	svc := New(fakeRepo)
+	svc := New(fakeRepo, passwordOption(fakeRepo, nil, nil))
 
 	revoked, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{
 		OldPassword: "OldPass123",
@@ -266,7 +267,7 @@ func TestChangePassword_UserNotFound(t *testing.T) {
 func TestChangePassword_LookupInternalError(t *testing.T) {
 	fakeRepo := testutil.NewFakeUserRepo()
 	fakeRepo.GetByIDErr = errors.New("db down")
-	svc := New(fakeRepo)
+	svc := New(fakeRepo, passwordOption(fakeRepo, nil, nil))
 
 	_, e := svc.ChangePassword(context.Background(), uuid.New().String(), &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
 	if !domainerr.IsCode(e, domainerr.CodeInternal) {
@@ -279,7 +280,7 @@ func TestChangePassword_NoPasswordHashSet(t *testing.T) {
 	id := uuid.New()
 	fakeRepo := testutil.NewFakeUserRepo()
 	fakeRepo.Users[id] = &repo.User{ID: id}
-	svc := New(fakeRepo)
+	svc := New(fakeRepo, passwordOption(fakeRepo, nil, nil))
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
 	if !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
@@ -292,7 +293,7 @@ func TestChangePassword_EmptyPasswordHashSet(t *testing.T) {
 	empty := ""
 	fakeRepo := testutil.NewFakeUserRepo()
 	fakeRepo.Users[id] = &repo.User{ID: id, PasswordHash: &empty}
-	svc := New(fakeRepo)
+	svc := New(fakeRepo, passwordOption(fakeRepo, nil, nil))
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{OldPassword: "a", NewPassword: "b"})
 	if !domainerr.IsCode(e, domainerr.CodeInvalidCredentials) {
@@ -305,7 +306,7 @@ func TestChangePassword_WrongOldPassword(t *testing.T) {
 	hash := hashPassword(t, "CorrectOld1")
 	fakeRepo := testutil.NewFakeUserRepo()
 	fakeRepo.Users[id] = &repo.User{ID: id, PasswordHash: &hash}
-	svc := New(fakeRepo)
+	svc := New(fakeRepo, passwordOption(fakeRepo, nil, nil))
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{
 		OldPassword: "WrongOld1",
@@ -321,7 +322,7 @@ func TestChangePassword_SamePassword(t *testing.T) {
 	hash := hashPassword(t, "SamePass123")
 	fakeRepo := testutil.NewFakeUserRepo()
 	fakeRepo.Users[id] = &repo.User{ID: id, PasswordHash: &hash}
-	svc := New(fakeRepo)
+	svc := New(fakeRepo, passwordOption(fakeRepo, nil, nil))
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{
 		OldPassword: "SamePass123",
@@ -338,7 +339,7 @@ func TestChangePassword_UpdateInternalError(t *testing.T) {
 	fakeRepo := testutil.NewFakeUserRepo()
 	fakeRepo.Users[id] = &repo.User{ID: id, PasswordHash: &hash}
 	fakeRepo.UpdatePasswordErr = errors.New("db down")
-	svc := New(fakeRepo)
+	svc := New(fakeRepo, passwordOption(fakeRepo, nil, nil))
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{
 		OldPassword: "OldPass123",
@@ -362,7 +363,7 @@ func TestChangePassword_RevokesSessionsAndAccessTokens(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	svc := New(fakeRepo, WithSessionStore(sessions), WithRevokeSupport(rdb, "test", time.Hour))
+	svc := New(fakeRepo, passwordOption(fakeRepo, sessions, rdb))
 
 	_, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{
 		OldPassword: "OldPass123",
@@ -407,7 +408,7 @@ func TestChangePassword_NormalizesUserIDForRevocation(t *testing.T) {
 			t.Fatalf("Register: %v", err)
 		}
 
-		svc := New(fakeRepo, WithSessionStore(sessions), WithRevokeSupport(rdb, "test", time.Hour))
+		svc := New(fakeRepo, passwordOption(fakeRepo, sessions, rdb))
 
 		_, e := svc.ChangePassword(context.Background(), in, &ChangePasswordInput{
 			OldPassword: "OldPass123",
@@ -442,7 +443,7 @@ func TestChangePassword_RevokeErrorsReportedButDoNotFailRequest(t *testing.T) {
 	sessions := session.NewStore(rdb, "test", true, time.Hour, true)
 	mr.Close()
 
-	svc := New(fakeRepo, WithSessionStore(sessions), WithRevokeSupport(rdb, "test", time.Hour))
+	svc := New(fakeRepo, passwordOption(fakeRepo, sessions, rdb))
 
 	revoked, e := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{
 		OldPassword: "OldPass123",
@@ -453,5 +454,46 @@ func TestChangePassword_RevokeErrorsReportedButDoNotFailRequest(t *testing.T) {
 	}
 	if revoked {
 		t.Error("revoked = true, want false when Redis is unavailable")
+	}
+}
+
+func passwordOption(users *testutil.FakeUserRepo, sessions *session.Store, rdb redis.UniversalClient) Option {
+	pending := testutil.NewFakePendingRevocationRepo()
+	return WithPasswordUpdater(revocation.NewPasswordWriter(&testutil.FakeUserAuditTx{Users: users, Pending: pending}, pending, revocation.NewRevoker(sessions, rdb, "test", time.Hour), nil))
+}
+
+func TestChangePassword_OutboxFailureRollsBack(t *testing.T) {
+	id := uuid.New()
+	old := hashPassword(t, "OldPass123")
+	users := testutil.NewFakeUserRepo()
+	users.Users[id] = &repo.User{ID: id, PasswordHash: &old}
+	pending := testutil.NewFakePendingRevocationRepo()
+	pending.Err = errors.New("outbox unavailable")
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	sessions := session.NewStore(rdb, "test", true, time.Hour, true)
+	if err := sessions.Register(context.Background(), id.String(), "old"); err != nil {
+		t.Fatal(err)
+	}
+	writer := revocation.NewPasswordWriter(&testutil.FakeUserAuditTx{Users: users, Pending: pending}, pending, revocation.NewRevoker(sessions, rdb, "test", time.Hour), nil)
+	svc := New(users, WithPasswordUpdater(writer))
+	revoked, err := svc.ChangePassword(context.Background(), id.String(), &ChangePasswordInput{OldPassword: "OldPass123", NewPassword: "NewPass456"})
+	if !domainerr.IsCode(err, domainerr.CodeInternal) || revoked {
+		t.Fatalf("revoked=%v err=%v", revoked, err)
+	}
+	if *users.Users[id].PasswordHash != old || !sessions.Validate(context.Background(), id.String(), "old") {
+		t.Fatal("failed transaction changed password or revoked session")
+	}
+}
+
+func TestChangePassword_MissingUpdaterFailsClosed(t *testing.T) {
+	id := uuid.New()
+	old := hashPassword(t, "OldPass123")
+	users := testutil.NewFakeUserRepo()
+	users.Users[id] = &repo.User{ID: id, PasswordHash: &old}
+	_, err := New(users).ChangePassword(context.Background(), id.String(), &ChangePasswordInput{OldPassword: "OldPass123", NewPassword: "NewPass456"})
+	if !domainerr.IsCode(err, domainerr.CodeInternal) || *users.Users[id].PasswordHash != old {
+		t.Fatalf("err=%v password=%v", err, users.Users[id].PasswordHash)
 	}
 }

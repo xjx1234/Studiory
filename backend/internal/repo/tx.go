@@ -2,6 +2,12 @@ package repo
 
 import "context"
 
+// UserRevocationTxRunner 将密码变更与吊销任务登记放在同一事务中。
+// 闭包失败时整体回滚；MySQL 可重试闭包，禁止 Redis 等事务外副作用。
+type UserRevocationTxRunner interface {
+	WithUserRevocationTx(ctx context.Context, fn func(UserRepo, PendingRevocationRepo) error) error
+}
+
 // UserOAuthTxRunner 在单事务内执行用户与 OAuth 绑定相关操作。
 type UserOAuthTxRunner interface {
 	WithUserOAuthTx(ctx context.Context, fn func(UserRepo, OAuthRepo) error) error

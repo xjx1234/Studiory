@@ -192,6 +192,13 @@ func TestResetPassword(t *testing.T) {
 		t.Fatalf("reset password: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())
 	}
 
+	var result struct {
+		SessionsRevoked *bool `json:"sessions_revoked"`
+	}
+	if err := json.Unmarshal(body.Data, &result); err != nil || result.SessionsRevoked == nil || !*result.SessionsRevoked {
+		t.Fatalf("reset result must confirm revocation: %s (err=%v)", body.Data, err)
+	}
+
 	// 旧密码失效
 	w, _ = doJSON(t, http.MethodPost, "/api/v1/auth/login", map[string]any{
 		"grant_type": "password",

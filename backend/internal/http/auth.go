@@ -231,7 +231,7 @@ func (h *AuthHandler) SendCode(c *gin.Context) {
 	resp.OK(c, nil)
 }
 
-// ResetPassword 通过验证码重置密码；成功后该用户全部会话与旧 access token 失效。
+// ResetPassword 通过验证码重置密码，并返回旧会话吊销状态；失败的吊销已持久化待补偿。
 func (h *AuthHandler) ResetPassword(c *gin.Context) {
 	var req ResetPasswordReq
 	if !request.Bind(c, &req) {
@@ -242,7 +242,7 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 		return
 	}
 
-	e := h.svc.ResetPassword(c.Request.Context(), &authservice.ResetPasswordInput{
+	revoked, e := h.svc.ResetPassword(c.Request.Context(), &authservice.ResetPasswordInput{
 		Phone:       req.Phone,
 		Email:       req.Email,
 		Code:        req.Code,
@@ -253,7 +253,7 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 		return
 	}
 
-	resp.OK(c, nil)
+	resp.OK(c, changePasswordResult{SessionsRevoked: revoked})
 }
 
 // Refresh 使用 Refresh Token 换取新的 Access Token。

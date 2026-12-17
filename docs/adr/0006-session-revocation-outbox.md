@@ -2,6 +2,7 @@
 
 - 状态：Accepted（2026-12-16，同日修订）
 - 日期：2026-12-16
+- 修订：2026-12-17，NEXT-01 将改密和验证码重置密码纳入同一 outbox。
 - 相关：[ADR 0003](0003-n8-audit-same-tx.md)、[会话](../session.md)、[架构](../architecture.md)、[Redis 键](../redis-keys.md)、[OpenAPI](../api/openapi.yaml)
 
 ## 背景
@@ -122,8 +123,16 @@
 - 时钟：边界来自应用时钟，会话创建时间也来自应用时钟。多实例时钟偏差可能让
   「刚好在变更后几秒内」的新会话被误判为旧会话（该用户重新登录即可），
   但不会出现漏吊销。
-- 改密（`PATCH /user/password`）仍是「提交后吊销 + 失败透出」，未接入 outbox。
-  它不涉及角色，且吊销在请求内同步完成；若需要同等保证可复用本机制。
+- NEXT-01（2026-12-17）：改密与验证码重置密码复用同一 `PasswordWriter`，通过新增的
+  `repo.UserRevocationTxRunner.WithUserRevocationTx` 原子更新密码并登记任务，不写管理员审计。
+  `repo.Storage` 同步嵌入该窄接口；未注入执行器时写操作失败，禁止退回非事务写入。
+  哈希计算和验证码消费在事务外；事务闭包仅做 DB 操作，支持 MySQL 死锁重试。
+  事务失败时密码与任务一起回滚；验证码已经消费，需重新获取。
+  提交后按任务固定边界立即吊销，Redis 失败保留任务；后台启动扫描及退避重试不变。
+  两种接口均返回 `data.sessions_revoked`：false 表示密码已生效且任务已持久化，
+  无需重复改密；普通路由的旧会话在补偿完成前可能仍有效，不承诺故障期间立即失效。
+  重置密码的成功 `data` 从 null 扩展为对象，调用方应读取该字段。
+  吊销成功但删任务失败时返回 true，补偿器后续按同一边界幂等清理。
 - 未选择的其他方案：
   - **只在 JWT 里加角色版本号**：等价于「查 DB」，但要额外维护版本推进，且覆盖不了会话失效。
   - **把会话状态迁到 DB**：鉴权热路径全落 DB，读写放大；outbox 只让低频权限变更落库。
@@ -146,3 +155,15 @@
   （注入固定时钟构造边界 .100、会话 .500，同时断言 `Validate` 与 `CheckAccess` 都通过）。
 - 验收②：`TestAdminRoute_RejectsStaleRoleToken` / `_RejectsDisabledAccount` /
   `_FailsClosedWhenLookupFails`、`TestRequireRoleDB_*`、`TestAuthorize_UsesDatabaseState`。
+
+### NEXT-01 回归覆盖
+
+- `PasswordWriter`：开启事务、密码写入、任务写入失败均不吊销；任务写入失败回滚密码；
+  Redis 失败保留任务，重建补偿器后完成吊销并保留边界后的会话；删除失败可重试，旧任务不删新请求。
+- 改密 / 验证码重置 service：任务入库失败回滚密码、不动会话；验证码已消费不恢复；
+  重置吊销失败返回 false 且密码生效；未装配改密执行器时拒绝写入。
+- HTTP / OpenAPI：重置返回 `sessions_revoked` 的 true/false 两条分支，成功响应结构与文档一致。
+- PostgreSQL / MySQL 共享 conformance：`PasswordRevocationCommit`、
+  `PasswordRevocationOutboxFailureRollsBack`（真实外键失败）、
+  `PasswordRevocationCallbackFailureRollsBack`（两次写入后主动回滚）。
+- 现有双引擎 E2E 的 `TestResetPassword` 增加成功响应中 `sessions_revoked=true` 的断言。

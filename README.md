@@ -169,7 +169,7 @@ MySQL 已知限制：
 - `PATCH /api/v1/user/profile`：更新当前登录用户资料
 - `GET /api/v1/user/todos?page=&page_size=`：待办列表（分页）
 - `POST /api/v1/auth/login`（`grant_type=oauth`）：第三方登录，见 [docs/oauth.md](docs/oauth.md)
-- `POST /api/v1/auth/reset-password`：凭一次性验证码重置密码（成功后该用户全部会话与旧 token 立即失效）
+- `POST /api/v1/auth/reset-password`：凭一次性验证码重置密码（密码与吊销任务同事务提交，返回 `sessions_revoked` 表示吊销是否已完成）
 
 ## 示例文档
 

@@ -8,6 +8,7 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/repo"
+	"backend/internal/revocation"
 	"backend/internal/service/domainerr"
 	"backend/internal/session"
 	"backend/internal/testutil"
@@ -23,8 +24,11 @@ func resetSvc(t *testing.T) (*AuthServiceImpl, *session.Store, *testutil.FakeUse
 	_, rdb := newTestRDB(t)
 	users := testutil.NewFakeUserRepo()
 	sess := session.NewStore(rdb, "test", true, time.Hour, true)
+	pending := testutil.NewFakePendingRevocationRepo()
 	svc, ok := New(users, NewRedisCacheStore(rdb),
 		WithTokenIssuer(testTokenIssuer()),
+		WithCodePrefix("test"),
+		WithPasswordUpdater(revocation.NewPasswordWriter(&testutil.FakeUserAuditTx{Users: users, Pending: pending}, pending, revocation.NewRevoker(sess, rdb, "test", time.Hour), nil)),
 		WithSessionStore(sess),
 	).(*AuthServiceImpl)
 	if !ok {
@@ -58,7 +62,7 @@ func TestResetPassword_RevokesSessionsAndRotatesPassword(t *testing.T) {
 		t.Fatalf("seed code: %v", err)
 	}
 
-	if e := svc.ResetPassword(ctx, &ResetPasswordInput{
+	if _, e := svc.ResetPassword(ctx, &ResetPasswordInput{
 		Phone: phone, Code: "654321", NewPassword: "NewPass123",
 	}); e != nil {
 		t.Fatalf("ResetPassword: %+v", e)
@@ -117,7 +121,7 @@ func TestResetPassword_EmailChannel(t *testing.T) {
 		t.Fatalf("seed code: %v", err)
 	}
 
-	if e := svc.ResetPassword(ctx, &ResetPasswordInput{
+	if _, e := svc.ResetPassword(ctx, &ResetPasswordInput{
 		Email: email, Code: "654321", NewPassword: "NewPass123",
 	}); e != nil {
 		t.Fatalf("ResetPassword by email: %+v", e)
@@ -145,7 +149,7 @@ func TestResetPassword_WrongCodeCountsTowardLock(t *testing.T) {
 	}
 
 	for i := 0; i < loginMaxFailAttempts; i++ {
-		e := svc.ResetPassword(ctx, &ResetPasswordInput{
+		_, e := svc.ResetPassword(ctx, &ResetPasswordInput{
 			Phone: phone, Code: "000000", NewPassword: "NewPass123",
 		})
 		if !domainerr.IsCode(e, domainerr.CodeInvalidCode) {
@@ -154,7 +158,7 @@ func TestResetPassword_WrongCodeCountsTowardLock(t *testing.T) {
 	}
 
 	// 锁定后即使是正确码也直接拒绝
-	if e := svc.ResetPassword(ctx, &ResetPasswordInput{
+	if _, e := svc.ResetPassword(ctx, &ResetPasswordInput{
 		Phone: phone, Code: "654321", NewPassword: "NewPass123",
 	}); !domainerr.IsCode(e, domainerr.CodeAccountLocked) {
 		t.Fatalf("reset while locked = %+v, want CodeAccountLocked", e)
@@ -178,7 +182,7 @@ func TestResetPassword_UnknownAccountReturnsNotFound(t *testing.T) {
 		t.Fatalf("seed code: %v", err)
 	}
 
-	e := svc.ResetPassword(ctx, &ResetPasswordInput{
+	_, e := svc.ResetPassword(ctx, &ResetPasswordInput{
 		Phone: phone, Code: "654321", NewPassword: "NewPass123",
 	})
 	if !domainerr.IsCode(e, domainerr.CodeLoginUserNotFound) {
@@ -203,8 +207,64 @@ func TestResetPassword_ValidatesInput(t *testing.T) {
 		{"empty new password", &ResetPasswordInput{Phone: "13800138024", Code: "654321"}},
 	}
 	for _, tc := range cases {
-		if e := svc.ResetPassword(ctx, tc.in); !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
+		if _, e := svc.ResetPassword(ctx, tc.in); !domainerr.IsCode(e, domainerr.CodeInvalidArgument) {
 			t.Errorf("%s = %+v, want CodeInvalidArgument", tc.name, e)
 		}
+	}
+}
+
+func TestResetPassword_OutboxFailureRollsBackAndConsumesCode(t *testing.T) {
+	svc, sessions, users, rdb := resetSvc(t)
+	ctx := context.Background()
+	phone := "13800138031"
+	id := seedPasswordUser(t, users, phone, "oldpass123")
+	old := *users.Users[id].PasswordHash
+	pending := testutil.NewFakePendingRevocationRepo()
+	pending.Err = fmt.Errorf("outbox unavailable")
+	svc.passwords = revocation.NewPasswordWriter(&testutil.FakeUserAuditTx{Users: users, Pending: pending}, pending, revocation.NewRevoker(sessions, rdb, "test", time.Hour), nil)
+	if err := sessions.Register(ctx, id.String(), "old"); err != nil {
+		t.Fatal(err)
+	}
+	key := svc.codeRedisKey("sms", phone)
+	if err := rdb.Set(ctx, key, "654321", codeExpiry).Err(); err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := svc.ResetPassword(ctx, &ResetPasswordInput{Phone: phone, Code: "654321", NewPassword: "NewPass123"})
+	if revoked || !domainerr.IsCode(err, domainerr.CodeInternal) {
+		t.Fatalf("revoked=%v err=%v", revoked, err)
+	}
+	if *users.Users[id].PasswordHash != old || !sessions.Validate(ctx, id.String(), "old") {
+		t.Fatal("rollback changed password or revoked session")
+	}
+	if rdb.Exists(ctx, key).Val() != 0 {
+		t.Fatal("verified code must stay consumed on transaction failure")
+	}
+}
+
+type resetFailingRevoker struct{}
+
+func (resetFailingRevoker) RevokeUser(context.Context, string, time.Time) error {
+	return fmt.Errorf("redis write unavailable")
+}
+
+func TestResetPassword_DeferredRevocation(t *testing.T) {
+	svc, _, users, rdb := resetSvc(t)
+	ctx := context.Background()
+	phone := "13800138032"
+	id := seedPasswordUser(t, users, phone, "oldpass123")
+	pending := testutil.NewFakePendingRevocationRepo()
+	svc.passwords = revocation.NewPasswordWriter(&testutil.FakeUserAuditTx{Users: users, Pending: pending}, pending, resetFailingRevoker{}, nil)
+	if err := rdb.Set(ctx, svc.codeRedisKey("sms", phone), "654321", codeExpiry).Err(); err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := svc.ResetPassword(ctx, &ResetPasswordInput{Phone: phone, Code: "654321", NewPassword: "NewPass123"})
+	if revoked || err != nil {
+		t.Fatalf("revoked=%v err=%v", revoked, err)
+	}
+	if len(pending.Rows) != 1 || pending.Rows[id] == nil {
+		t.Fatal("missing durable task")
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(*users.Users[id].PasswordHash), []byte("NewPass123")); err != nil {
+		t.Fatal(err)
 	}
 }

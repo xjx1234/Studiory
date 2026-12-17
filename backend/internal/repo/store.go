@@ -6,6 +6,7 @@ import "context"
 type Storage interface {
 	UserOAuthTxRunner
 	UserAuditTxRunner
+	UserRevocationTxRunner
 	Users() UserRepo
 	OAuth() OAuthRepo
 	Todos() TodoRepo

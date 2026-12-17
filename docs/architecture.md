@@ -178,19 +178,19 @@ make new-module NAME=order
 
 ### 全端吊销（改密 / 禁用）
 
-改密（`PATCH /api/v1/user/password`）或后台禁用用户时：
+改密（`PATCH /api/v1/user/password`）、验证码重置密码或后台禁用用户时：
 
-1. `RevokeAll` 吊销该用户全部 session。
+1. 业务变更与吊销任务同事务提交，提交后用 `RevokeAllBefore` 吊销固定边界之前的 session。
 2. 写入用户级 `revoke:uid:{user_id}` 时间戳，`Auth` 中间件比对 token 的 `iat`。
-   改密写执行时刻；后台改角色/禁用写「任务边界」（登记时刻，毫秒），鉴权侧按会话创建时间判新旧。
+   所有入口都写「任务边界」（登记时刻，毫秒），鉴权侧按会话创建时间判新旧。
    注意：有 `sid` 时以会话创建时间为准，token 的 `iat` 只作为无会话历史票的兜底。
 
 普通登出**不再**写 `revoke:uid`，避免多设备模式下误伤其他设备。
 
-**后台改角色 / 禁用的吊销补偿（ADR 0006）**：吊销写在 Redis，角色/状态写在 DB，两者
+**改密 / 重置密码 / 后台改角色 / 禁用的吊销补偿（ADR 0006）**：吊销写在 Redis，角色/状态写在 DB，两者
 无法同事务，因此采用「事务内登记 + 提交后吊销 + 后台重试」：
 
-1. 业务事务内除改角色/状态、写审计外，还 upsert 一行 `pending_session_revocations`
+1. 业务事务内更新密码，或改角色/状态并写审计，同时 upsert 一行 `pending_session_revocations`
    （主键 `user_id`，同一用户只保留最新一条；每次变更换发 `request_id`、推进 `version`，
    并记录毫秒精度的 `boundary_at`）。事务回滚时这行也一起回滚——变更没落地就不该留下补偿任务。
 2. 提交后立即用本次任务的**身份、版本与边界**吊销；成功则按 `request_id` 删除该行，

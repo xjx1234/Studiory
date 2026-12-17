@@ -1,5 +1,5 @@
 // Package revocation 负责权限变更（改角色 / 禁用账号 / 改密）后的会话吊销：
-// 管理事务提交后立即尝试吊销，失败时由补偿器按 outbox 表持久化重试。
+// 业务事务提交后立即尝试吊销，失败时由补偿器按 outbox 表持久化重试。
 //
 // 为什么需要补偿：吊销写在 Redis，业务变更写在 DB，两者无法同事务。只做「提交后
 // 尝试一次、失败记日志」，在 Redis 故障或进程重启时会让被降权用户的旧 access token
@@ -10,8 +10,8 @@
 // 无条件 RevokeAll 会把重试期间用户重新登录产生的合法会话一起踢掉，所以每个任务
 // 携带登记时刻作为失效边界，只吊销边界之前创建的会话与签发的 token（ADR 0006 修订）。
 //
-// 注意：补偿只解决「最终会吊销」。在补偿完成前必须让旧令牌拿不到敏感权限，
-// 这一半由鉴权侧以 DB 角色为准（middleware.RequireRoleDB + admin.Authorize）保证。
+// 注意：补偿只解决「最终会吊销」。管理路由另以 DB 角色为准
+// （middleware.RequireRoleDB + admin.Authorize）；普通路由在补偿完成前可能仍接受旧会话。
 package revocation
 
 import (

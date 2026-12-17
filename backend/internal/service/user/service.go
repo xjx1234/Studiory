@@ -3,16 +3,13 @@ package userservice
 import (
 	"context"
 	"errors"
-	"fmt"
-	"time"
 
 	"backend/internal/auth"
 	"backend/internal/repo"
+	"backend/internal/revocation"
 	baseservice "backend/internal/service"
 	"backend/internal/service/domainerr"
-	"backend/internal/session"
 
-	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -47,7 +44,7 @@ type Service interface {
 	GetProfile(ctx context.Context, userID string) (*ProfileResult, error)
 	UpdateProfile(ctx context.Context, userID string, in *UpdateProfileInput) (*ProfileResult, error)
 	// ChangePassword 修改密码。返回的 bool 表示「旧会话与 access token 是否已成功吊销」：
-	// 密码本身已落库，因此 Redis 异常时仍返回成功，但调用方需要据此提示用户/运维。
+	// false,nil 表示密码与吊销任务已提交，后台将自动补偿，无需重复改密。
 	ChangePassword(ctx context.Context, userID string, in *ChangePasswordInput) (bool, error)
 }
 
@@ -55,10 +52,7 @@ type userServiceImpl struct {
 	baseservice.LogSupport
 
 	users     repo.UserRepo
-	sessions  *session.Store
-	rdb       redis.UniversalClient
-	keyPrefix string
-	accessTTL time.Duration
+	passwords revocation.PasswordUpdater
 }
 
 type Option func(*userServiceImpl)
@@ -78,20 +72,9 @@ func WithLogger(logger *zap.Logger) Option {
 	}
 }
 
-// WithSessionStore 注入会话存储，改密时吊销全部 session。
-func WithSessionStore(store *session.Store) Option {
-	return func(s *userServiceImpl) {
-		s.sessions = store
-	}
-}
-
-// WithRevokeSupport 注入 Redis，改密后立即吊销该用户的旧 access token。
-func WithRevokeSupport(rdb redis.UniversalClient, keyPrefix string, accessTTL time.Duration) Option {
-	return func(s *userServiceImpl) {
-		s.rdb = rdb
-		s.keyPrefix = keyPrefix
-		s.accessTTL = accessTTL
-	}
+// WithPasswordUpdater 注入同事务改密及持久化吊销组件，写操作必需。
+func WithPasswordUpdater(w revocation.PasswordUpdater) Option {
+	return func(s *userServiceImpl) { s.passwords = w }
 }
 
 func (s *userServiceImpl) GetProfile(ctx context.Context, userID string) (*ProfileResult, error) {
@@ -186,35 +169,14 @@ func (s *userServiceImpl) ChangePassword(ctx context.Context, userID string, in 
 		return false, domainerr.Wrap(domainerr.CodeInternal, "change password: hash new password", err)
 	}
 
-	if _, err := s.users.UpdatePassword(ctx, id, string(hash)); err != nil {
-		s.LogInternal(ctx, "ChangePassword update password", err, baseservice.UserIDField(userID))
-		return false, domainerr.Wrap(domainerr.CodeInternal, "change password: update password", err)
+	if s.passwords == nil {
+		return false, domainerr.New(domainerr.CodeInternal, "password updater is not configured")
 	}
-
-	// 改密后吊销该用户所有会话与旧 access token。
-	// 键名一律用 canonical UUID（id.String()）：userID 是 JWT claim 原样传进来的字符串，
-	// 管理员那边用的又是路径参数，两者形式不一致时写出的键没人读，旧 token 会继续存活。
-	//
-	// 吊销失败不回滚密码（已经落库），但必须把「未完成」告诉调用方：
-	// 否则用户以为所有设备都已踢下线，实际旧 token 还能用到自然过期。
-	revokedUserID := id.String()
-	revoked := true
-	if s.sessions != nil {
-		if err := s.sessions.RevokeAll(ctx, revokedUserID); err != nil {
-			revoked = false
-			s.LogInternal(ctx, "ChangePassword revoke all sessions", err, baseservice.UserIDField(revokedUserID))
-		}
+	revoked, err := s.passwords.UpdatePassword(ctx, id, string(hash))
+	if err != nil {
+		s.LogInternal(ctx, "ChangePassword transaction", err, baseservice.UserIDField(userID))
+		return false, domainerr.Wrap(domainerr.CodeInternal, "change password transaction", err)
 	}
-	if s.rdb != nil {
-		revokeKey := fmt.Sprintf("%s:revoke:uid:%s", s.keyPrefix, revokedUserID)
-		// 毫秒边界：与 CheckAccess 的比较口径一致（它按会话创建时间的毫秒精度判新旧）。
-		// 写成秒会被当成 1970 年，等于这条吊销没生效。
-		if err := s.rdb.Set(ctx, revokeKey, time.Now().UnixMilli(), s.accessTTL).Err(); err != nil {
-			revoked = false
-			s.LogInternal(ctx, "ChangePassword revoke access tokens", err, baseservice.UserIDField(revokedUserID))
-		}
-	}
-
 	return revoked, nil
 }
 

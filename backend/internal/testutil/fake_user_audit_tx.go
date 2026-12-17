@@ -58,3 +58,10 @@ func (f *FakeUserAuditTx) WithUserAuditTx(_ context.Context, fn func(repo.UserRe
 	}
 	return err
 }
+
+// WithUserRevocationTx 复用同一套快照回滚逻辑，不写审计。
+func (f *FakeUserAuditTx) WithUserRevocationTx(ctx context.Context, fn func(repo.UserRepo, repo.PendingRevocationRepo) error) error {
+	return f.WithUserAuditTx(ctx, func(users repo.UserRepo, _ repo.AdminAuditRepo, pending repo.PendingRevocationRepo) error {
+		return fn(users, pending)
+	})
+}

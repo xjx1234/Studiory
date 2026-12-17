@@ -170,10 +170,12 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		return nil, err
 	}
 
+	passwordWriter := revocation.NewPasswordWriter(storage, storage.PendingRevocations(), revoker, logger)
 	authSvc := authservice.New(storage.Users(), authservice.NewRedisCacheStore(rdb),
 		authservice.WithTokenIssuer(tokenIssuer),
 		authservice.WithOAuthRepo(storage.OAuth()),
 		authservice.WithUserOAuthTxRunner(storage),
+		authservice.WithPasswordUpdater(passwordWriter),
 		authservice.WithLogger(logger),
 		authservice.WithCodePrefix(cfg.RedisKeyPrefix),
 		authservice.WithMockCodeFallback(cfg.AuthMockCodeEnabled),
@@ -192,8 +194,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 	)
 	userSvc := userservice.New(storage.Users(),
 		userservice.WithLogger(logger),
-		userservice.WithRevokeSupport(rdb, cfg.RedisKeyPrefix, tokenIssuer.AccessTokenTTL()),
-		userservice.WithSessionStore(sessionStore),
+		userservice.WithPasswordUpdater(passwordWriter),
 	)
 	adminSvc := adminservice.New(storage.Users(),
 		adminservice.WithLogger(logger),

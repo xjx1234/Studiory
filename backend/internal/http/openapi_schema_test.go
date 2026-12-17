@@ -115,7 +115,7 @@ func TestOpenAPISchemaMatchesHandlers(t *testing.T) {
 				{"phone": "13800138000", "code": "123456", "new_password": "Str0ng!Pass"},
 				{"email": "dev@example.com", "code": "123456", "new_password": "Str0ng!Pass"},
 			},
-			dataNull: true,
+			responseType: reflect.TypeOf(changePasswordResult{}),
 		},
 		{
 			name:         "refresh",

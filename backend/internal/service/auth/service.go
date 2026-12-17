@@ -16,6 +16,7 @@ import (
 	"backend/internal/auth"
 	"backend/internal/oauth"
 	"backend/internal/repo"
+	"backend/internal/revocation"
 	"backend/internal/sender"
 	baseservice "backend/internal/service"
 	"backend/internal/session"
@@ -32,8 +33,9 @@ type Service interface {
 	Register(ctx context.Context, input *RegisterInput) (*auth.LoginResult, error)
 	// SendCode 下发验证码。clientIP 用于按 IP 的日配额；为空时跳过该维度（测试/本地调试）。
 	SendCode(ctx context.Context, codeType, target, clientIP string) error
-	// ResetPassword 通过一次性验证码重设密码，并吊销该用户全部会话与旧 access token。
-	ResetPassword(ctx context.Context, in *ResetPasswordInput) error
+	// ResetPassword 通过一次性验证码重设密码并持久化吊销任务。
+	// bool 表示吊销是否已完成；false,nil 表示密码已生效，后台将自动补偿。
+	ResetPassword(ctx context.Context, in *ResetPasswordInput) (bool, error)
 	Refresh(ctx context.Context, refreshToken string) (*auth.TokenPair, error)
 	Logout(ctx context.Context, refreshToken string) error
 }
@@ -56,6 +58,7 @@ type RefreshReplayObserver interface {
 
 // AuthServiceImpl 持有 repo 与 redis，实现业务逻辑。
 type AuthServiceImpl struct {
+	passwords revocation.PasswordUpdater
 	baseservice.LogSupport
 
 	users                 repo.UserRepo
@@ -277,4 +280,9 @@ func WithRedisFailOpen(failOpen bool) Option {
 	return func(s *AuthServiceImpl) {
 		s.failOpen = failOpen
 	}
+}
+
+// WithPasswordUpdater 注入密码与吊销任务同事务写入组件，重置密码必需。
+func WithPasswordUpdater(w revocation.PasswordUpdater) Option {
+	return func(s *AuthServiceImpl) { s.passwords = w }
 }

@@ -3,9 +3,7 @@ package authservice
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
-	"time"
 
 	"backend/internal/repo"
 	baseservice "backend/internal/service"
@@ -28,22 +26,22 @@ type ResetPasswordInput struct {
 //   - 复用登录的账号级锁定（5 次/10 分钟），防止分布式爆破验证码；
 //   - 验证码本身还有单码尝试上限（默认 3 次，见 verifyCodeLua），失败到上限即作废；
 //   - 验证码在验码成功时即被消费；后续步骤失败需要重新获取验证码；
-//   - 密码落库后吊销全部 session 并写 uid 级吊销时间戳，旧 access/refresh 立即失效
-//     （与 user.ChangePassword 同口径）。
-//
-// 吊销失败不回滚密码（已经落库），但会打内部日志：否则用户以为所有设备都已踢下线，
-// 实际旧 token 还能用到自然过期。
-func (s *AuthServiceImpl) ResetPassword(ctx context.Context, in *ResetPasswordInput) error {
+//   - 密码与吊销任务同事务落库；失败回滚密码，验证码已消费需重新获取；
+//   - 提交后立即吊销，失败返回 false,nil，由后台补偿，不能重复提交改密请求。
+func (s *AuthServiceImpl) ResetPassword(ctx context.Context, in *ResetPasswordInput) (bool, error) {
+	if in == nil {
+		return false, domainerr.New(domainerr.CodeInvalidArgument, "nil reset input")
+	}
 	phone := strings.TrimSpace(in.Phone)
 	email := strings.TrimSpace(in.Email)
 	switch {
 	case phone == "" && email == "":
-		return domainerr.New(domainerr.CodeInvalidArgument, "phone or email is required")
+		return false, domainerr.New(domainerr.CodeInvalidArgument, "phone or email is required")
 	case phone != "" && email != "":
-		return domainerr.New(domainerr.CodeInvalidArgument, "reset accepts either phone or email")
+		return false, domainerr.New(domainerr.CodeInvalidArgument, "reset accepts either phone or email")
 	}
 	if strings.TrimSpace(in.NewPassword) == "" {
-		return domainerr.New(domainerr.CodeInvalidArgument, "new password is required")
+		return false, domainerr.New(domainerr.CodeInvalidArgument, "new password is required")
 	}
 
 	codeType, target := "sms", phone
@@ -58,16 +56,16 @@ func (s *AuthServiceImpl) ResetPassword(ctx context.Context, in *ResetPasswordIn
 	)
 
 	if s.isLoginLocked(ctx, account) {
-		return domainerr.New(domainerr.CodeAccountLocked, "account temporarily locked")
+		return false, domainerr.New(domainerr.CodeAccountLocked, "account temporarily locked")
 	}
 
 	valid, err := s.verifyCode(ctx, codeType, target, strings.TrimSpace(in.Code))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !valid {
 		s.recordLoginFail(ctx, account)
-		return domainerr.New(domainerr.CodeInvalidCode, "verification code mismatch")
+		return false, domainerr.New(domainerr.CodeInvalidCode, "verification code mismatch")
 	}
 
 	var (
@@ -82,44 +80,25 @@ func (s *AuthServiceImpl) ResetPassword(ctx context.Context, in *ResetPasswordIn
 	if e != nil {
 		if errors.Is(e, repo.ErrNotFound) {
 			// 验证码已证明渠道归属，此时返回 404 不会扩大枚举面（仍需先收到码）。
-			return domainerr.Wrap(domainerr.CodeLoginUserNotFound, "reset user not found", e)
+			return false, domainerr.Wrap(domainerr.CodeLoginUserNotFound, "reset user not found", e)
 		}
 		s.LogInternal(ctx, "ResetPassword lookup user", e, baseservice.TargetField(target))
-		return domainerr.Wrap(domainerr.CodeInternal, "reset password: lookup user", e)
+		return false, domainerr.Wrap(domainerr.CodeInternal, "reset password: lookup user", e)
 	}
 
 	hash, hErr := bcrypt.GenerateFromPassword([]byte(in.NewPassword), bcryptCost)
 	if hErr != nil {
 		s.LogInternal(ctx, "ResetPassword hash password", hErr, baseservice.UserIDField(user.ID.String()))
-		return domainerr.Wrap(domainerr.CodeInternal, "reset password: hash", hErr)
+		return false, domainerr.Wrap(domainerr.CodeInternal, "reset password: hash", hErr)
 	}
-	if _, uErr := s.users.UpdatePassword(ctx, user.ID, string(hash)); uErr != nil {
-		s.LogInternal(ctx, "ResetPassword update password", uErr, baseservice.UserIDField(user.ID.String()))
-		return domainerr.Wrap(domainerr.CodeInternal, "reset password: update password", uErr)
+	if s.passwords == nil {
+		return false, domainerr.New(domainerr.CodeInternal, "password updater is not configured")
 	}
-
+	revoked, err := s.passwords.UpdatePassword(ctx, user.ID, string(hash))
+	if err != nil {
+		s.LogInternal(ctx, "ResetPassword transaction", err, baseservice.UserIDField(user.ID.String()))
+		return false, domainerr.Wrap(domainerr.CodeInternal, "reset password transaction", err)
+	}
 	s.clearLoginFail(ctx, account)
-	s.revokeAllSessions(ctx, user.ID.String())
-	return nil
-}
-
-// revokeAllSessions 吊销用户全部会话，并写入 uid 级吊销时间戳。
-// 键名必须用 canonical UUID（id.String()）：JWT claim、路径参数与库内 ID 形式不一致时，
-// 写出的键没人读，旧 access token 会继续存活到自然过期。
-func (s *AuthServiceImpl) revokeAllSessions(ctx context.Context, userID string) {
-	if userID == "" {
-		return
-	}
-	if s.sessions != nil {
-		if err := s.sessions.RevokeAll(ctx, userID); err != nil {
-			s.LogInternal(ctx, "ResetPassword revoke sessions", err, baseservice.UserIDField(userID))
-		}
-	}
-	if s.cache != nil && s.tokens != nil {
-		key := fmt.Sprintf("%s:revoke:uid:%s", s.codePrefix, userID)
-		value := fmt.Sprintf("%d", time.Now().Unix())
-		if err := s.cache.Set(ctx, key, value, s.tokens.AccessTokenTTL()); err != nil {
-			s.LogInternal(ctx, "ResetPassword revoke access tokens", err, baseservice.UserIDField(userID))
-		}
-	}
+	return revoked, nil
 }

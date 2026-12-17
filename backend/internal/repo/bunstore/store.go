@@ -79,6 +79,14 @@ func (s *Store) WithUserAuditTx(ctx context.Context, fn func(repo.UserRepo, repo
 	})
 }
 
+// WithUserRevocationTx 原子提交密码变更和吊销任务，不要求写管理员审计。
+func (s *Store) WithUserRevocationTx(ctx context.Context, fn func(repo.UserRepo, repo.PendingRevocationRepo) error) error {
+	return s.d.runTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+		txStore := &Store{db: s.db, idb: tx, tx: true, d: s.d}
+		return fn(txStore.Users(), txStore.PendingRevocations())
+	})
+}
+
 func (s *Store) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }

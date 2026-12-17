@@ -611,8 +611,9 @@ paths:
     post:
       tags: [auth]
       description: >-
-        通过一次性验证码重置密码。验证码校验通过后立即消费；重置成功会吊销该用户全部会话、
-        写入 uid 级吊销时间戳，旧 access/refresh token 立即失效。
+        通过一次性验证码重置密码。验证码校验通过后立即消费；密码与吊销任务同事务提交，
+        随后尝试吊销旧会话。sessions_revoked=false 表示密码已生效且已持久化待补偿，
+        无需重新提交重置请求；旧会话在补偿完成前可能仍有效。
         验证码错误计入账号级锁定（5 次/10 分钟），且单个验证码默认最多错 3 次即作废。
       requestBody:
         required: true
@@ -626,7 +627,17 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UnifiedResponse'
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [sessions_revoked]
+                        properties:
+                          sessions_revoked:
+                            type: boolean
+                            description: true=旧会话已吊销；false=密码已更新，吊销已持久化待补偿
         '400':
           description: >-
             参数错误（code 20001），如 phone/email 未提供或同时提供、密码不符合强度要求；
@@ -741,7 +752,7 @@ paths:
         校验原密码后更新为新密码。新密码需满足强密码规则，且不能与原密码相同。
         改密成功后会按 user_id 维度吊销此前签发的 access token 与所有会话。
         吊销可能因 Redis 异常而未完成：此时密码仍已修改，接口返回 200 且
-        data.sessions_revoked=false，调用方应提示用户「其他设备可能仍在线」。
+        data.sessions_revoked=false，吊销已持久化待补偿，调用方应提示用户「其他设备可能仍在线，系统正在重试」，无需重复改密。
       security:
         - bearerAuth: []
       requestBody:
@@ -766,7 +777,7 @@ paths:
                         properties:
                           sessions_revoked:
                             type: boolean
-                            description: true=旧会话与 access token 已全部吊销；false=更新已生效但吊销未完成，建议提示用户稍后重试或联系运维
+                            description: true=旧会话与 access token 已全部吊销；false=更新已生效且吊销已持久化待补偿，无需重复改密
         '400':
           description: 参数错误，或新密码与原密码相同（code 10009 err_same_password）
           content:

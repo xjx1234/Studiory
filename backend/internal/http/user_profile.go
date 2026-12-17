@@ -97,6 +97,6 @@ func (h *UserProfileHandler) ChangePassword(c *gin.Context) {
 	}
 
 	// 密码已修改；sessions_revoked=false 表示旧会话/令牌的吊销未完成（Redis 异常），
-	// 前端应提示用户「其他设备可能仍在线」并建议稍后重试或联系运维。
+	// 前端应提示用户「其他设备可能仍在线」，系统会自动补偿，无需重复改密。
 	resp.OK(c, changePasswordResult{SessionsRevoked: revoked})
 }

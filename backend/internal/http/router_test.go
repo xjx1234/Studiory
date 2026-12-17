@@ -665,9 +665,9 @@ func TestResetPasswordHandler(t *testing.T) {
 	r, ts := newTestServer(t)
 
 	called := false
-	ts.auth.resetFn = func(context.Context, *authservice.ResetPasswordInput) error {
+	ts.auth.resetFn = func(context.Context, *authservice.ResetPasswordInput) (bool, error) {
 		called = true
-		return nil
+		return true, nil
 	}
 	w, body := doJSON(t, r, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{
 		"phone": "13800138000", "email": "dev@example.com",
@@ -690,7 +690,7 @@ func TestResetPasswordHandler(t *testing.T) {
 		{"account locked", domainerr.New(domainerr.CodeAccountLocked, "locked"), http.StatusTooManyRequests, errcode.ErrAccountLocked.Code},
 	}
 	for _, tc := range cases {
-		ts.auth.resetFn = func(context.Context, *authservice.ResetPasswordInput) error { return tc.err }
+		ts.auth.resetFn = func(context.Context, *authservice.ResetPasswordInput) (bool, error) { return false, tc.err }
 		w, body := doJSON(t, r, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{
 			"phone": "13800138000", "code": "123456", "new_password": "Str0ng!Pass",
 		})
@@ -700,9 +700,9 @@ func TestResetPasswordHandler(t *testing.T) {
 	}
 
 	var got *authservice.ResetPasswordInput
-	ts.auth.resetFn = func(_ context.Context, in *authservice.ResetPasswordInput) error {
+	ts.auth.resetFn = func(_ context.Context, in *authservice.ResetPasswordInput) (bool, error) {
 		got = in
-		return nil
+		return true, nil
 	}
 	w, body = doJSON(t, r, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{
 		"phone": "13800138000", "code": "123456", "new_password": "Str0ng!Pass",
@@ -712,5 +712,25 @@ func TestResetPasswordHandler(t *testing.T) {
 	}
 	if got == nil || got.Phone != "13800138000" || got.Code != "123456" || got.NewPassword != "Str0ng!Pass" {
 		t.Errorf("service input = %+v, want phone/code/new_password forwarded", got)
+	}
+}
+
+func TestResetPasswordHandler_ReportsRevocationStatus(t *testing.T) {
+	for _, revoked := range []bool{true, false} {
+		r, ts := newTestServer(t)
+		ts.auth.resetFn = func(context.Context, *authservice.ResetPasswordInput) (bool, error) { return revoked, nil }
+		w, body := doJSON(t, r, http.MethodPost, "/api/v1/auth/reset-password", map[string]any{"phone": "13800138000", "code": "123456", "new_password": "Str0ng!Pass"})
+		if w.Code != http.StatusOK || body.Code != 0 {
+			t.Fatalf("http=%d code=%d", w.Code, body.Code)
+		}
+		var result struct {
+			SessionsRevoked *bool `json:"sessions_revoked"`
+		}
+		if err := json.Unmarshal(body.Data, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.SessionsRevoked == nil || *result.SessionsRevoked != revoked {
+			t.Fatalf("data=%s want sessions_revoked=%v", body.Data, revoked)
+		}
 	}
 }

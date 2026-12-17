@@ -19,7 +19,7 @@ auth:
 | 用户 A 在手机登录 | 创建 session-1 | 创建 session-1 |
 | 同一用户在电脑再登录 | 创建 session-2，两台都有效 | 创建 session-2，**session-1 立即失效** |
 | 手机登出 | 仅吊销 session-1 | 吊销 session-1 |
-| 改密 / 被禁用 | 吊销**全部** session + 用户级 access revoke | 同左 |
+| 改密 / 重置密码 / 被禁用 | 事务内登记任务，提交后按固定边界吊销旧 session + 用户级 access revoke；失败持久化补偿 | 同左 |
 
 ## 并发保证（两种模式）
 
