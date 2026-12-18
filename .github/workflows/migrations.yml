@@ -127,8 +127,11 @@ jobs:
         # 用与 Job 相同的镜像入口和权限回放，第二次应为 no change；后续 Atlas 对比实际结果。
         run: |
           for url in "$PG_URL" "$MYSQL_MIGRATE_URL"; do
+            driver=${url%%:*}
             for pass in 1 2; do
-              DATABASE_URL="$url" docker run --rm --network host --read-only --user 10001:10001 \
+              echo "Applying $driver migrations (pass $pass)"
+              DATABASE_URL="$url" bash .github/scripts/run-and-annotate.sh "migrate-$driver-pass-$pass" \
+                docker run --rm --network host --read-only --user 10001:10001 \
                 --cap-drop ALL --security-opt no-new-privileges -e DATABASE_URL studiory-migrate:ci
             done
           done

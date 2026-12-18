@@ -5,9 +5,18 @@ FROM migrate/migrate:v4.17.0
 ARG COMMIT=unknown
 LABEL org.opencontainers.image.revision=$COMMIT
 
-COPY --chmod=0444 migrations/*.sql /migrations/postgres/
-COPY --chmod=0444 migrations/mysql/*.sql /migrations/mysql/
+# COPY --chmod=0444 可能同时作用于新建的目标目录，导致非 root 无法进入目录。
+# 复制后分别设置目录和文件权限：目录允许遍历，SQL 只读。
+COPY migrations/*.sql /migrations/postgres/
+COPY migrations/mysql/*.sql /migrations/mysql/
+RUN chmod 0555 /migrations /migrations/postgres /migrations/mysql \
+    && chmod 0444 /migrations/postgres/*.sql /migrations/mysql/*.sql
 COPY --chmod=0555 migrate-up.sh /usr/local/bin/migrate-up
 
 USER 10001:10001
+# 构建时就以 Job 实际用户验证两个目录及 SQL 可读，避免发布后才发现权限错误。
+RUN set -eu; for dir in /migrations/postgres /migrations/mysql; do \
+      test -r "$dir"; test -x "$dir"; \
+      for sql in "$dir"/*.up.sql "$dir"/*.down.sql; do test -r "$sql"; done; \
+    done
 ENTRYPOINT ["/usr/local/bin/migrate-up"]
