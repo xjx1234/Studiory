@@ -92,7 +92,10 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		}
 	}()
 
-	tokenIssuer := auth.NewTokenIssuer(cfg.JWTSecret, cfg.JWTAccessTokenTTL, cfg.JWTRefreshTokenTTL)
+	tokenIssuer, err := buildTokenIssuer(cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	opened, err := storagefactory.Open(ctx, storagefactory.Options{
 		Driver:           cfg.DBDriver,
@@ -284,6 +287,13 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		cancelReconcile: cancelReconcile,
 		reconcileDone:   compensator.Done(),
 	}, nil
+}
+
+func buildTokenIssuer(cfg *config.Config) (*auth.TokenIssuer, error) {
+	if len(cfg.JWTKeys) > 0 {
+		return auth.NewTokenIssuerWithKeys(cfg.JWTActiveKID, cfg.JWTKeys, cfg.JWTSecret, cfg.JWTAccessTokenTTL, cfg.JWTRefreshTokenTTL)
+	}
+	return auth.NewTokenIssuer(cfg.JWTSecret, cfg.JWTAccessTokenTTL, cfg.JWTRefreshTokenTTL), nil
 }
 
 // buildRateLimitMiddlewares 装配公开、用户、敏感认证三组限流中间件。

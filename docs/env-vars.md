@@ -104,9 +104,21 @@
 
 | 变量 | 默认值 | 必填 | 说明 |
 |------|--------|------|------|
-| `JWT_SECRET` | `dev-secret-change-in-production` | **生产必填** | 签名密钥，生产环境务必使用强随机字符串 |
+| `JWT_SECRET` | `dev-secret-change-in-production` | 单密钥模式必填 | 单密钥模式用它签发 `kid=default` 的票，并验签历史无 `kid` 票；密钥环模式下只用于验签无 `kid` 票，可显式置空禁用 |
+| `JWT_ACTIVE_KID` | — | 否（配 `JWT_KEYS` 时必填） | 新票签发密钥的标识，必须出现在密钥环里；`kid` 区分大小写 |
+| `JWT_KEYS` | — | 否（配 `JWT_ACTIVE_KID` 时必填） | HS256 密钥环（环境变量格式 `k2=secret2,default=secret1`，密钥用无逗号的随机字符串；YAML 支持映射）；高优先级配置整表覆盖 |
 | `JWT_ACCESS_TTL` | `30m` | 否 | Access Token 有效期。必须小于 `JWT_REFRESH_TTL`；改密/降权后的权限回收最坏多等这么久 |
 | `JWT_REFRESH_TTL` | `168h` | 否 | Refresh Token 有效期（7 天），同时也是 session 的**绝对**寿命（刷新不续期，见 session.md） |
+
+### JWT 滚动轮换
+
+以从单密钥迁移到 `k2` 为例。生产环境每把密钥都应为至少 32 字节的强随机字符串，不得使用默认开发密钥。不要给同一把旧密钥改 `kid`，也不要在相同 `kid` 下直接覆盖密钥。
+
+1. **先预装验签密钥，不切换签发。** 在所有实例部署 `JWT_KEYS=default=<原密钥>,k2=<新密钥>` 和 `JWT_ACTIVE_KID=default`。已签发的 `kid=default` 票只查密钥环的 `default`；`JWT_SECRET` 不会为有 `kid` 的票兜底。如果还有无 `kid` 历史票，这时也继续保留原 `JWT_SECRET`。
+2. **确认所有实例都加载两把密钥后再切换签发。** 保持 `JWT_KEYS` 不变，将 `JWT_ACTIVE_KID` 滚动更新为 `k2`。此时已切换和未切换的实例均能验签两种票。后续轮换用当时正在签发的 `kid` 替代本例的 `default`。
+3. **旧票到期后再退役旧密钥。** 从最后一个实例停止用旧密钥签发起，至少等待旧票配置的最长有效期（通常是原 `JWT_REFRESH_TTL`，默认 7 天），再将密钥环改为只有 `k2`。确认无 `kid` 的历史票也已到期后，可显式设置 `JWT_SECRET=""`（YAML 为 `jwt.secret: ""`），关闭这条兼容路径。
+
+配置顺序为 `base.yaml` → 环境 YAML → `local.yaml` → 环境变量。只有显式指定的 `jwt.keys` 才替换整张表：省略即继承，`keys: {}` 或 `JWT_KEYS=""` 表示清空，不会从低优先级配置补回旧密钥。清空密钥环返回单密钥模式时，也须清空 `JWT_ACTIVE_KID` 并设置安全的 `JWT_SECRET`。
 
 ---
 
@@ -224,7 +236,7 @@ SEED_ADMIN_PHONE=13800000000 SEED_ADMIN_PASSWORD=YourStrongPass make seed
 
 | 变量 | 原因 |
 |------|------|
-| `JWT_SECRET` | 默认值是公开的开发密钥，必须替换为强随机字符串（≥32 字节） |
+| `JWT_SECRET` / `JWT_KEYS` | 默认值是公开的开发密钥；所有参与签发或验签的密钥均须为 ≥32 字节的强随机字符串。密钥环模式可显式清空 `JWT_SECRET`，关闭无 `kid` 历史票兼容 |
 | `AUTH_MOCK_CODE_ENABLED` | 必须为 `false`，否则任何人可用 `123456` 登录 |
 | `AUTH_REQUIRE_CODE_FOR_PASSWORD_REGISTER` | 必须保持 `true`（默认）：关掉后密码注册不校验手机号/邮箱归属，攻击者可抢注他人号码，`/register` 还会变成账号存在性查询接口；production 启动校验会拒绝 `false` |
 | `AUTH_CODE_DAILY_LIMIT_PER_TARGET` / `..._PER_IP` | 必须 > 0（默认 10 / 100）：这是短信/邮件成本保护；关闭后单 IP 每分钟可对 60 个不同号码发码 |

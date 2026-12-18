@@ -55,6 +55,10 @@ redis:
 
 jwt:
   secret: "dev-secret-change-in-production"
+  # 密钥轮换（可选）：新票用 active_kid 签发，keys 中其他密钥仍可验签。kid 区分大小写。
+  # 上层配置的 keys 整表覆盖，不会继承被省略的旧密钥。轮换模式下 secret 仅用于无 kid 旧票，可显式留空禁用。
+  active_kid: ""
+  keys: {}
   access_ttl: 30m            # 短生命周期：改密/降权后最长 30 分钟自然失效（权限回收兜底）
   refresh_ttl: 168h          # 7天；session 绝对寿命与之对齐
 

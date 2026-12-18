@@ -380,3 +380,71 @@ func TestAppleProvider_TransportErrorSanitizesURL(t *testing.T) {
 		t.Fatalf("apple error leaked url secret: %q", err.Error())
 	}
 }
+
+func TestAppleProvider_RequiredAudienceAndExpiration(t *testing.T) {
+	key := generateTestRSAKey(t)
+	srv := newAppleJWKSServer(t, &key.PublicKey, testAppleKid)
+	defer srv.Close()
+
+	p := NewAppleProvider(AppleConfig{ClientID: "client-1"})
+	p.jwksURL = srv.URL
+	p.client = srv.Client()
+
+	t.Run("single client_id in aud array accepted", func(t *testing.T) {
+		claims := defaultAppleClaims("", "apple-sub-arr")
+		claims["aud"] = []string{"client-1"}
+		tokenStr := signAppleTestToken(t, key, testAppleKid, claims)
+
+		identity, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+		if err != nil {
+			t.Fatalf("expected array aud containing client_id to succeed, got %v", err)
+		}
+		if identity.OpenID != "apple-sub-arr" {
+			t.Fatalf("OpenID = %q, want apple-sub-arr", identity.OpenID)
+		}
+	})
+
+	t.Run("extra audience rejected", func(t *testing.T) {
+		claims := defaultAppleClaims("", "apple-sub-multiple-aud")
+		claims["aud"] = []string{"other-client", "client-1"}
+		tokenStr := signAppleTestToken(t, key, testAppleKid, claims)
+
+		_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+		if !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("expected ErrInvalidToken for untrusted additional audience, got %v", err)
+		}
+	})
+
+	t.Run("missing exp claim rejected", func(t *testing.T) {
+		claims := defaultAppleClaims("client-1", "apple-sub-no-exp")
+		delete(claims, "exp")
+		tokenStr := signAppleTestToken(t, key, testAppleKid, claims)
+
+		_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+		if !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("expected ErrInvalidToken for missing exp, got %v", err)
+		}
+	})
+
+	t.Run("expired token rejected", func(t *testing.T) {
+		claims := defaultAppleClaims("client-1", "apple-sub-expired")
+		claims["exp"] = time.Now().Add(-time.Hour).Unix()
+		tokenStr := signAppleTestToken(t, key, testAppleKid, claims)
+
+		_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+		if !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("expected ErrInvalidToken for expired token, got %v", err)
+		}
+	})
+
+	t.Run("missing aud claim rejected", func(t *testing.T) {
+		claims := defaultAppleClaims("", "apple-sub-no-aud")
+		delete(claims, "aud")
+		tokenStr := signAppleTestToken(t, key, testAppleKid, claims)
+
+		_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+		if !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("expected ErrInvalidToken for missing aud, got %v", err)
+		}
+	})
+}

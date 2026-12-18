@@ -488,6 +488,113 @@ func TestLoad_TracingSampleRatioNaNRejectedByValidate(t *testing.T) {
 	}
 }
 
+func TestLoad_JWTKeysFromYAMLAndEnv(t *testing.T) {
+	t.Run("yaml map", func(t *testing.T) {
+		dir := t.TempDir()
+		writeYAML(t, dir, "base.yaml", `
+app:
+  env: development
+jwt:
+  active_kid: k2
+  keys:
+    k1: first-secret-key-for-testing-32bytes
+    k2: second-secret-key-for-testing-32byte
+  access_ttl: 30m
+  refresh_ttl: 168h
+`)
+		t.Setenv("CONFIG_PATH", dir)
+		cfg := mustLoad(t)
+		if cfg.JWTActiveKID != "k2" {
+			t.Fatalf("JWTActiveKID = %q, want k2", cfg.JWTActiveKID)
+		}
+		if len(cfg.JWTKeys) != 2 || cfg.JWTKeys["k1"] == "" || cfg.JWTKeys["k2"] == "" {
+			t.Fatalf("unexpected JWTKeys: %+v", cfg.JWTKeys)
+		}
+	})
+
+	t.Run("env k=v list", func(t *testing.T) {
+		t.Setenv("CONFIG_PATH", t.TempDir())
+		setEnvs(t, map[string]string{
+			"JWT_ACTIVE_KID": "k2",
+			"JWT_KEYS":       "k2=new-secret-32-bytes-minimum-len!!,k1=old-secret-32-bytes-minimum-len!!",
+		})
+		cfg := mustLoad(t)
+		if cfg.JWTActiveKID != "k2" {
+			t.Fatalf("JWTActiveKID = %q, want k2", cfg.JWTActiveKID)
+		}
+		if got := cfg.JWTKeys["k2"]; got != "new-secret-32-bytes-minimum-len!!" {
+			t.Fatalf("JWTKeys[k2] = %q", got)
+		}
+		if got := cfg.JWTKeys["k1"]; got != "old-secret-32-bytes-minimum-len!!" {
+			t.Fatalf("JWTKeys[k1] = %q", got)
+		}
+	})
+
+	t.Run("malformed env k=v rejected on Load", func(t *testing.T) {
+		t.Setenv("CONFIG_PATH", t.TempDir())
+		setEnvs(t, map[string]string{
+			"JWT_KEYS": "invalid-no-equals",
+		})
+		if _, err := Load(); err == nil {
+			t.Fatal("expected error for malformed JWT_KEYS")
+		}
+	})
+}
+
+func TestLoad_JWTKeyRingReplacesLowerPriorityConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONFIG_PATH", dir)
+	t.Setenv("APP_ENV", "development")
+	writeYAML(t, dir, "base.yaml", "jwt:\n  secret: original-legacy-secret\n  active_kid: default\n  keys:\n    default: original-key\n")
+	writeYAML(t, dir, "development.yaml", "jwt:\n  active_kid: KeyV2\n  keys:\n    KeyV2: second-key\n    keyv2: distinct-case-sensitive-key\n")
+	writeYAML(t, dir, "local.yaml", "jwt:\n  refresh_ttl: 168h\n")
+
+	cfg := mustLoad(t)
+	if cfg.JWTActiveKID != "KeyV2" || len(cfg.JWTKeys) != 2 || cfg.JWTKeys["KeyV2"] != "second-key" || cfg.JWTKeys["keyv2"] != "distinct-case-sensitive-key" {
+		t.Fatal("environment YAML must replace the base ring without changing kid case; omitted local ring must inherit it")
+	}
+	if cfg.JWTSecret != "original-legacy-secret" {
+		t.Fatal("overriding jwt.keys must not overwrite jwt.secret")
+	}
+	if err := cfg.validateJWTConfig(); err != nil {
+		t.Fatalf("valid case-sensitive key ring rejected: %v", err)
+	}
+
+	writeYAML(t, dir, "local.yaml", "jwt:\n  active_kid: ''\n  keys: {}\n")
+	if cfg := mustLoad(t); cfg.JWTActiveKID != "" || len(cfg.JWTKeys) != 0 {
+		t.Fatal("explicit empty YAML ring must clear all inherited keys")
+	}
+
+	t.Setenv("JWT_ACTIVE_KID", "KeyV3")
+	t.Setenv("JWT_KEYS", "KeyV3=third-key")
+	t.Setenv("JWT_SECRET", "")
+	if cfg := mustLoad(t); cfg.JWTSecret != "" || cfg.JWTActiveKID != "KeyV3" || len(cfg.JWTKeys) != 1 || cfg.JWTKeys["KeyV3"] != "third-key" {
+		t.Fatal("environment must override the YAML ring and clear the legacy secret")
+	}
+
+	writeYAML(t, dir, "local.yaml", "jwt:\n  active_kid: KeyV3\n  keys:\n    KeyV3: local-third-key\n")
+	t.Setenv("JWT_ACTIVE_KID", "")
+	t.Setenv("JWT_KEYS", "")
+	if cfg := mustLoad(t); cfg.JWTActiveKID != "" || len(cfg.JWTKeys) != 0 {
+		t.Fatal("explicit empty environment values must clear the YAML ring and active kid")
+	}
+}
+
+func TestLoad_MalformedJWTKeysDoNotEchoInput(t *testing.T) {
+	t.Setenv("CONFIG_PATH", t.TempDir())
+	const key = "synthetic-key-material-only-for-redaction-test"
+	for _, raw := range []string{"k1=first-key," + key, "k1=first-key,=" + key, "k1=first-key,k1=" + key} {
+		t.Setenv("JWT_KEYS", raw)
+		_, err := Load()
+		if err == nil || !strings.Contains(err.Error(), "JWT_KEYS") || !strings.Contains(err.Error(), "第 2 项") {
+			t.Fatal("expected a JWT_KEYS error identifying the second entry")
+		}
+		if strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "first-key") {
+			t.Fatal("startup error must not include JWT_KEYS material")
+		}
+	}
+}
+
 func writeYAML(t *testing.T, dir, filename, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, filename), []byte(content), 0o600); err != nil {

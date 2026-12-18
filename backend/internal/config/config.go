@@ -82,7 +82,9 @@ type Config struct {
 	RedisWriteTimeout time.Duration
 
 	// ── JWT ───────────────────────────────────────────────────────────────
-	JWTSecret          string
+	JWTSecret          string            // 单密钥 / 历史无 kid token 兼容密钥（当未配置 JWTKeys 时也作为默认签名密钥）
+	JWTActiveKID       string            // 轮换态当前签发使用的 kid（须存在于 JWTKeys 中）；为空且未配置 JWTKeys 时走单密钥模式
+	JWTKeys            map[string]string // kid -> HS256 密钥环（用于平滑轮换与多版本验签，如 "k2=...,k1=..."）
 	JWTAccessTokenTTL  time.Duration
 	JWTRefreshTokenTTL time.Duration
 
@@ -172,6 +174,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	jwtKeys, err := parseJWTKeys(v.Get("jwt.keys"))
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &Config{
 		AppEnv:                       v.GetString("app.env"),
@@ -209,6 +215,8 @@ func Load() (*Config, error) {
 		RedisWriteTimeout: v.GetDuration("redis.write_timeout"),
 
 		JWTSecret:          v.GetString("jwt.secret"),
+		JWTActiveKID:       strings.TrimSpace(v.GetString("jwt.active_kid")),
+		JWTKeys:            jwtKeys,
 		JWTAccessTokenTTL:  v.GetDuration("jwt.access_ttl"),
 		JWTRefreshTokenTTL: v.GetDuration("jwt.refresh_ttl"),
 
@@ -383,8 +391,8 @@ func (c *Config) Validate() error {
 	if c.RedisWriteTimeout <= 0 {
 		return errors.New("redis.write_timeout 必须大于 0")
 	}
-	if c.JWTSecret == "" {
-		return errors.New("jwt.secret 不能为空")
+	if err := c.validateJWTConfig(); err != nil {
+		return err
 	}
 	// Access Token 必须明显短于 Refresh Token：权限回收（改密/降权/禁用）依赖 access 自然过期兜底，
 	// 两者的有效期若倒挂或相等，refresh 轮换就失去意义。
@@ -398,12 +406,6 @@ func (c *Config) Validate() error {
 		return errors.New("jwt.access_ttl 必须小于 jwt.refresh_ttl")
 	}
 	if c.IsProd() {
-		if c.JWTSecret == "dev-secret-change-in-production" {
-			return errors.New("production 环境必须设置安全的 JWT_SECRET")
-		}
-		if len(c.JWTSecret) < 32 {
-			return errors.New("production 环境的 jwt.secret 长度不能少于 32 字节（HS256 安全要求）")
-		}
 		if c.AuthMockCodeEnabled {
 			return errors.New("production 环境不能启用 auth.mock_code_enabled")
 		}
@@ -526,6 +528,74 @@ func (c *Config) IsDev() bool {
 	return c.AppEnv == "development" || c.AppEnv == ""
 }
 
+const devDefaultJWTSecret = "dev-secret-change-in-production"
+
+func (c *Config) validateJWTConfig() error {
+	hasKeys := len(c.JWTKeys) > 0
+	if c.JWTActiveKID != "" && !hasKeys {
+		return errors.New("配置 jwt.active_kid 时必须同时配置 jwt.keys")
+	}
+	if !hasKeys {
+		if c.JWTSecret == "" {
+			return errors.New("jwt.secret 不能为空")
+		}
+		if c.IsProd() {
+			if c.JWTSecret == devDefaultJWTSecret {
+				return errors.New("production 环境必须设置安全的 JWT_SECRET")
+			}
+			if len(c.JWTSecret) < 32 {
+				return errors.New("production 环境的 jwt.secret 长度不能少于 32 字节（HS256 安全要求）")
+			}
+		}
+		return nil
+	}
+
+	if c.JWTActiveKID == "" {
+		return errors.New("配置 jwt.keys 时必须设置 jwt.active_kid")
+	}
+	seenTrimmed := make(map[string]struct{}, len(c.JWTKeys))
+	for rawKID, secret := range c.JWTKeys {
+		kid := strings.TrimSpace(rawKID)
+		if kid == "" {
+			return errors.New("jwt.keys 不能包含空 kid")
+		}
+		if _, dup := seenTrimmed[kid]; dup {
+			return fmt.Errorf("jwt.keys 包含重复的 kid %q", kid)
+		}
+		seenTrimmed[kid] = struct{}{}
+		if secret == "" {
+			return fmt.Errorf("jwt.keys[%q] 的密钥不能为空", kid)
+		}
+		if c.IsProd() {
+			if secret == devDefaultJWTSecret {
+				return fmt.Errorf("production 环境不能在 jwt.keys[%q] 使用默认开发密钥", kid)
+			}
+			if len(secret) < 32 {
+				return fmt.Errorf("production 环境的 jwt.keys[%q] 长度不能少于 32 字节（HS256 安全要求）", kid)
+			}
+		}
+	}
+	activeMatched := false
+	for rawKID := range c.JWTKeys {
+		if strings.TrimSpace(rawKID) == c.JWTActiveKID {
+			activeMatched = true
+			break
+		}
+	}
+	if !activeMatched {
+		return fmt.Errorf("jwt.active_kid %q 未出现在 jwt.keys 中", c.JWTActiveKID)
+	}
+	if c.IsProd() && c.JWTSecret != "" {
+		if c.JWTSecret == devDefaultJWTSecret {
+			return errors.New("production 环境必须设置安全的 JWT_SECRET（或显式清空 jwt.secret）")
+		}
+		if len(c.JWTSecret) < 32 {
+			return errors.New("production 环境的 jwt.secret 长度不能少于 32 字节（HS256 安全要求）")
+		}
+	}
+	return nil
+}
+
 // databaseSSLMode 从 DSN 中提取 sslmode，兼容 URL（postgres://...?sslmode=x）
 // 与 key=value（host=... sslmode=x）两种格式；未携带或解析失败返回空串。
 func databaseSSLMode(dsn string) string {
@@ -581,8 +651,7 @@ func (c *Config) SendCodeRequestBudget() time.Duration {
 func loadViper() (*viper.Viper, error) {
 	loadDotEnv()
 
-	v := viper.New()
-	v.SetConfigType("yaml")
+	v := newYAMLViper()
 
 	// 配置目录：优先使用 CONFIG_PATH 环境变量，默认 config/
 	configPath := os.Getenv("CONFIG_PATH")
@@ -624,6 +693,12 @@ func loadViper() (*viper.Viper, error) {
 
 	// 显式绑定常用的环境变量（保持对原有 .env 变量名的兼容）
 	bindEnvs(v)
+	// Viper 默认忽略空环境变量；JWT 需要区分「未设置」和「显式清空」。
+	for _, key := range []string{"jwt.secret", "jwt.active_kid", "jwt.keys"} {
+		if raw, exists := os.LookupEnv(envBindings[key]); exists {
+			v.Set(key, raw)
+		}
+	}
 
 	// 安全相关 bool 的缺省值必须显式声明：viper 对缺失的 key 返回 false，
 	// 而这里的 false 恰好代表「更不安全」。老部署目录里没有该 key 时不能静默降级。
@@ -656,8 +731,7 @@ func loadViper() (*viper.Viper, error) {
 
 // mergeConfig 合并指定名称的 yaml 文件；文件不存在时跳过，其余错误向上返回。
 func mergeConfig(base *viper.Viper, path, name string) error {
-	v := viper.New()
-	v.SetConfigType("yaml")
+	v := newYAMLViper()
 	v.SetConfigName(name)
 	v.AddConfigPath(path)
 
@@ -721,6 +795,8 @@ var envBindings = map[string]string{
 	"redis.write_timeout":                     "REDIS_WRITE_TIMEOUT",
 	"redis.key_prefix":                        "REDIS_KEY_PREFIX",
 	"jwt.secret":                              "JWT_SECRET",
+	"jwt.active_kid":                          "JWT_ACTIVE_KID",
+	"jwt.keys":                                "JWT_KEYS",
 	"jwt.access_ttl":                          "JWT_ACCESS_TTL",
 	"jwt.refresh_ttl":                         "JWT_REFRESH_TTL",
 	"auth.mock_code_enabled":                  "AUTH_MOCK_CODE_ENABLED",

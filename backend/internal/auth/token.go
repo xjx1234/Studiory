@@ -2,10 +2,22 @@ package auth
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+)
+
+// DefaultKeyID 在未显式配置密钥映射、使用单 secret 构造 TokenIssuer 时作为默认 kid。
+const DefaultKeyID = "default"
+
+var (
+	// ErrInvalidKeySet 表示密钥环配置无效（如空密钥表、active_kid 不存在或包含空密钥）。
+	ErrInvalidKeySet = errors.New("auth: invalid jwt key set")
+	// ErrUnknownKeyID 表示 token header 中的 kid 不被当前密钥环识别。
+	ErrUnknownKeyID = errors.New("auth: unknown jwt kid")
 )
 
 // Claims 是 JWT 的自定义载荷。
@@ -24,19 +36,73 @@ type TokenPair struct {
 }
 
 // TokenIssuer 负责 JWT 签发与解析，通过依赖注入传入各层。
+// 支持多密钥验签与按 activeKID 轮换签发：
+//   - 签发时固定使用 activeKID 对应的密钥，并在 JWT header 写入 kid；
+//   - 验签时若 token header 含 kid，只查对应密钥（未知 kid 直接拒绝）；
+//     若兼容旧版无 kid token，仅回退 legacySecret（当配置了历史单密钥兼容或单密钥模式时）。
 type TokenIssuer struct {
-	secret          []byte
+	activeKID       string
+	keys            map[string][]byte
+	legacySecret    []byte // 兼容轮换前签发的无 kid 旧 token；显式配置多密钥且未保留 legacy 时为空
 	accessTokenTTL  time.Duration
 	refreshTokenTTL time.Duration
 }
 
-// NewTokenIssuer 创建 TokenIssuer。
+// NewTokenIssuer 创建单密钥模式的 TokenIssuer（默认 kid 为 DefaultKeyID，并兼容无 kid 历史 token）。
 func NewTokenIssuer(secret string, accessTTL, refreshTTL time.Duration) *TokenIssuer {
+	key := []byte(secret)
 	return &TokenIssuer{
-		secret:          []byte(secret),
+		activeKID:       DefaultKeyID,
+		keys:            map[string][]byte{DefaultKeyID: append([]byte(nil), key...)},
+		legacySecret:    append([]byte(nil), key...),
 		accessTokenTTL:  accessTTL,
 		refreshTokenTTL: refreshTTL,
 	}
+}
+
+// NewTokenIssuerWithKeys 创建支持 kid 密钥轮换的 TokenIssuer。
+//   - activeKID 必须存在于 keys 中，所有新签发的 token 都使用该 key 并在 header 写入 kid；
+//   - keys 中其余密钥继续参与验签，实现零停机平滑轮换；
+//   - legacySecret 可选：用于兼容轮换前尚未携带 kid header 的历史 token（留空则拒绝无 kid token）。
+func NewTokenIssuerWithKeys(activeKID string, keys map[string]string, legacySecret string, accessTTL, refreshTTL time.Duration) (*TokenIssuer, error) {
+	activeKID = strings.TrimSpace(activeKID)
+	if activeKID == "" {
+		return nil, fmt.Errorf("%w: active_kid is required", ErrInvalidKeySet)
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("%w: keys map is empty", ErrInvalidKeySet)
+	}
+
+	copied := make(map[string][]byte, len(keys))
+	for rawKID, secret := range keys {
+		kid := strings.TrimSpace(rawKID)
+		if kid == "" {
+			return nil, fmt.Errorf("%w: empty kid in keys map", ErrInvalidKeySet)
+		}
+		if secret == "" {
+			return nil, fmt.Errorf("%w: empty secret for kid %q", ErrInvalidKeySet, kid)
+		}
+		if _, dup := copied[kid]; dup {
+			return nil, fmt.Errorf("%w: duplicate kid %q after trimming whitespace", ErrInvalidKeySet, kid)
+		}
+		copied[kid] = []byte(secret)
+	}
+	if _, ok := copied[activeKID]; !ok {
+		return nil, fmt.Errorf("%w: active_kid %q not found in keys", ErrInvalidKeySet, activeKID)
+	}
+
+	return &TokenIssuer{
+		activeKID:       activeKID,
+		keys:            copied,
+		legacySecret:    []byte(legacySecret),
+		accessTokenTTL:  accessTTL,
+		refreshTokenTTL: refreshTTL,
+	}, nil
+}
+
+// ActiveKeyID 返回当前用于签发新 token 的 kid。
+func (t *TokenIssuer) ActiveKeyID() string {
+	return t.activeKID
 }
 
 // AccessTokenTTL 返回 Access Token 有效期。
@@ -52,12 +118,13 @@ func (t *TokenIssuer) RefreshTokenTTL() time.Duration {
 // IssueTokenPair 为指定用户颁发一对 Access + Refresh Token。
 // sessionID 标识本次登录会话，用于多/单设备控制。
 func (t *TokenIssuer) IssueTokenPair(userID, role, sessionID string) (*TokenPair, error) {
-	access, err := signToken(userID, role, sessionID, "access", t.accessTokenTTL, t.secret)
+	signingKey := t.keys[t.activeKID]
+	access, err := signTokenWithKID(userID, role, sessionID, "access", t.accessTokenTTL, t.activeKID, signingKey)
 	if err != nil {
 		return nil, err
 	}
 
-	refresh, err := signToken(userID, role, sessionID, "refresh", t.refreshTokenTTL, t.secret)
+	refresh, err := signTokenWithKID(userID, role, sessionID, "refresh", t.refreshTokenTTL, t.activeKID, signingKey)
 	if err != nil {
 		return nil, err
 	}
@@ -71,15 +138,19 @@ func (t *TokenIssuer) IssueTokenPair(userID, role, sessionID string) (*TokenPair
 
 // ParseAccessToken 解析并校验 Access Token。
 func (t *TokenIssuer) ParseAccessToken(tokenStr string) (*Claims, error) {
-	return parseToken(tokenStr, "access", t.secret)
+	return t.parseToken(tokenStr, "access")
 }
 
 // ParseRefreshToken 解析并校验 Refresh Token。
 func (t *TokenIssuer) ParseRefreshToken(tokenStr string) (*Claims, error) {
-	return parseToken(tokenStr, "refresh", t.secret)
+	return t.parseToken(tokenStr, "refresh")
 }
 
 func signToken(userID, role, sessionID, tokenType string, ttl time.Duration, secret []byte) (string, error) {
+	return signTokenWithKID(userID, role, sessionID, tokenType, ttl, DefaultKeyID, secret)
+}
+
+func signTokenWithKID(userID, role, sessionID, tokenType string, ttl time.Duration, kid string, secret []byte) (string, error) {
 	now := time.Now()
 	claims := &Claims{
 		UserID:    userID,
@@ -99,16 +170,37 @@ func signToken(userID, role, sessionID, tokenType string, ttl time.Duration, sec
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	if kid != "" {
+		token.Header["kid"] = kid
+	}
 	return token.SignedString(secret)
 }
 
-func parseToken(tokenStr, expectedType string, secret []byte) (*Claims, error) {
-	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, errors.New("非预期的签名算法")
+func (t *TokenIssuer) keyForToken(token *jwt.Token) (any, error) {
+	if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		return nil, errors.New("非预期的签名算法")
+	}
+
+	if rawKID, hasKID := token.Header["kid"]; hasKID {
+		kid, ok := rawKID.(string)
+		if !ok || strings.TrimSpace(kid) == "" {
+			return nil, fmt.Errorf("%w: invalid kid header", ErrUnknownKeyID)
 		}
-		return secret, nil
-	})
+		key, exists := t.keys[kid]
+		if !exists {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownKeyID, kid)
+		}
+		return key, nil
+	}
+
+	if len(t.legacySecret) > 0 {
+		return t.legacySecret, nil
+	}
+	return nil, fmt.Errorf("%w: missing kid header", ErrUnknownKeyID)
+}
+
+func (t *TokenIssuer) parseToken(tokenStr, expectedType string) (*Claims, error) {
+	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, t.keyForToken)
 	if err != nil {
 		return nil, err
 	}

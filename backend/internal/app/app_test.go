@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/auth"
 	"backend/internal/config"
 	"backend/internal/http/middleware"
 	"backend/internal/telemetry"
@@ -275,4 +276,83 @@ func TestBuildOAuthVerifier_NilAndDisabledTelemetry(t *testing.T) {
 	if v := buildOAuthVerifier(cfg, zap.NewNop(), disabledTel); v == nil {
 		t.Fatal("expected non-nil verifier with disabled telemetry")
 	}
+}
+
+func TestBuildTokenIssuer_SupportsKeyRotation(t *testing.T) {
+	cfg := &config.Config{
+		JWTActiveKID:       "k2",
+		JWTKeys:            map[string]string{"k1": "k1-secret-32-bytes-minimum-len!!", "k2": "k2-secret-32-bytes-minimum-len!!"},
+		JWTAccessTokenTTL:  time.Hour,
+		JWTRefreshTokenTTL: 24 * time.Hour,
+	}
+	issuer, err := buildTokenIssuer(cfg)
+	if err != nil {
+		t.Fatalf("buildTokenIssuer: %v", err)
+	}
+	if issuer.ActiveKeyID() != "k2" {
+		t.Fatalf("ActiveKeyID() = %q, want k2", issuer.ActiveKeyID())
+	}
+}
+
+func TestBuildTokenIssuer_RollingKeyMigration(t *testing.T) {
+	const (
+		oldKey = "original-signing-key-for-rotation-test"
+		newKey = "replacement-key-for-rotation-test"
+	)
+	build := func(active string, keys map[string]string, legacySecret string) *auth.TokenIssuer {
+		t.Helper()
+		issuer, err := buildTokenIssuer(&config.Config{
+			JWTSecret:          legacySecret,
+			JWTActiveKID:       active,
+			JWTKeys:            keys,
+			JWTAccessTokenTTL:  time.Hour,
+			JWTRefreshTokenTTL: 24 * time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issuer
+	}
+	issue := func(issuer *auth.TokenIssuer) *auth.TokenPair {
+		t.Helper()
+		pair, err := issuer.IssueTokenPair("user", "user", "session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	verify := func(issuer *auth.TokenIssuer, pair *auth.TokenPair) {
+		t.Helper()
+		if _, err := issuer.ParseAccessToken(pair.AccessToken); err != nil {
+			t.Fatalf("access token rejected by issuer with active kid %q: %v", issuer.ActiveKeyID(), err)
+		}
+		if _, err := issuer.ParseRefreshToken(pair.RefreshToken); err != nil {
+			t.Fatalf("refresh token rejected by issuer with active kid %q: %v", issuer.ActiveKeyID(), err)
+		}
+	}
+
+	// 第一阶段预装新密钥，但所有实例仍用旧 kid 签发；单密钥和密钥环实例可混用。
+	single := build("", nil, oldKey)
+	ring := map[string]string{auth.DefaultKeyID: oldKey, "k2": newKey}
+	prepared := build(auth.DefaultKeyID, ring, oldKey)
+	oldPair := issue(single)
+	preparedPair := issue(prepared)
+	verify(prepared, oldPair)
+	verify(single, preparedPair)
+
+	// 第二阶段滚动切换签发，已预装新密钥的旧实例也能验签新票。
+	rotated := build("k2", ring, oldKey)
+	newPair := issue(rotated)
+	verify(prepared, newPair)
+	verify(rotated, oldPair)
+
+	// 第三阶段移除旧 kid，旧 access / refresh 都要被拒绝，新票继续可用。
+	retired := build("k2", map[string]string{"k2": newKey}, "")
+	if _, err := retired.ParseAccessToken(oldPair.AccessToken); !errors.Is(err, auth.ErrUnknownKeyID) {
+		t.Fatalf("retired access key accepted: %v", err)
+	}
+	if _, err := retired.ParseRefreshToken(oldPair.RefreshToken); !errors.Is(err, auth.ErrUnknownKeyID) {
+		t.Fatalf("retired refresh key accepted: %v", err)
+	}
+	verify(retired, newPair)
 }

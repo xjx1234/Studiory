@@ -80,7 +80,7 @@ make run
 
 | 配置 | 要求 |
 |------|------|
-| `JWT_SECRET` | 不能为默认值 `dev-secret-change-in-production`，长度 ≥32 字节 |
+| `JWT_SECRET` / `JWT_KEYS` | 所有签发和验签密钥均须为 ≥32 字节的强随机字符串，不得使用默认开发密钥。使用密钥环时，可显式清空 `JWT_SECRET`；操作步骤见 [JWT 滚动轮换](env-vars.md#jwt-滚动轮换) |
 | `AUTH_MOCK_CODE_ENABLED` | 必须为 `false` |
 | `AUTH_REQUIRE_CODE_FOR_PASSWORD_REGISTER` | 必须为 `true`（默认值）：密码注册要先通过一次性验证码，证明持有该手机号/邮箱 |
 | `OAUTH_DEV_MODE` | 必须为 `false` |

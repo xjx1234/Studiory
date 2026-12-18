@@ -103,6 +103,61 @@ func TestValidateAccepts32ByteJWTSecretInProduction(t *testing.T) {
 	}
 }
 
+func TestValidateJWTKeyRotation(t *testing.T) {
+	baseProd := func() *Config {
+		return &Config{
+			AppEnv:                             "production",
+			ServerAddr:                         ":8080",
+			ServerReadHeaderTimeout:            5 * time.Second,
+			ServerReadTimeout:                  15 * time.Second,
+			ServerWriteTimeout:                 30 * time.Second,
+			ServerIdleTimeout:                  120 * time.Second,
+			ServerRequestTimeout:               5 * time.Second,
+			DatabaseURL:                        "postgres://postgres:password@localhost:5432/app?sslmode=require",
+			RedisURL:                           "redis://localhost:6379/0",
+			RedisKeyPrefix:                     "app",
+			RedisReadTimeout:                   3 * time.Second,
+			RedisWriteTimeout:                  3 * time.Second,
+			JWTSecret:                          "", // 已下线单密钥，纯使用 JWTKeys
+			JWTActiveKID:                       "k2",
+			JWTKeys:                            map[string]string{"k1": "0123456789abcdef0123456789abcdef", "k2": "fedcba9876543210fedcba9876543210"},
+			JWTAccessTokenTTL:                  30 * time.Minute,
+			JWTRefreshTokenTTL:                 168 * time.Hour,
+			RateLimitPerMinute:                 60,
+			CORSAllowOrigins:                   []string{"https://example.com"},
+			AuthMockCodeEnabled:                false,
+			AuthRequireCodeForPasswordRegister: true,
+			AuthCodeDailyLimitPerTarget:        10,
+			AuthCodeDailyLimitPerIP:            100,
+			AuthCodeMaxAttempts:                3,
+		}
+	}
+
+	if err := baseProd().Validate(); err != nil {
+		t.Fatalf("valid key rotation config rejected: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"active_kid without keys", func(c *Config) { c.JWTKeys = nil }},
+		{"keys without active_kid", func(c *Config) { c.JWTActiveKID = "" }},
+		{"active_kid not in keys", func(c *Config) { c.JWTActiveKID = "k999" }},
+		{"short key in prod rotation", func(c *Config) { c.JWTKeys["k1"] = "too-short" }},
+		{"default dev secret in prod rotation", func(c *Config) { c.JWTSecret = devDefaultJWTSecret }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := baseProd()
+			tc.mutate(cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestValidateAcceptsDevelopmentDefaults(t *testing.T) {
 	cfg := &Config{
 		AppEnv:                  "development",

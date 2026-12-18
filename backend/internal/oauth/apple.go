@@ -73,7 +73,11 @@ func (p *AppleProvider) Verify(ctx context.Context, req VerifyRequest) (*Identit
 			return nil, fmt.Errorf("missing kid in token header")
 		}
 		return p.publicKey(ctx, kid)
-	}, jwt.WithIssuer("https://appleid.apple.com"))
+	},
+		jwt.WithIssuer("https://appleid.apple.com"),
+		jwt.WithAudience(clientID),
+		jwt.WithExpirationRequired(),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
@@ -85,10 +89,11 @@ func (p *AppleProvider) Verify(ctx context.Context, req VerifyRequest) (*Identit
 	if !ok {
 		return nil, ErrInvalidToken
 	}
-
-	aud, _ := claims["aud"].(string)
-	if aud != clientID {
-		return nil, fmt.Errorf("%w: apple aud mismatch", ErrInvalidToken)
+	// WithAudience 只要求 clientID 出现在 aud 中。这里只信任配置的唯一受众，
+	// 因此允许字符串或单元素数组，但不接受包含其他受众的数组。
+	audience, err := claims.GetAudience()
+	if err != nil || len(audience) != 1 {
+		return nil, fmt.Errorf("%w: apple requires exactly one audience", ErrInvalidToken)
 	}
 
 	sub, _ := claims["sub"].(string)
