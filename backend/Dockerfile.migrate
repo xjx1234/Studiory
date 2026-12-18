@@ -1,0 +1,13 @@
+# syntax=docker/dockerfile:1
+# 与 compose、升级回放使用同一版本。仅复制 SQL，两个方言各自维护版本序列。
+FROM migrate/migrate:v4.17.0
+
+ARG COMMIT=unknown
+LABEL org.opencontainers.image.revision=$COMMIT
+
+COPY --chmod=0444 migrations/*.sql /migrations/postgres/
+COPY --chmod=0444 migrations/mysql/*.sql /migrations/mysql/
+COPY --chmod=0555 migrate-up.sh /usr/local/bin/migrate-up
+
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/migrate-up"]

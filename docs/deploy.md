@@ -287,7 +287,9 @@ migrate -path backend/migrations -database "$DATABASE_URL" up
 **迁移执行**
 
 MySQL 迁移在 `backend/migrations/mysql/`（`000001` 为压缩快照，之后按版本追加清洗/索引/标识列语义迁移），与 PG 的
-`backend/migrations/` 互不影响。K8s 迁移 Job 与本地 CLI 都要把 `-path` 指向该子目录：
+`backend/migrations/` 互不影响。K8s 迁移镜像按 URL 自动选择方言：为 Job 配置独立的迁移 Secret，
+将 `migrate-job.yaml` 中的 `secretKeyRef` 指向其中的 `mysql://` URL。API 仍用原始 DSN 和 `DB_DRIVER=mysql`，
+不要把 API 的 DSN 直接当作迁移 URL。本地 CLI 需将 `-path` 指向该子目录：
 
 ```bash
 migrate -path backend/migrations/mysql \
@@ -402,6 +404,13 @@ CI 的 `Migrations` workflow 会以**最早可达**的 `migrations-baseline-*` t
 ## 四、Kubernetes 部署示例
 
 示例清单位于 [`deploy/k8s/`](../deploy/k8s/)，包含 Deployment（探针 + 资源限制 + 优雅下线 + 反亲和）、Service、ConfigMap（非敏感配置）、Ingress（域名 + TLS）、PodDisruptionBudget、ServiceMonitor（可选）、迁移 Job 与 Secret 模板。
+
+### 迁移与发布约束
+
+- API 和迁移镜像从同一份代码构建，使用相同的不可变版本（如提交 SHA，仓库禁用覆盖标签）。[迁移镜像](../backend/Dockerfile.migrate) 只打包迁移工具、入口脚本及两套 SQL，分别位于 `/migrations/postgres` 和 `/migrations/mysql`。不再创建或挂载迁移 ConfigMap；API 容器不执行迁移。
+- [迁移脚本](../scripts/k8s-migrate.sh) 需要 Bash、`kubectl` 和 `jq`。在当前 kubectl 上下文和命名空间使用 `create` + `generateName`，只检查这次创建的 Job。不要对 `migrate-job.yaml` 用 `apply`。完成的 Job 保留 24 小时供排查，不会被下次发布复用。**同一数据库的发布仍需串行**，避免旧版本晚于新版本部署。
+- 仅 `Complete=True` 允许继续；创建或查询失败、`Failed=True`、超时均中止发布。等待默认 120 秒，可设置 `MIGRATION_TIMEOUT_SECONDS`。超时不会删除或中断正在迁移的 Job，重试前用 `kubectl describe <脚本输出的资源名>` 和 `kubectl logs <资源名>` 确认状态；若库已 dirty，按上文处置。
+- 两个 Pod 都禁用 ServiceAccount 令牌自动挂载，指定非 root UID/GID `10001` 和 `RuntimeDefault` seccomp。容器丢弃全部 capabilities、禁止提权且只读根文件系统。迁移 Job 仅注入 `DATABASE_URL`，不读取 JWT、Redis 或 OAuth 凭据。默认示例使用 PostgreSQL；也可将 Job 的 `secretKeyRef` 指向单独的迁移账号。
 
 ### 探针约定
 
@@ -591,46 +600,47 @@ ingress-nginx 默认会把真实客户端追加进 `X-Forwarded-For`，Gin 从�
 ### 部署步骤（示例）
 
 ```bash
-# 1. 构建并推送镜像
+# 1. 从同一份干净的代码构建并推送 API 和迁移镜像
+set -euo pipefail
+VERSION=$(git rev-parse HEAD)
+API_IMAGE="registry.example.com/studiory-api:$VERSION"
+MIGRATE_IMAGE="registry.example.com/studiory-migrate:$VERSION"
 docker build \
-  --build-arg VERSION=v1.0.0 \
-  --build-arg COMMIT=$(git rev-parse --short HEAD) \
-  -t registry.example.com/studiory-api:v1.0.0 \
+  --build-arg VERSION="$VERSION" --build-arg COMMIT="$VERSION" \
+  -t "$API_IMAGE" \
   -f backend/Dockerfile backend
-docker push registry.example.com/studiory-api:v1.0.0
+docker build --build-arg COMMIT="$VERSION" -t "$MIGRATE_IMAGE" -f backend/Dockerfile.migrate backend
+docker push "$API_IMAGE"
+docker push "$MIGRATE_IMAGE"
 
 # 2. 创建 ConfigMap（非敏感配置）
 kubectl apply -f deploy/k8s/configmap.yaml
 
-# 3. 创建 Secret（勿提交真实 secret.yaml）
-cp deploy/k8s/secret.example.yaml secret.yaml
+# 3. 首次发布前按 deploy/k8s/secret.example.yaml 准备 secret.yaml（勿提交真实密钥）
 # 必须替换其中的占位值：JWT_SECRET、METRICS_TOKEN（可用 `openssl rand -hex 32` 生成）、
 # DATABASE_URL、REDIS_URL，以及 ConfigMap 的 OAUTH_PROVIDERS 中每个渠道对应的凭据。
 # 不需要某个 OAuth 渠道时，从 configmap.yaml 的 OAUTH_PROVIDERS 里移除它即可。
 # 编辑 secret.yaml 后：
 kubectl apply -f secret.yaml
 
-# 3.5 存量库前置检查（必须先跑，否则第 4 步迁移会 dirty）
-# 连接方式固定为 port-forward：把 PG Service 临时映射到本机 5433，在仓库根目录用只读脚本检查。
-# Service 名/命名空间按实际环境替换（示例假设 PG 在 default 命名空间、Service 名为 postgres）。
-kubectl port-forward svc/postgres 5433:5432 >/dev/null 2>&1 &
-PF_PID=$!
-psql "postgres://USER:PASSWORD@localhost:5433/app?sslmode=disable" -f scripts/check_phone_collisions.sql
-psql "postgres://USER:PASSWORD@localhost:5433/app?sslmode=disable" -f scripts/check_email_collisions.sql
-kill $PF_PID
-# 两个脚本都必须无输出才能继续；有输出先按「阻塞性迁移的前置检查」处置，不能直接跑第 4 步。
+# 3.5 仅存量 PostgreSQL 库必须执行（全新空库跳过；MySQL 在迁移内预检）。
+# 另开终端运行 kubectl port-forward svc/postgres 5433:5432，确认就绪后再执行下列检查。
+# 按实际环境设置 PGUSER / PGDATABASE，通过 .pgpass 提供密码，检查结束后停止转发。
+for check in scripts/check_phone_collisions.sql scripts/check_email_collisions.sql; do
+  conflicts=$(psql -XAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5433 -f "$check")
+  if [[ -n $conflicts ]]; then
+    echo "$check 检测到冲突，请按「阻塞性迁移的前置检查」处置后再发布" >&2
+    exit 1
+  fi
+done
 
-# 4. 迁移（先于 API 上线）
-kubectl create configmap studiory-migrations \
-  --from-file=backend/migrations/ \
-  --dry-run=client -o yaml | kubectl apply -f -
-kubectl apply -f deploy/k8s/migrate-job.yaml
-kubectl wait --for=condition=complete job/studiory-migrate --timeout=120s
+# 4. 每次发布创建新迁移 Job；失败或超时停止发布
+bash scripts/k8s-migrate.sh "$MIGRATE_IMAGE" || exit 1
 
-# 5. 部署 API
-# 编辑 deploy/k8s/api-deployment.yaml 中的 image 后：
+# 5. 迁移成功后部署同一版本的 API
 kubectl apply -f deploy/k8s/api-service.yaml
-kubectl apply -f deploy/k8s/api-deployment.yaml
+patch=$(jq -nc --arg image "$API_IMAGE" '{spec:{template:{spec:{containers:[{name:"api",image:$image}]}}}}')
+kubectl patch --local -f deploy/k8s/api-deployment.yaml --type=strategic -p "$patch" -o yaml | kubectl apply -f -
 kubectl apply -f deploy/k8s/pdb.yaml
 # 若使用 Prometheus Operator：
 # kubectl apply -f deploy/k8s/service-monitor.yaml

@@ -250,6 +250,9 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Check Kubernetes manifests and migration rollout (offline)
+        run: bash scripts/test-k8s-migrate.sh
+
       - name: Build image
         uses: docker/build-push-action@v6
         with:
@@ -266,7 +269,8 @@ jobs:
         # ENTRYPOINT 正确；若哪天配置校验被绕过而进程卡住，这一步会超时报错。
         run: |
           set +e
-          out=$(timeout 30 docker run --rm studiory-api:ci 2>&1)
+          out=$(timeout 30 docker run --rm --read-only --user 10001:10001 \
+            --cap-drop ALL --security-opt no-new-privileges studiory-api:ci 2>&1)
           code=$?
           set -e
           echo "$out"

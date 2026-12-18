@@ -5,40 +5,44 @@
 #    psql "$DATABASE_URL" -f scripts/check_email_collisions.sql
 #    连接与处置方式见 docs/deploy.md「阻塞性迁移的前置检查」与「部署步骤（示例）」第 3.5 步。
 #
-# 1. 从仓库 migrations 创建 ConfigMap：
-#    kubectl create configmap studiory-migrations \
-#      --from-file=backend/migrations/ \
-#      --dry-run=client -o yaml | kubectl apply -f -
+# 1. 用 backend/Dockerfile.migrate 构建独立迁移镜像，与 API 使用同一发布版本。
 #
-# 2. 确保 studiory-api-secret 已存在（含 DATABASE_URL）
+# 2. PostgreSQL 默认读取 studiory-api-secret 的 DATABASE_URL。
+#    MySQL 需改用包含 mysql:// 迁移 URL 的 secretKeyRef，见 docs/deploy.md。
 #
-# 3. 执行迁移：
-#    kubectl apply -f migrate-job.yaml
-#    kubectl wait --for=condition=complete job/studiory-migrate --timeout=120s
+# 3. 每次用 kubectl create 创建新 Job，只等待本次返回的资源名。不要对 Job 使用 apply。
+#    scripts/k8s-migrate.sh registry.example.com/studiory-migrate:<版本>，退出非零时停止发布。
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: studiory-migrate
+  generateName: studiory-migrate-
+  labels:
+    app: studiory-migrate
 spec:
   ttlSecondsAfterFinished: 86400
   backoffLimit: 3
   template:
     spec:
       restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: migrate
-          image: migrate/migrate:v4.17.0
-          command: ["sh", "-c"]
-          args:
-            - migrate -path /migrations -database "$DATABASE_URL" up
-          envFrom:
-            - secretRef:
-                name: studiory-api-secret
-          volumeMounts:
-            - name: migrations
-              mountPath: /migrations
-              readOnly: true
-      volumes:
-        - name: migrations
-          configMap:
-            name: studiory-migrations
+          image: studiory-migrate:v1.0.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: studiory-api-secret
+                  key: DATABASE_URL

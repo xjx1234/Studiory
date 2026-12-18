@@ -28,6 +28,14 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        # 镜像 USER 是用户名 app；显式指定数字 UID，供 kubelet 校验非 root。
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       # 同一 app 的多个副本尽量分散到不同节点，避免单节点故障时全部实例同时不可用。
       # 用 preferred（软约束）而非 required，避免小集群节点数不足时 Pod 无法调度。
       affinity:
@@ -87,9 +95,10 @@ spec:
               memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
             # 运行时镜像为 alpine（静态链接二进制）；日志写 stdout、不需要写盘，因此根文件系统可只读
             readOnlyRootFilesystem: true
-            runAsNonRoot: true
           lifecycle:
             preStop:
               # 收到 SIGTERM 前先 sleep：给 Endpoints/kube-proxy/Ingress 留出时间

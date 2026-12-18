@@ -5,6 +5,11 @@ on:
   push:
     paths:
       - 'backend/migrations/**'
+      - 'backend/Dockerfile.migrate'
+      - 'backend/migrate-up.sh'
+      - 'backend/.dockerignore'
+      - 'deploy/k8s/migrate-job.yaml'
+      - 'scripts/k8s-migrate.sh'
       # 声明式 schema 与漂移检查脚本：改任一都必须重跑 drift job
       - 'backend/schema/**'
       # 归一化规则与黄金样例表：改 Go 侧或样例表同样必须重跑 SQL 侧一致性断言
@@ -19,6 +24,11 @@ on:
   pull_request:
     paths:
       - 'backend/migrations/**'
+      - 'backend/Dockerfile.migrate'
+      - 'backend/migrate-up.sh'
+      - 'backend/.dockerignore'
+      - 'deploy/k8s/migrate-job.yaml'
+      - 'scripts/k8s-migrate.sh'
       - 'backend/schema/**'
       - 'backend/pkg/strutil/**'
       - 'scripts/check_phone_collisions.sql'
@@ -102,11 +112,8 @@ jobs:
       - name: Verify Go toolchain pin
         run: bash "$GITHUB_WORKSPACE/.github/scripts/check-go-toolchain.sh"
 
-      - name: Install golang-migrate
-        # 与 docker-compose 的 migrate 服务保持同一版本；双驱动都要装（PG + MySQL 回放）
-        run: |
-          go install -tags 'postgres mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.17.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Build the release migration image
+        run: docker build --build-arg COMMIT="$GITHUB_SHA" -t studiory-migrate:ci -f backend/Dockerfile.migrate backend
 
       - name: Install Atlas
         run: |
@@ -116,10 +123,15 @@ jobs:
           sudo install -m 0755 /tmp/atlas /usr/local/bin/atlas
           atlas version
 
-      - name: Apply migrations (golang-migrate)
+      - name: Apply packaged migrations twice (PostgreSQL and MySQL)
+        # 用与 Job 相同的镜像入口和权限回放，第二次应为 no change；后续 Atlas 对比实际结果。
         run: |
-          migrate -path backend/migrations -database "$PG_URL" up
-          migrate -path backend/migrations/mysql -database "$MYSQL_MIGRATE_URL" up
+          for url in "$PG_URL" "$MYSQL_MIGRATE_URL"; do
+            for pass in 1 2; do
+              DATABASE_URL="$url" docker run --rm --network host --read-only --user 10001:10001 \
+                --cap-drop ALL --security-opt no-new-privileges -e DATABASE_URL studiory-migrate:ci
+            done
+          done
 
       - name: Create dev databases
         # dev 库只供 Atlas 做声明文件的归一化/比对，用完即弃
