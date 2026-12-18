@@ -5,11 +5,12 @@
 
 ## 组成
 
-| 层 | 埋点 | span 名示例 | 说明 |
+| 层次 / 组件 | 埋点 | span 名示例 | 说明 |
 |---|---|---|---|
 | HTTP 入站 | otelgin（gin 中间件） | `GET /api/v1/todos` | 服务端 span；未匹配路由时 `HTTP <method> route not found` |
 | PostgreSQL / MySQL | bunotel（bun QueryHook） | 查询操作名 | 两种驱动共用同一埋点（挂在 bun 层）；只记录占位符 SQL |
 | Redis | redisotel | 命令名（如 `set`、`mget`） | **不记录命令实参**：验证码、短信正文、令牌不会进入 span |
+| OAuth 出站 | `telemetry.OAuthHTTPTransport`（手写脱敏 `RoundTripper`） | `oauth.google GET`、`oauth.wechat GET`、`oauth.apple GET` | **不使用 `otelhttp`**：不记录 `url.full`/query/fragment/userinfo，不向第三方传 `traceparent` |
 
 `request_id` 与 `trace_id` 并存：前者标识单服务内的一次 HTTP 请求（响应体与日志），
 后者用于跨 HTTP/DB/Redis 的耗时归因。
@@ -50,6 +51,15 @@
 
 - Redis 明确关闭 `db.statement`（`redisotel.WithDBStatement(false)`）：本项目 Redis
   存放验证码、短信正文与 refresh token，原始命令会泄漏这些值。
+- OAuth 出站请求通过 `telemetry.OAuthHTTPTransport` 包装（**不直接接入 `otelhttp`**）：
+  Google `tokeninfo` 与微信 `sns/userinfo` 均在查询串中携带凭据（`id_token`/`access_token`），
+  `otelhttp` 会记录 `url.full` 导致凭据进入 span；手写脱敏 `RoundTripper` 仅记录
+  `oauth.provider`、`http.request.method`、`url.scheme`、`server.address`、`server.port`、
+  `url.path` 与 `http.response.status_code`，并在 `RoundTripper` 与 `internal/oauth`
+  共用 `internal/outbounderr` 统一错误分类与脱敏（剥离 `*url.Error` query/fragment/userinfo，
+  并用固定安全分类替代底层错误原文）；span 错误事件、状态描述和 `error.type` 只记录分类，
+  不记录错误对象里的 URL 或上游原文；
+  同时不向第三方域名注入 `traceparent`。
 - DB 保持 bunotel 默认，只记录占位符 SQL，不记录实参。
 - 服务自身不向 span 追加 `user_id` 或业务 PII；用户通过日志的 `trace_id` 关联。
 - otelgin 的内建属性包含 method、path（**不含 query**）、client IP、user agent、
@@ -116,3 +126,4 @@
 | bun 埋点（PG/MySQL） | `internal/repo/factory/factory.go` |
 | 访问日志字段 | `internal/http/middleware/access_log_fields.go` |
 | service 错误日志字段 | `internal/service/logging.go` |
+| OAuth 出站传输与脱敏 | `internal/oauth/http.go`、`internal/outbounderr/outbounderr.go`、`internal/app/app.go` |

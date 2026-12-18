@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -357,5 +358,25 @@ func TestAppleProvider_WrongSigningKeyRejected(t *testing.T) {
 	_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
 	if !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken, got %v", err)
+	}
+}
+
+func TestAppleProvider_TransportErrorSanitizesURL(t *testing.T) {
+	key := generateTestRSAKey(t)
+	p := NewAppleProvider(AppleConfig{ClientID: "client-1"})
+	p.jwksURL = "http://user:apple-secret-pw@127.0.0.1:1/auth/keys?secret_q=apple-secret-qs"
+	p.client = &http.Client{Timeout: 2 * time.Second}
+
+	tokenStr := signAppleTestToken(t, key, testAppleKid, defaultAppleClaims("client-1", "sub-1"))
+
+	_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+	if err == nil {
+		t.Fatal("expected error when jwks endpoint is unreachable")
+	}
+	if !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("expected ErrInvalidToken, got %v", err)
+	}
+	if strings.Contains(err.Error(), "apple-secret-pw") || strings.Contains(err.Error(), "apple-secret-qs") {
+		t.Fatalf("apple error leaked url secret: %q", err.Error())
 	}
 }

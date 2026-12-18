@@ -205,7 +205,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		authservice.WithRefreshReplayObserver(refreshReplayObserver),
 		authservice.WithOAuthDevMode(cfg.OAuthDevMode),
 		authservice.WithOAuthProviders(cfg.OAuthProviders),
-		authservice.WithOAuthVerifier(buildOAuthVerifier(cfg, logger)),
+		authservice.WithOAuthVerifier(buildOAuthVerifier(cfg, logger, tel)),
 		authservice.WithSessionStore(sessionStore),
 		authservice.WithRedisFailOpen(cfg.AuthRedisFailOpen),
 		authservice.WithRequireCodeForPasswordRegister(cfg.AuthRequireCodeForPasswordRegister),
@@ -431,13 +431,23 @@ func containsString(items []string, target string) bool {
 //
 // 接入更多平台：实现 oauth.Provider 并追加到 providers。
 // dev_mode=true 时 Router 允许客户端仅传 open_id 跳过远程校验（本地联调）。
-func buildOAuthVerifier(cfg *config.Config, logger *zap.Logger) oauth.Verifier {
+// 各平台 HTTP Client 均挂载 telemetry.OAuthHTTPTransport（关闭追踪时透传默认 Transport）。
+func buildOAuthVerifier(cfg *config.Config, logger *zap.Logger, tel *telemetry.Telemetry) oauth.Verifier {
 	var providers []oauth.Provider
 
 	providers = append(providers,
-		oauth.NewWechatProvider(oauth.WechatConfig{AppID: cfg.OAuthWechatAppID}),
-		oauth.NewAppleProvider(oauth.AppleConfig{ClientID: cfg.OAuthAppleClientID}),
-		oauth.NewGoogleProvider(oauth.GoogleConfig{ClientID: cfg.OAuthGoogleClientID}),
+		oauth.NewWechatProvider(
+			oauth.WechatConfig{AppID: cfg.OAuthWechatAppID},
+			oauth.WithHTTPTransport(tel.OAuthHTTPTransport(oauth.ProviderWechat, nil)),
+		),
+		oauth.NewAppleProvider(
+			oauth.AppleConfig{ClientID: cfg.OAuthAppleClientID},
+			oauth.WithHTTPTransport(tel.OAuthHTTPTransport(oauth.ProviderApple, nil)),
+		),
+		oauth.NewGoogleProvider(
+			oauth.GoogleConfig{ClientID: cfg.OAuthGoogleClientID},
+			oauth.WithHTTPTransport(tel.OAuthHTTPTransport(oauth.ProviderGoogle, nil)),
+		),
 	)
 
 	return oauth.NewRouter(logger, cfg.OAuthDevMode, providers...)

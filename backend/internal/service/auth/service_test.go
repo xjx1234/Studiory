@@ -3,6 +3,8 @@ package authservice
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,8 @@ import (
 	"backend/internal/testutil"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func testTokenIssuer() *auth.TokenIssuer {
@@ -188,4 +192,108 @@ func TestLoginWithOAuthInvalidToken(t *testing.T) {
 	if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken, got %+v", e)
 	}
+}
+
+func TestLoginWithOAuthTransportErrorLogsDoNotLeakToken(t *testing.T) {
+	// 通过真实 WechatProvider + Router 触发外呼失败，验证 service LogInternal 落盘的 error 不含 access_token。
+	const secretToken = "wechat-secret-access-token-leak-check"
+
+	provider := oauth.NewWechatProvider(
+		oauth.WechatConfig{AppID: "wx-app"},
+		oauth.WithHTTPTransport(http.DefaultTransport),
+	)
+	// 用已过期上下文强制触发 http.Client.Do 返回 *url.Error，无需绑定本地端口。
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	core, logs := observer.New(zap.ErrorLevel)
+	svc := New(testutil.NewFakeUserRepo(), nil,
+		WithLogger(zap.New(core)),
+		WithTokenIssuer(testTokenIssuer()),
+		WithOAuthRepo(newFakeOAuthRepo()),
+		WithOAuthProviders([]string{oauth.ProviderWechat}),
+		WithOAuthVerifier(oauth.NewRouter(zap.NewNop(), false, provider)),
+	)
+
+	_, e := svc.Login(ctx, &auth.LoginRequest{
+		GrantType:   auth.GrantTypeOAuth,
+		Provider:    oauth.ProviderWechat,
+		AccessToken: secretToken,
+		OpenID:      "wx_openid_leak_test",
+	})
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected CodeInternal on transport failure, got %+v", e)
+	}
+	if logs.Len() == 0 {
+		t.Fatal("expected internal error log entry")
+	}
+	for _, entry := range logs.All() {
+		if strings.Contains(entry.Message, secretToken) {
+			t.Fatalf("log message leaked access_token: %q", entry.Message)
+		}
+		for _, field := range entry.Context {
+			if strings.Contains(field.String, secretToken) {
+				t.Fatalf("log field %s leaked access_token: %q", field.Key, field.String)
+			}
+			if errVal, ok := field.Interface.(error); ok && errVal != nil && strings.Contains(errVal.Error(), secretToken) {
+				t.Fatalf("log error field %s leaked access_token: %q", field.Key, errVal.Error())
+			}
+		}
+	}
+}
+
+func TestLoginWithOAuthRedirectLocationErrorLogsDoNotLeakToken(t *testing.T) {
+	// 复现：上游返回不可解析的 Location 头且含假凭据时，auth service LogInternal 不得记录凭据原文。
+	const fakeToken = "fake-wechat-access-token-location-leak"
+	locLeakProvider := oauth.NewWechatProvider(
+		oauth.WechatConfig{AppID: "wx-app"},
+		oauth.WithHTTPTransport(rtFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"http://127.0.0.1/%zz?access_token=" + fakeToken}},
+				Body:       http.NoBody,
+			}, nil
+		})),
+	)
+
+	core, logs := observer.New(zap.ErrorLevel)
+	svc := New(testutil.NewFakeUserRepo(), nil,
+		WithLogger(zap.New(core)),
+		WithTokenIssuer(testTokenIssuer()),
+		WithOAuthRepo(newFakeOAuthRepo()),
+		WithOAuthProviders([]string{oauth.ProviderWechat}),
+		WithOAuthVerifier(oauth.NewRouter(zap.NewNop(), false, locLeakProvider)),
+	)
+
+	_, e := svc.Login(context.Background(), &auth.LoginRequest{
+		GrantType:   auth.GrantTypeOAuth,
+		Provider:    oauth.ProviderWechat,
+		AccessToken: fakeToken,
+		OpenID:      "wx_openid_redirect_leak",
+	})
+	if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+		t.Fatalf("expected CodeInternal on unparseable redirect, got %+v", e)
+	}
+	if logs.Len() == 0 {
+		t.Fatal("expected internal error log entry")
+	}
+	for _, entry := range logs.All() {
+		if strings.Contains(entry.Message, fakeToken) {
+			t.Fatalf("log message leaked token: %q", entry.Message)
+		}
+		for _, field := range entry.Context {
+			if strings.Contains(field.String, fakeToken) {
+				t.Fatalf("log field %s leaked token: %q", field.Key, field.String)
+			}
+			if errVal, ok := field.Interface.(error); ok && errVal != nil && strings.Contains(errVal.Error(), fakeToken) {
+				t.Fatalf("log error field %s leaked token: %q", field.Key, errVal.Error())
+			}
+		}
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }

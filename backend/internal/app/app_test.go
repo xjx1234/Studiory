@@ -11,6 +11,7 @@ import (
 
 	"backend/internal/config"
 	"backend/internal/http/middleware"
+	"backend/internal/telemetry"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -260,4 +261,18 @@ func TestBuildRateLimitMiddlewares_StrictVsCompat(t *testing.T) {
 			t.Fatalf("expected error logs for all 3 scopes, got %d", logs.Len())
 		}
 	})
+}
+
+func TestBuildOAuthVerifier_NilAndDisabledTelemetry(t *testing.T) {
+	cfg := &config.Config{OAuthDevMode: true}
+	if v := buildOAuthVerifier(cfg, zap.NewNop(), nil); v == nil {
+		t.Fatal("expected non-nil verifier with nil telemetry")
+	}
+	disabledTel, err := telemetry.Setup(context.Background(), telemetry.Options{Enabled: false})
+	if err != nil {
+		t.Fatalf("telemetry.Setup(disabled): %v", err)
+	}
+	if v := buildOAuthVerifier(cfg, zap.NewNop(), disabledTel); v == nil {
+		t.Fatal("expected non-nil verifier with disabled telemetry")
+	}
 }

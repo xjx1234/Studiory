@@ -32,7 +32,7 @@
 
 | 平台 | 生产环境请求字段 | 校验方式 |
 |------|------------------|----------|
-| wechat | `access_token` + `open_id` | 调用微信 `sns/userinfo` |
+| wechat | `access_token` + `open_id` | 调用微信 `sns/userinfo`，仅接受 HTTP 200 且响应中的 `openid` 匹配 |
 | google | `id_token` 或 `access_token` | 调用 Google `tokeninfo`，**强制校验 `aud`**（`client_id` 为空返回 `ErrNotConfigured`） |
 | apple | `id_token` | Apple JWKS 验签 + `aud` 校验 |
 | 开发模式 | 仅 `open_id`（`oauth.dev_mode=true`） | 跳过远程 API |
@@ -100,9 +100,18 @@ oauth:
 
 ```go
 providers := []oauth.Provider{
-    oauth.NewWechatProvider(oauth.WechatConfig{AppID: cfg.OAuthWechatAppID}),
-    oauth.NewAppleProvider(oauth.AppleConfig{ClientID: cfg.OAuthAppleClientID}),
-    oauth.NewGoogleProvider(oauth.GoogleConfig{ClientID: cfg.OAuthGoogleClientID}),
+    oauth.NewWechatProvider(
+        oauth.WechatConfig{AppID: cfg.OAuthWechatAppID},
+        oauth.WithHTTPTransport(tel.OAuthHTTPTransport(oauth.ProviderWechat, nil)),
+    ),
+    oauth.NewAppleProvider(
+        oauth.AppleConfig{ClientID: cfg.OAuthAppleClientID},
+        oauth.WithHTTPTransport(tel.OAuthHTTPTransport(oauth.ProviderApple, nil)),
+    ),
+    oauth.NewGoogleProvider(
+        oauth.GoogleConfig{ClientID: cfg.OAuthGoogleClientID},
+        oauth.WithHTTPTransport(tel.OAuthHTTPTransport(oauth.ProviderGoogle, nil)),
+    ),
 }
 return oauth.NewRouter(logger, cfg.OAuthDevMode, providers...)
 ```
@@ -121,5 +130,6 @@ return oauth.NewRouter(logger, cfg.OAuthDevMode, providers...)
 - Apple / Google Provider 未配置 `client_id` 时返回 `ErrNotConfigured`
 - Apple JWKS 刷新带 singleflight 合并 + 最小刷新间隔节流（1 分钟），伪造随机 `kid` 的 token 无法打爆 Apple JWKS 端点
 - Google Provider **强制校验 `aud`**：`client_id` 为空时拒绝（不再跳过），响应中 `aud` 缺失或不匹配也拒绝
+- **外呼追踪与失败日志脱敏优先**：通过 `telemetry.OAuthHTTPTransport`（不接入会记录 `url.full` 的 `otelhttp`）生成仅含 provider、耗时、method、host/path、状态码的 client span；同时 `RoundTripper` 与 `internal/oauth` 共用 `internal/outbounderr` 对 `*url.Error` 剥离 query/fragment/userinfo 并用固定安全分类替代底层原文（包括重定向 `Location` 解析错误）；span 的错误事件和状态仅记录分类，Google、微信的返回错误也不拼接上游错误描述
 - token 无效统一映射为 `10002 err_invalid_token`
 - 首次 OAuth 登录自动创建 `role=user` 账号，昵称优先使用平台返回的 `nickname`

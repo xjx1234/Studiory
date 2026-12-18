@@ -8,7 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
+
+	"backend/internal/outbounderr"
 )
 
 //nolint:gosec // G101 误报：这是 Google 公开的 tokeninfo 接口地址，不是密钥。
@@ -26,12 +27,10 @@ type GoogleProvider struct {
 	tokenInfoURL string // 测试用覆盖；为空则使用默认生产地址
 }
 
-func NewGoogleProvider(cfg GoogleConfig) *GoogleProvider {
+func NewGoogleProvider(cfg GoogleConfig, opts ...ProviderOption) *GoogleProvider {
 	return &GoogleProvider{
-		cfg: cfg,
-		client: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		cfg:    cfg,
+		client: newHTTPClient(opts...),
 	}
 }
 
@@ -53,37 +52,36 @@ func (p *GoogleProvider) Verify(ctx context.Context, req VerifyRequest) (*Identi
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.tokenInfoEndpoint()+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, outbounderr.Sanitize(err)
 	}
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, outbounderr.Sanitize(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: google tokeninfo status %d", ErrInvalidToken, resp.StatusCode)
 	}
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, outbounderr.Sanitize(err)
+	}
+
 	var payload struct {
-		Sub       string `json:"sub"`
-		Aud       string `json:"aud"`
-		Email     string `json:"email"`
-		Name      string `json:"name"`
-		Picture   string `json:"picture"`
-		Error     string `json:"error"`
-		ErrorDesc string `json:"error_description"`
+		Sub     string `json:"sub"`
+		Aud     string `json:"aud"`
+		Email   string `json:"email"`
+		Name    string `json:"name"`
+		Picture string `json:"picture"`
+		Error   string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("%w: google response decode: %v", ErrInvalidToken, err)
+		return nil, fmt.Errorf("%w: malformed google tokeninfo response", ErrInvalidToken)
 	}
 	if payload.Error != "" || payload.Sub == "" {
-		return nil, fmt.Errorf("%w: google %s %s", ErrInvalidToken, payload.Error, payload.ErrorDesc)
+		return nil, fmt.Errorf("%w: google tokeninfo rejected credential or returned no subject", ErrInvalidToken)
 	}
 
 	clientID := strings.TrimSpace(p.cfg.ClientID)

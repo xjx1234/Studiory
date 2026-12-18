@@ -6,18 +6,24 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+
+	"backend/internal/outbounderr"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -223,6 +229,102 @@ func (t *Telemetry) InstrumentRedis(rdb redis.UniversalClient) error {
 		return fmt.Errorf("安装 Redis tracing hook: %w", err)
 	}
 	return nil
+}
+
+const oauthTracerName = "studiory/oauth"
+
+// OAuthHTTPTransport 为 OAuth 出站 HTTP 客户端包装脱敏优先的 client span 适配器。
+// 关闭追踪（或 nil 接收者）时直接透传 base（nil 时回退 http.DefaultTransport），零开销且不触碰全局状态。
+//
+// 安全边界（与直接接入 otelhttp 的核心差异）：
+//   - 不使用 otelhttp：pinned otelhttp 会记录完整 url.full（含 Google id_token/access_token 与微信 access_token 查询串）；
+//   - span 只记录 oauth.provider、http.request.method、url.scheme、server.address、server.port、url.path（去掉 query/fragment/userinfo）与响应状态码；
+//   - 请求失败时与 internal/oauth 共用 outbounderr.Classify；span 的错误事件与状态只记录固定分类，不记录错误自带的 URL 或原文；
+//   - 不向第三方 OAuth 域名注入 traceparent，缩小跨组织元数据面。
+func (t *Telemetry) OAuthHTTPTransport(provider string, base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if !t.Enabled() {
+		return base
+	}
+	return &oauthRoundTripper{
+		base:     base,
+		provider: provider,
+		tracer:   t.provider.Tracer(oauthTracerName),
+	}
+}
+
+type oauthRoundTripper struct {
+	base     http.RoundTripper
+	provider string
+	tracer   trace.Tracer
+}
+
+func (rt *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil {
+		return rt.base.RoundTrip(nil)
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+
+	spanName := "oauth " + method
+	if rt.provider != "" {
+		spanName = "oauth." + rt.provider + " " + method
+	}
+
+	attrs := make([]attribute.KeyValue, 0, 6)
+	if rt.provider != "" {
+		attrs = append(attrs, attribute.String("oauth.provider", rt.provider))
+	}
+	attrs = append(attrs, semconv.HTTPRequestMethodKey.String(method))
+	if req.URL != nil {
+		if req.URL.Scheme != "" {
+			attrs = append(attrs, semconv.URLScheme(req.URL.Scheme))
+		}
+		if host := req.URL.Hostname(); host != "" {
+			attrs = append(attrs, semconv.ServerAddress(host))
+		}
+		if p := req.URL.Port(); p != "" {
+			if port, err := strconv.Atoi(p); err == nil && port > 0 {
+				attrs = append(attrs, semconv.ServerPort(port))
+			}
+		}
+		path := req.URL.Path
+		if path == "" {
+			path = "/"
+		}
+		attrs = append(attrs, semconv.URLPath(path))
+	}
+
+	ctx, span := rt.tracer.Start(
+		req.Context(),
+		spanName,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attrs...),
+	)
+	defer span.End()
+
+	resp, err := rt.base.RoundTrip(req.Clone(ctx))
+	if err != nil {
+		classified := outbounderr.Classify(err)
+		// 仅导出分类：给调用方保留的诊断 URL 路径仍可能含敏感内容。
+		span.RecordError(errors.New(classified.Category))
+		span.SetAttributes(semconv.ErrorTypeKey.String(classified.Category))
+		span.SetStatus(codes.Error, classified.Category)
+		return nil, classified.Err
+	}
+
+	if resp != nil {
+		span.SetAttributes(semconv.HTTPResponseStatusCode(resp.StatusCode))
+		if resp.StatusCode >= http.StatusBadRequest {
+			span.SetStatus(codes.Error, http.StatusText(resp.StatusCode))
+		}
+	}
+	return resp, nil
 }
 
 // Shutdown 同步刷出在途 span；可重复调用，结果缓存。

@@ -8,7 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
+
+	"backend/internal/outbounderr"
 )
 
 const wechatUserInfoURL = "https://api.weixin.qq.com/sns/userinfo"
@@ -25,12 +26,10 @@ type WechatProvider struct {
 	userInfoURL string // 测试用覆盖；为空则使用默认生产地址
 }
 
-func NewWechatProvider(cfg WechatConfig) *WechatProvider {
+func NewWechatProvider(cfg WechatConfig, opts ...ProviderOption) *WechatProvider {
 	return &WechatProvider{
-		cfg: cfg,
-		client: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		cfg:    cfg,
+		client: newHTTPClient(opts...),
 	}
 }
 
@@ -50,18 +49,21 @@ func (p *WechatProvider) Verify(ctx context.Context, req VerifyRequest) (*Identi
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.userInfoEndpoint()+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, outbounderr.Sanitize(err)
 	}
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, outbounderr.Sanitize(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: wechat userinfo status %d", ErrInvalidToken, resp.StatusCode)
+	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, err
+		return nil, outbounderr.Sanitize(err)
 	}
 
 	var payload struct {
@@ -69,13 +71,12 @@ func (p *WechatProvider) Verify(ctx context.Context, req VerifyRequest) (*Identi
 		Nickname   string `json:"nickname"`
 		HeadImgURL string `json:"headimgurl"`
 		ErrCode    int    `json:"errcode"`
-		ErrMsg     string `json:"errmsg"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("%w: wechat response decode: %v", ErrInvalidToken, err)
+		return nil, fmt.Errorf("%w: malformed wechat userinfo response", ErrInvalidToken)
 	}
 	if payload.ErrCode != 0 {
-		return nil, fmt.Errorf("%w: wechat api %d %s", ErrInvalidToken, payload.ErrCode, payload.ErrMsg)
+		return nil, fmt.Errorf("%w: wechat api error %d", ErrInvalidToken, payload.ErrCode)
 	}
 	if payload.OpenID == "" || payload.OpenID != openID {
 		return nil, ErrInvalidToken

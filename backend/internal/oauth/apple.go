@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"backend/internal/outbounderr"
+
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/sync/singleflight"
 )
@@ -41,13 +43,11 @@ type AppleProvider struct {
 	sf singleflight.Group // 合并并发刷新，同一时刻只有一个 goroutine 请求 Apple
 }
 
-func NewAppleProvider(cfg AppleConfig) *AppleProvider {
+func NewAppleProvider(cfg AppleConfig, opts ...ProviderOption) *AppleProvider {
 	return &AppleProvider{
-		cfg: cfg,
-		client: &http.Client{
-			Timeout: 10 * time.Second,
-		},
-		jwks: make(map[string]*rsa.PublicKey),
+		cfg:    cfg,
+		client: newHTTPClient(opts...),
+		jwks:   make(map[string]*rsa.PublicKey),
 	}
 }
 
@@ -135,18 +135,18 @@ func (p *AppleProvider) publicKey(ctx context.Context, kid string) (*rsa.PublicK
 func (p *AppleProvider) refreshJWKS(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.jwksEndpoint(), nil)
 	if err != nil {
-		return err
+		return outbounderr.Sanitize(err)
 	}
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return err
+		return outbounderr.Sanitize(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return err
+		return outbounderr.Sanitize(err)
 	}
 
 	var jwks struct {
