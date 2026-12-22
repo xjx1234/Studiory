@@ -5,6 +5,16 @@
 backend/.env
 backend/config/local.yaml
 
+# Local Kubernetes credentials (keep the example manifests tracked)
+secret.yaml
+secret.yml
+secrets.yaml
+secrets.yml
+/deploy/k8s/secret.*.yaml
+/deploy/k8s/secret.*.yml
+!/deploy/k8s/secret.example.yaml
+!/deploy/k8s/secret.example.yml
+
 # Build outputs
 bin/
 dist/

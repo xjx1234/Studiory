@@ -1,7 +1,7 @@
 # 多数据库支持方案（讨论稿）
 
 > 状态：讨论稿，2026-12-03 归档（提交供追溯）。代码基线 `main @ a30382c`。
-> P1-1 决策已记录在 [CODE_REVIEW.md](../CODE_REVIEW.md)：保留 MySQL，迁移采用压缩快照起点，bun 按「约束 → users 纵切 → 逐模块 → 删 sqlc」四步推进。
+> P1-1 决策已记录在 [CODE_REVIEW.md](archive/CODE_REVIEW.md)：保留 MySQL，迁移采用压缩快照起点，bun 按「约束 → users 纵切 → 逐模块 → 删 sqlc」四步推进。
 > 用途：保留外部评审的原始上下文；第 8 节问题中与选型相关的部分已由 P1-1 决策收口。
 
 ## 1. 目标与约束

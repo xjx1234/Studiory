@@ -2,11 +2,11 @@
 
 - 状态：Accepted（2026-12-10）
 - 日期：2026-12-10
-- 相关：[ADR 0002](0002-bun-step3-4-boundaries.md)、[多数据库迁移待办](../db-migration-todos.md)、[CODE_REVIEW](../../CODE_REVIEW.md)、[指标](../metrics.md)、[admin 示例](../examples/admin-user-management.md)
+- 相关：[ADR 0002](0002-bun-step3-4-boundaries.md)、[多数据库迁移待办](../db-migration-todos.md)、[CODE_REVIEW](../archive/CODE_REVIEW.md)、[指标](../metrics.md)、[admin 示例](../examples/admin-user-management.md)
 
 ## 背景
 
-N-8（[CODE_REVIEW](../../CODE_REVIEW.md)）：admin 改角色/禁用后 `recordAudit` 在业务语句提交之后单独执行，失败只记日志并继续——「变更已生效、审计缺失」的窗口存在且不阻塞响应。T4-3 已落过渡观测（`admin_audit_write_failed_total{reason}` + 告警 + 按日志补录），但行为仍是 fail-open。
+N-8（[CODE_REVIEW](../archive/CODE_REVIEW.md)）：admin 改角色/禁用后 `recordAudit` 在业务语句提交之后单独执行，失败只记日志并继续——「变更已生效、审计缺失」的窗口存在且不阻塞响应。T4-3 已落过渡观测（`admin_audit_write_failed_total{reason}` + 告警 + 按日志补录），但行为仍是 fail-open。
 
 T2-8 重估结论（记于 ADR 0002 修订）：bunstore 侧机制成本低——事务作用域 `Store` 可按 tx 构造任意 repo，`UpdateRole`/`UpdateStatus` 已经 `withAdminTx` 复用外层事务；落地受阻于三件事：(a) 事务运行器接口属 `repo.Storage` 契约级变更，须先立 ADR；(b) 当时还有手写 MySQL 第二实现需对称修改（T3-4 后已删，现存唯一 bun 实现）；(c) 「审计失败回滚业务」是需要明确的行为决策。T2-8 同时指出：同事务应顺带修复 service 在事务外读 before 快照的竞态。
 
@@ -66,7 +66,7 @@ T2-8 重估结论（记于 ADR 0002 修订）：bunstore 侧机制成本低—�
    - [指标](../metrics.md)：`reason` 语义更新——`create_failed`=变更已回滚、`invalid_actor`=操作被拒绝。
    - [admin 示例](../examples/admin-user-management.md)：安全约束「审计与变更不在同一事务」反转为同事务 fail-closed 语义。
    - OpenAPI：管理 PATCH 端点如未覆盖，补审计失败 500 的响应说明。
-   - [CODE_REVIEW](../../CODE_REVIEW.md) N-8 → 已修复；本 ADR 的落地勾选同步到[迁移待办](../db-migration-todos.md) N8-1。
+   - [CODE_REVIEW](../archive/CODE_REVIEW.md) N-8 → 已修复；本 ADR 的落地勾选同步到[迁移待办](../db-migration-todos.md) N8-1。
 
 ## 后果
 

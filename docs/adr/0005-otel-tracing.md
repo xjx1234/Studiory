@@ -2,11 +2,11 @@
 
 - 状态：Accepted（2026-12-11；2026-12-15 实施完成，见"实施记录"）
 - 日期：2026-12-11
-- 相关：[CODE_REVIEW](../../CODE_REVIEW.md) §7.4 P2-3、[architecture](../architecture.md)、[ADR 0002](0002-bun-step3-4-boundaries.md)
+- 相关：[CODE_REVIEW](../archive/CODE_REVIEW.md) §7.4 P2-3、[architecture](../architecture.md)、[ADR 0002](0002-bun-step3-4-boundaries.md)
 
 ## 背景
 
-P2-3（[CODE_REVIEW](../../CODE_REVIEW.md)）：服务没有分布式追踪。当前只有：
+P2-3（[CODE_REVIEW](../archive/CODE_REVIEW.md)）：服务没有分布式追踪。当前只有：
 
 - `request_id` 贯穿访问日志与 service 日志（P2-2 已收口），但它只在单进程内有意义，
   跨 DB/Redis/下游调用无法把耗时归因到同一次请求；

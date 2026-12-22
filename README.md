@@ -186,6 +186,7 @@ MySQL 已知限制：
 - 错误码：`docs/api/errcode.md`
 - 环境变量参考：[docs/env-vars.md](docs/env-vars.md)
 - 新增 SQL 方言：[docs/add-dialect.md](docs/add-dialect.md)
+- [历史代码评审（已归档）](docs/archive/CODE_REVIEW.md)：保留评审依据与决策过程，不作为当前待办清单。
 
 ## 新项目 checklist
 

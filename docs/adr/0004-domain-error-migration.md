@@ -4,11 +4,11 @@
   admin `82322f2`、auth `1728b3f`、收尾清理 `55c4469`。评审记录：wire 由
   `internal/http/errors_test.go` 全量锁定；depguard `service-no-errcode` 已实测生效）
 - 日期：2026-12-11
-- 相关：[CODE_REVIEW](../../CODE_REVIEW.md) §7.4 P2-1、[architecture](../architecture.md)、[ADR 0002](0002-bun-step3-4-boundaries.md)
+- 相关：[CODE_REVIEW](../archive/CODE_REVIEW.md) §7.4 P2-1、[architecture](../architecture.md)、[ADR 0002](0002-bun-step3-4-boundaries.md)
 
 ## 背景
 
-P2-1（[CODE_REVIEW](../../CODE_REVIEW.md)）：service 直接返回 `*errcode.Error`（携带 HTTPStatus
+P2-1（[CODE_REVIEW](../archive/CODE_REVIEW.md)）：service 直接返回 `*errcode.Error`（携带 HTTPStatus
 与 i18n MsgID），领域层与传输层耦合；错误只能靠全局 errcode 指针比较；换协议（gRPC/CLI）
 要重写整条错误链路。
 
