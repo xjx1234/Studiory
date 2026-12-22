@@ -1,0 +1,113 @@
+name: Deployment and performance acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Makefile'
+      - 'backend/main.go'
+      - 'deploy/k8s/**'
+      - 'backend/Dockerfile*'
+      - 'backend/.dockerignore'
+      - 'backend/config/**'
+      - 'backend/migrations/**'
+      - 'backend/migrate-up.sh'
+      - 'scripts/k8s-*.sh'
+      - 'scripts/kind-smoke.sh'
+      - 'scripts/perf-baseline.sh'
+      - 'tests/k8s/**'
+      - 'tests/performance/**'
+      - '.github/workflows/acceptance.yml'
+  pull_request:
+    paths:
+      - 'Makefile'
+      - 'backend/main.go'
+      - 'deploy/k8s/**'
+      - 'backend/Dockerfile*'
+      - 'backend/.dockerignore'
+      - 'backend/config/**'
+      - 'backend/migrations/**'
+      - 'backend/migrate-up.sh'
+      - 'scripts/k8s-*.sh'
+      - 'scripts/kind-smoke.sh'
+      - 'scripts/perf-baseline.sh'
+      - 'tests/k8s/**'
+      - 'tests/performance/**'
+      - '.github/workflows/acceptance.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    name: kind rollout and NetworkPolicy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install verified kind and kubectl
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
+          curl -fsSL --retry 3 -o kubectl https://dl.k8s.io/release/v1.35.8/bin/linux/amd64/kubectl
+          echo '874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf  kubectl' | sha256sum -c -
+          chmod +x kind kubectl
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Enable kindnet policy enforcement and run acceptance
+        run: |
+          # 某些内核已内建这些模块；最终以集群内探针对照实验为准。
+          sudo modprobe nfnetlink_queue || echo '::warning::nfnetlink_queue not loadable'
+          sudo modprobe nft_queue || echo '::warning::nft_queue not loadable'
+          make kind-smoke
+
+  performance:
+    name: k6 isolated PostgreSQL baseline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go toolchain
+        working-directory: backend
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/check-go-toolchain.sh"
+      - name: Install verified k6 and local database tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o k6.tar.gz https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz
+          echo '5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  k6.tar.gz' | sha256sum -c -
+          tar -xzf k6.tar.gz
+          echo "$RUNNER_TEMP/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
+          curl -fsSL --retry 3 -o redis.tar.gz https://download.redis.io/releases/redis-7.4.12.tar.gz
+          echo '56588ee1648539556f2b6cf4e873e3734afbbe40fa952fec2fcd6b6d7dae2924  redis.tar.gz' | sha256sum -c -
+          tar -xzf redis.tar.gz
+          make -C redis-7.4.12/src -j2 MALLOC=libc redis-server
+          echo "$RUNNER_TEMP/redis-7.4.12/src" >> "$GITHUB_PATH"
+          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.17.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Run short correctness check or manual full baseline
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            make perf-baseline
+          else
+            PERF_VUS=2 PERF_SECONDS=3 make perf-baseline
+          fi
+      - name: Upload aggregate metrics only
+        uses: actions/upload-artifact@v7
+        with:
+          name: k6-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tmp/perf/run.*/*.json
+          if-no-files-found: error
+          retention-days: 14

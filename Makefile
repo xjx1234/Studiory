@@ -12,7 +12,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X backend/internal/buildinfo.Version=$(VERSION) -X backend/internal/buildinfo.Commit=$(COMMIT) -X backend/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
-.PHONY: help setup up down logs run build test cover test-integration test-e2e lint vuln docs-check openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
+.PHONY: help setup up down logs run build test cover test-integration test-e2e kind-smoke perf-baseline lint vuln docs-check openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
 
 help:
 	@echo "Available targets:"
@@ -35,6 +35,8 @@ help:
 	@echo "  make cover         Run tests with coverage summary"
 	@echo "  make test-integration  Run repo/app integration tests (needs Docker)"
 	@echo "  make test-e2e          Run HTTP E2E tests (needs Docker)"
+	@echo "  make kind-smoke        Verify two releases and failure handling in a disposable kind cluster"
+	@echo "  make perf-baseline     Run k6 against isolated local PostgreSQL and Redis (docs/performance.md)"
 	@echo "  make lint          Run golangci-lint (install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest)"
 	@echo "  make vuln          Run govulncheck (install: go install golang.org/x/vuln/cmd/govulncheck@latest)"
 	@echo "  make fmt           Format Go code"
@@ -111,6 +113,12 @@ test-integration:
 
 test-e2e:
 	cd $(BACKEND_DIR) && go test -tags=integration -count=1 ./e2e/...
+
+kind-smoke:
+	bash scripts/kind-smoke.sh
+
+perf-baseline:
+	bash scripts/perf-baseline.sh
 
 # integration tag 下的文件对常规 golangci-lint 不可见，必须带标签再扫一遍；
 # 未打标签的文件在两次运行里都会覆盖到。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 离线回归：真实 kubectl 渲染模板，只模拟 API Server 的 create/get，不访问当前集群。
+# 离线回归：真实 kubectl 渲染模板，模拟 API Server，不访问当前集群。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export KUBECONFIG=/dev/null
@@ -13,6 +13,8 @@ render() {
 }
 
 render deploy/k8s/network-policy.yaml > "$work/policies.json"
+render tests/k8s/dependencies.yaml | jq -se 'length == 4 and all(.[]; .metadata.namespace == "default")' >/dev/null
+render tests/k8s/probe.yaml | jq -e '.spec.securityContext.runAsNonRoot == true' >/dev/null
 for component in api migrate; do
   file=deploy/k8s/api-deployment.yaml
   if [[ $component == migrate ]]; then file=deploy/k8s/migrate-job.yaml; fi
@@ -52,6 +54,15 @@ cat > "$work/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
+  apply)
+    echo "$*" >> "$RELEASE_LOG"
+    if [[ $3 == - ]]; then
+      "$REAL_KUBECTL" patch --local -f - --type=merge -p '{}' -o json |
+        jq -e --arg image "studiory-api:$RELEASE" '.spec.template.spec.containers[0].image == $image' >/dev/null
+    fi ;;
+  rollout)
+    [[ $2 == status && $3 == deployment/studiory-api ]]
+    echo "$*" >> "$RELEASE_LOG" ;;
   patch)
     [[ $2 == --local ]]
     exec "$REAL_KUBECTL" "$@" ;;
@@ -75,15 +86,21 @@ esac
 MOCK
 chmod +x "$work/kubectl"
 export PATH="$work:$PATH"
+export RELEASE_LOG="$work/release.log"
 for release in v1.0.0 second; do
-  RELEASE=$release CONDITION=Complete bash scripts/k8s-migrate.sh "studiory-migrate:$release"
+  : > "$RELEASE_LOG"
+  RELEASE=$release CONDITION=Complete bash scripts/k8s-release.sh "studiory-api:$release" "studiory-migrate:$release"
+  grep -qx 'apply -f -' "$RELEASE_LOG"
+  grep -q '^rollout status deployment/studiory-api' "$RELEASE_LOG"
 done
 for condition in Failed Pending; do
+  : > "$RELEASE_LOG"
   if RELEASE=third CONDITION=$condition MIGRATION_TIMEOUT_SECONDS=1 \
-     bash scripts/k8s-migrate.sh studiory-migrate:third >"$work/result" 2>&1; then
+     bash scripts/k8s-release.sh studiory-api:third studiory-migrate:third >"$work/result" 2>&1; then
     echo "错误：$condition 放行了发布" >&2
     exit 1
   fi
+  [[ ! -s $RELEASE_LOG ]] || { echo '迁移未完成却修改了 API 资源' >&2; exit 1; }
   if [[ $condition == Failed ]]; then
     grep -q '迁移失败：job.batch/studiory-migrate-third' "$work/result"
   else

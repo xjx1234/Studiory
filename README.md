@@ -134,11 +134,15 @@ make test        # go test ./...
 make docs-check  # 离线检查 Markdown 链接、锚点和本机路径（Git + Python 3.9+）
 make test-e2e    # HTTP、吊销补偿与进程验收（需 Docker：PostgreSQL + Redis）
 E2E_DB_DRIVER=mysql make test-e2e  # 同一套用例切换到 MySQL + Redis
+make kind-smoke     # 临时 kind 集群：迁移、双副本滚动发布、失败阻断及网络隔离
+make perf-baseline  # k6 本机隔离压测：临时 PostgreSQL + Redis，见下方运行条件
 make build       # 构建后端
 make migrate-up  # 执行迁移
 ```
 
 E2E 套件包含[多副本吊销补偿](docs/adr/0006-session-revocation-outbox.md)、[JWT 滚动轮换](docs/env-vars.md#jwt-滚动轮换)、Seed CLI 和 Unix 下的 SIGTERM 在途登录验收。运行时会构建临时二进制并启动隔离的测试服务，不需要先运行 `make up`。
+
+[kind 部署验收](docs/deploy.md#kind-部署验收)和 [k6 性能基线](docs/performance.md)使用独立的 [Acceptance 工作流](.github/workflows/acceptance.yml)，也可在 GitHub Actions 手动运行。前者需要 Docker，后者需要本机 PostgreSQL、Redis 和 k6 工具，均不复用现有服务。
 
 ## 数据库与 Redis
 

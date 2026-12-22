@@ -419,6 +419,19 @@ CI 的 `Migrations` workflow 会以**最早可达**的 `migrations-baseline-*` t
 - 仅 `Complete=True` 允许继续；创建或查询失败、`Failed=True`、超时均中止发布。等待默认 120 秒，可设置 `MIGRATION_TIMEOUT_SECONDS`。超时不会删除或中断正在迁移的 Job，重试前用 `kubectl describe <脚本输出的资源名>` 和 `kubectl logs <资源名>` 确认状态；若库已 dirty，按上文处置。
 - 两个 Pod 都禁用 ServiceAccount 令牌自动挂载，指定非 root UID/GID `10001` 和 `RuntimeDefault` seccomp。容器丢弃全部 capabilities、禁止提权且只读根文件系统。迁移 Job 仅注入 `DATABASE_URL`，不读取 JWT、Redis 或 OAuth 凭据。默认示例使用 PostgreSQL；也可将 Job 的 `secretKeyRef` 指向单独的迁移账号。
 
+### kind 部署验收
+
+在仓库根目录运行 `make kind-smoke`，需要 Docker、kind、kubectl、Bash、jq、OpenSSL 和 Git。推荐使用 Linux；[验收工作流](../.github/workflows/acceptance.yml) 固定 kind v0.33.0、Kubernetes v1.35.8 和对应 kubectl，并校验下载摘要。宿主内核需要支持 kindnet 的网络策略执行，若实际流量未被阻断，验收会失败而不会跳过。
+
+[测试脚本](../scripts/kind-smoke.sh) 使用随机集群名、独立 `KUBECONFIG` 和临时密钥，不读取部署用 `secret.yaml`，不推送镜像。结束后删除测试集群、临时凭据和本次构建的镜像标签。
+
+1. 在 `default` 中启动[仅测试用的 TLS PostgreSQL 和 Redis](../tests/k8s/dependencies.yaml)，在启用 `restricted` 的 `smoke` 命名空间应用项目 ConfigMap 和 NetworkPolicy。API 使用生产模式；SMTP 和 OAuth 仅填入启动所需占位值，不实际发送邮件或调用第三方。
+2. 用同一个[探针 Pod](../tests/k8s/probe.yaml)访问同一 Redis：未打标签时可用，套用迁移 Pod 标签后不可用，移除标签后恢复。真实迁移 Job 还必须能解析 DNS 并访问 PostgreSQL。
+3. 通过与正式部署相同的[发布脚本](../scripts/k8s-release.sh)部署 A，检查两个副本及 Service 的 `/health` 版本、`/ready` 两项依赖。将测试数据库名临时换成不存在的库，确认 Job 进入 Failed、Deployment 代数未变且 A 仍正常工作。
+4. 恢复连接并滚动发布 B，检查版本、就绪副本、迁移表及三个独立 Job（两次成功、一次预期失败）。A、B 使用相同提交和不同构建版本号，验证发布流程而非跨版本 SQL 兼容；后者由 `Migrations` 工作流单独验证。
+
+只想离线检查清单与失败分支时运行 `bash scripts/test-k8s-migrate.sh`，它不会创建集群，也不能证明 CNI 已生效。
+
 ### 探针约定
 
 | 探针 | 路径 | 作用 | 失败后果 |
@@ -638,7 +651,9 @@ docker build --build-arg COMMIT="$VERSION" -t "$MIGRATE_IMAGE" -f backend/Docker
 docker push "$API_IMAGE"
 docker push "$MIGRATE_IMAGE"
 
-# 2. 创建 ConfigMap（非敏感配置）
+# 2. 创建 ConfigMap（非敏感配置）。生产启动要求真实验证码服务商；
+# 使用内置 SMTP 时先填写 SMTP_HOST / SMTP_PORT / SMTP_FROM，账号密码放 Secret。
+# 同时按需调整 OAUTH_PROVIDERS、CORS、可信代理和 NetworkPolicy 出站规则。
 kubectl apply -f deploy/k8s/configmap.yaml
 
 # 3. 首次发布前按 deploy/k8s/secret.example.yaml 准备 secret.yaml（勿提交真实密钥）
@@ -662,14 +677,9 @@ for check in scripts/check_phone_collisions.sql scripts/check_email_collisions.s
   fi
 done
 
-# 4. 每次发布创建新迁移 Job；失败或超时停止发布
-bash scripts/k8s-migrate.sh "$MIGRATE_IMAGE" || exit 1
-
-# 5. 迁移成功后部署同一版本的 API
-kubectl apply -f deploy/k8s/api-service.yaml
-patch=$(jq -nc --arg image "$API_IMAGE" '{spec:{template:{spec:{containers:[{name:"api",image:$image}]}}}}')
-kubectl patch --local -f deploy/k8s/api-deployment.yaml --type=strategic -p "$patch" -o yaml | kubectl apply -f -
-kubectl apply -f deploy/k8s/pdb.yaml
+# 4–5. 确认当前 kubectl 上下文、命名空间和镜像版本后执行。
+# 创建新迁移 Job，成功后才更新 Service、API 和 PDB，并等待滚动发布完成。
+bash scripts/k8s-release.sh "$API_IMAGE" "$MIGRATE_IMAGE" || exit 1
 # 若使用 Prometheus Operator：
 # kubectl apply -f deploy/k8s/service-monitor.yaml
 
@@ -677,8 +687,7 @@ kubectl apply -f deploy/k8s/pdb.yaml
 # 编辑 deploy/k8s/ingress.yaml 中的 host 和 TLS 配置后：
 kubectl apply -f deploy/k8s/ingress.yaml
 
-# 7. 验证
-kubectl rollout status deployment/studiory-api
+# 7. 验证（待端口转发就绪后再执行 curl）
 kubectl port-forward svc/studiory-api 8080:80 &
 curl -s http://localhost:8080/health
 curl -s http://localhost:8080/ready
