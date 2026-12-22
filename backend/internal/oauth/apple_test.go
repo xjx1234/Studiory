@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -416,6 +417,93 @@ func (f appleRTFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+func TestAppleProvider_JWKSBackoffSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		p := NewAppleProvider(AppleConfig{ClientID: "client-1"}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			switch calls {
+			case 1:
+				return nil, errors.New("dial failed")
+			case 2:
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("bad json"))}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
+		})))
+		for i, seconds := range []int{1, 2, 4, 8, 16, 30, 30} {
+			_, err := p.publicKey(t.Context(), testAppleKid)
+			var fetchErr *jwksFetchError
+			if !errors.As(err, &fetchErr) || calls != i+1 {
+				t.Fatalf("attempt %d: expected one upstream failure, calls=%d err=%v", i+1, calls, err)
+			}
+			// 在退避截止前一瞬检查，随后精确推进到允许下一次请求的边界。
+			time.Sleep(time.Duration(seconds)*time.Second - time.Nanosecond)
+			if _, err := p.publicKey(t.Context(), "another"); !errors.Is(err, errJWKSBackoff) || calls != i+1 {
+				t.Fatalf("before %ds boundary: calls=%d err=%v", seconds, calls, err)
+			}
+			time.Sleep(time.Nanosecond)
+		}
+	})
+}
+
+func TestAppleProvider_JWKSConcurrentFailureCountedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		p := NewAppleProvider(AppleConfig{}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+			calls.Add(1)
+			<-release
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		})))
+		const clients = 16
+		results := make(chan error, clients)
+		for i := range clients {
+			go func() {
+				_, err := p.publicKey(t.Context(), fmt.Sprintf("kid-%d", i))
+				results <- err
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		for range clients {
+			if err := <-results; err == nil || !strings.Contains(err.Error(), "status 503") {
+				t.Fatalf("expected shared 503 failure, got %v", err)
+			}
+		}
+		if calls.Load() != 1 || time.Until(p.retryAfter) != time.Second {
+			t.Fatalf("shared failure: calls=%d retry in %v", calls.Load(), time.Until(p.retryAfter))
+		}
+	})
+}
+
+func TestAppleProvider_JWKSCancellationDoesNotStartBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		p := NewAppleProvider(AppleConfig{}, WithHTTPTransport(appleRTFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				cancel()
+			}
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})))
+		if _, err := p.publicKey(ctx, testAppleKid); !errors.Is(err, context.Canceled) || !p.retryAfter.IsZero() {
+			t.Fatalf("caller cancellation must not trigger backoff: %v", err)
+		}
+		short, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		if _, err := p.publicKey(short, testAppleKid); !errors.Is(err, context.DeadlineExceeded) || !p.retryAfter.IsZero() {
+			t.Fatalf("caller deadline must not trigger backoff: %v", err)
+		}
+		if _, err := p.publicKey(t.Context(), testAppleKid); !errors.Is(err, context.DeadlineExceeded) || calls != 3 || time.Until(p.retryAfter) != time.Second {
+			t.Fatalf("HTTP client timeout should trigger first backoff: calls=%d err=%v", calls, err)
+		}
+	})
+}
+
 func TestAppleProvider_InvalidKeyDoesNotPoisonCache(t *testing.T) {
 	key := generateTestRSAKey(t)
 	n, e := base64URLBigInt(key.N), base64URLExponent(key.E)
@@ -447,14 +535,22 @@ func TestAppleProvider_InvalidKeyDoesNotPoisonCache(t *testing.T) {
 			if len(p.jwks) != 0 || !p.lastRefresh.IsZero() {
 				t.Fatal("invalid key was cached as a successful refresh")
 			}
+			if _, err := p.Verify(context.Background(), req); !errors.Is(err, errJWKSBackoff) || calls != 1 {
+				t.Fatalf("invalid key must trigger backoff, calls=%d err=%v", calls, err)
+			}
+			p.retryAfter = time.Now().Add(-time.Second)
 			if _, err := p.Verify(context.Background(), req); err != nil || calls != 2 {
-				t.Fatalf("expected immediate recovery, calls=%d err=%v", calls, err)
+				t.Fatalf("expected recovery after backoff, calls=%d err=%v", calls, err)
 			}
 		})
 	}
 }
 
 func TestAppleProvider_PartialJWKSClassifiesEachKID(t *testing.T) {
+	synctest.Test(t, checkPartialJWKS)
+}
+
+func checkPartialJWKS(t *testing.T) {
 	key := generateTestRSAKey(t)
 	valid := func(kid string) string {
 		return fmt.Sprintf(`{"kty":"RSA","kid":%q,"n":%q,"e":%q}`, kid, base64URLBigInt(key.N), base64URLExponent(key.E))
@@ -474,17 +570,24 @@ func TestAppleProvider_PartialJWKSClassifiesEachKID(t *testing.T) {
 	previous := time.Now().Add(-2 * jwksRefreshMinInterval)
 	p.lastRefresh = previous
 	p.jwks["old"] = &key.PublicKey
-	if err := verify("good"); err != nil {
-		t.Fatalf("unrelated broken key must not reject a valid key: %v", err)
-	}
 	if err := verify("absent"); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("unknown kid should still be invalid: %v", err)
+	}
+	if err := verify("good"); err != nil {
+		t.Fatalf("unrelated broken key must not reject a valid key during backoff: %v", err)
+	}
+	if err := verify("other"); !errors.Is(err, errJWKSBackoff) {
+		t.Fatalf("uncached kid during backoff should report upstream failure: %v", err)
 	}
 	if err := verify("broken"); err == nil || errors.Is(err, ErrInvalidToken) || strings.Contains(err.Error(), "secret-body") {
 		t.Fatalf("expected sanitized upstream failure for malformed target, got %v", err)
 	}
+	if calls != 1 {
+		t.Fatalf("partial JWKS triggered %d requests during first window", calls)
+	}
+	time.Sleep(time.Second) // synctest 虚拟时间
 	body = valid("good") + "," + valid("broken") + "," + valid("broken")
-	if err := verify("broken"); !errors.Is(err, errMalformedAppleKey) {
+	if err := verify("broken"); !errors.Is(err, errMalformedAppleKey) || calls != 2 {
 		t.Fatalf("duplicate signing kid must not be resolved by entry order: %v", err)
 	}
 	if !p.lastRefresh.Equal(previous) || len(p.jwks) != 1 || p.jwks["old"] == nil {
@@ -495,8 +598,15 @@ func TestAppleProvider_PartialJWKSClassifiesEachKID(t *testing.T) {
 		t.Fatalf("previous key must remain available offline: %v", err)
 	}
 	body = valid("broken")
+	time.Sleep(2 * time.Second)
 	if err := verify("broken"); err != nil || calls != before+1 {
-		t.Fatalf("expected immediate recovery after partial JWKS: %v", err)
+		t.Fatalf("expected recovery after partial JWKS backoff: %v", err)
+	}
+	if p.partial != nil || p.retryDelay != 0 || !p.retryAfter.IsZero() {
+		t.Fatal("complete JWKS did not clear partial response and backoff")
+	}
+	if err := verify("good"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("a partial key must not survive complete refresh: %v", err)
 	}
 }
 
@@ -517,8 +627,10 @@ func TestAppleProvider_JWKSRejectsOversizedResponse(t *testing.T) {
 }
 
 func TestAppleProvider_JWKSNonOKStatusAndRecovery(t *testing.T) {
-	// 不依赖本地端口：验证非 200 状态码不返回 ErrInvalidToken、不更新 lastRefresh、恢复 200 后可立即验签通过，
-	// 同时验证缓存中不存在的 kid 仍映射为 ErrInvalidToken。
+	synctest.Test(t, checkJWKSNonOKStatusAndRecovery)
+}
+
+func checkJWKSNonOKStatusAndRecovery(t *testing.T) {
 	key := generateTestRSAKey(t)
 	jwksPayload, err := json.Marshal(map[string]any{
 		"keys": []map[string]string{
@@ -561,10 +673,13 @@ func TestAppleProvider_JWKSNonOKStatusAndRecovery(t *testing.T) {
 		t.Fatalf("JWKS error leaked body: %q", err.Error())
 	}
 
-	// 上游恢复 200 后，因上次刷新失败未写入 lastRefresh，应立即重试并验签成功。
+	if _, err := p.Verify(context.Background(), VerifyRequest{IDToken: validToken}); !errors.Is(err, errJWKSBackoff) || calls.Load() != 1 {
+		t.Fatalf("429 must suppress immediate retry without returning ErrInvalidToken: %v", err)
+	}
+	time.Sleep(time.Second) // synctest 虚拟时间
 	identity, err := p.Verify(context.Background(), VerifyRequest{IDToken: validToken})
 	if err != nil {
-		t.Fatalf("expected immediate recovery after JWKS returns 200, got %v", err)
+		t.Fatalf("expected recovery after backoff, got %v", err)
 	}
 	if identity.OpenID != "sub-1" {
 		t.Fatalf("OpenID = %q, want sub-1", identity.OpenID)
@@ -575,6 +690,9 @@ func TestAppleProvider_JWKSNonOKStatusAndRecovery(t *testing.T) {
 	_, err = p.Verify(context.Background(), VerifyRequest{IDToken: unknownKidToken})
 	if !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("unknown kid must remain ErrInvalidToken, got %v", err)
+	}
+	if p.retryDelay != 0 || !p.retryAfter.IsZero() || calls.Load() != 2 {
+		t.Fatal("successful refresh must reset backoff; unknown kid must not trigger another fetch")
 	}
 }
 

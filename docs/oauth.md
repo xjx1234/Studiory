@@ -131,7 +131,9 @@ return oauth.NewRouter(logger, cfg.OAuthDevMode, providers...)
 - Apple Provider 要求 `aud` 只包含配置的 `client_id`（兼容字符串和单元素数组），并拒绝受众不匹配、含额外受众、缺失或已过 `exp` 的令牌
 - Apple JWKS 只接受 HTTP 200，响应上限为 1 MiB。网络错误、非 200、响应无法解析或没有可用签名密钥时，登录返回 `500 / 50001`，不回显上游正文。
 - 同一份 JWKS 中，能解析的签名密钥仍可用于本次验签；若目标 `kid` 的 RSA 参数缺失、无效或该标识重复，返回 `500 / 50001`。有可用密钥但没有目标 `kid`，或验签失败，返回 `401 / 10002`。
-- 并发刷新由 singleflight 合并，按请求各自的 `kid` 判断结果。只有完整成功的刷新会替换缓存，并使未命中的 `kid` 在 1 分钟内不再触发刷新。失败或部分损坏的响应保留原缓存，不更新时间戳，后续未命中的请求可立即重试。
+- Apple JWKS 的并发刷新由 singleflight 合并，每次实际外呼只计一次。完整刷新成功后替换缓存、清零退避；此后 1 分钟内未知 `kid` 直接返回 `401 / 10002`，不再请求 Apple。
+- 拉取失败或密钥集合部分损坏时，保留上次完整缓存。每个实例独立退避，连续失败依次等待 **1、2、4、8、16、30 秒**，之后每次最多 30 秒。到期后由下一个未命中缓存的请求触发刷新，不在后台重试。调用方取消或自身请求超时不累计失败；Apple HTTP 客户端自身超时会累计。
+- 退避期间，已缓存的密钥和本轮部分响应中的有效密钥仍可验签；无法取得可用密钥时不外呼，按上游故障返回 `500 / 50001`。用户令牌过期、验签失败等仍返回 `401 / 10002`，不延长退避。
 - Google Provider **强制校验 `aud`**：`client_id` 为空时拒绝（不再跳过），响应中 `aud` 缺失或不匹配也拒绝
 - **外呼追踪与失败日志脱敏优先**：通过 `telemetry.OAuthHTTPTransport`（不接入会记录 `url.full` 的 `otelhttp`）生成仅含 provider、耗时、method、host/path、状态码的 client span；同时 `RoundTripper` 与 `internal/oauth` 共用 `internal/outbounderr` 对 `*url.Error` 剥离 query/fragment/userinfo 并用固定安全分类替代底层原文（包括重定向 `Location` 解析错误）；span 的错误事件和状态仅记录分类，Google、微信的返回错误也不拼接上游错误描述
 - token 无效统一映射为 `10002 err_invalid_token`

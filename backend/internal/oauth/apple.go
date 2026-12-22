@@ -22,8 +22,11 @@ import (
 
 const appleJWKSURL = "https://appleid.apple.com/auth/keys"
 
-// 成功加载完整 JWKS 后，未命中的 kid 一分钟内不再触发刷新。
-const jwksRefreshMinInterval = time.Minute
+const (
+	jwksRefreshMinInterval = time.Minute // 完整刷新后的未知 kid 节流
+	jwksRetryBaseDelay     = time.Second
+	jwksRetryMaxDelay      = 30 * time.Second
+)
 
 // AppleConfig Sign in with Apple 配置。
 type AppleConfig struct {
@@ -39,6 +42,9 @@ type AppleProvider struct {
 	jwksMu      sync.RWMutex
 	jwks        map[string]*rsa.PublicKey
 	lastRefresh time.Time // 最近一次成功刷新时间，配合 jwksRefreshMinInterval 节流
+	retryDelay  time.Duration
+	retryAfter  time.Time
+	partial     *appleJWKS // 仅在当前退避窗口复用部分响应中的有效密钥，不替换完整缓存
 
 	sf singleflight.Group // 合并并发刷新，同一时刻只有一个 goroutine 请求 Apple
 }
@@ -127,6 +133,9 @@ func (p *AppleProvider) publicKey(ctx context.Context, kid string) (*rsa.PublicK
 	if throttled {
 		return nil, fmt.Errorf("kid %s not found in apple jwks", kid)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, &jwksFetchError{err: err}
+	}
 
 	// 并发请求可能查询不同的 kid，只共享拉取结果，不共享某个 kid 的判定。
 	result, err, _ := p.sf.Do("jwks-refresh", func() (any, error) {
@@ -142,20 +151,68 @@ func (p *AppleProvider) publicKey(ctx context.Context, kid string) (*rsa.PublicK
 	}
 	key, ok = set.keys[kid]
 	if !ok {
+		if set.backingOff {
+			return nil, &jwksFetchError{err: errJWKSBackoff}
+		}
 		return nil, fmt.Errorf("kid %s not found in apple jwks", kid)
 	}
 	return key, nil
 }
 
-// 仅用于一次刷新；含异常密钥的结果不能替换缓存，也不能启动成功刷新后的节流。
+// 解析后只读；含异常密钥的结果不能替换完整缓存，也不能启动成功刷新后的节流。
 type appleJWKS struct {
-	keys    map[string]*rsa.PublicKey
-	invalid map[string]bool
+	keys       map[string]*rsa.PublicKey
+	invalid    map[string]bool
+	backingOff bool // 退避期内只复用已知结果，未命中不能判成 401
 }
 
-var errMalformedAppleKey = errors.New("malformed apple jwks signing key")
+var (
+	errMalformedAppleKey = errors.New("malformed apple jwks signing key")
+	errJWKSBackoff       = errors.New("apple jwks refresh temporarily unavailable")
+)
 
+// 只在 singleflight 内检查退避并记账：并发等待者共享结果，每次实际外呼只更新一次。
 func (p *AppleProvider) refreshJWKS(ctx context.Context) (*appleJWKS, error) {
+	p.jwksMu.RLock()
+	now := time.Now()
+	// 调用方读缓存和进入 singleflight 之间，另一轮刷新可能刚结束。
+	if now.Sub(p.lastRefresh) < jwksRefreshMinInterval {
+		set := &appleJWKS{keys: p.jwks}
+		p.jwksMu.RUnlock()
+		return set, nil
+	}
+	if now.Before(p.retryAfter) {
+		partial := p.partial
+		p.jwksMu.RUnlock()
+		if partial == nil {
+			return nil, errJWKSBackoff
+		}
+		return &appleJWKS{keys: partial.keys, invalid: partial.invalid, backingOff: true}, nil
+	}
+	p.jwksMu.RUnlock()
+
+	set, err := p.fetchJWKS(ctx)
+	// 调用方取消或耗尽自身预算不计入上游故障；HTTP 客户端自身超时仍需退避。
+	if err != nil && ctx.Err() != nil {
+		return nil, err
+	}
+	p.jwksMu.Lock()
+	defer p.jwksMu.Unlock()
+	if err != nil || len(set.invalid) != 0 {
+		p.retryDelay = min(jwksRetryMaxDelay, max(jwksRetryBaseDelay, 2*p.retryDelay))
+		p.retryAfter = time.Now().Add(p.retryDelay)
+		p.partial = set
+		return set, err
+	}
+	p.jwks = set.keys
+	p.lastRefresh = time.Now()
+	p.retryDelay = 0
+	p.retryAfter = time.Time{}
+	p.partial = nil
+	return set, nil
+}
+
+func (p *AppleProvider) fetchJWKS(ctx context.Context) (*appleJWKS, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.jwksEndpoint(), nil)
 	if err != nil {
 		return nil, outbounderr.Sanitize(err)
@@ -179,15 +236,7 @@ func (p *AppleProvider) refreshJWKS(ctx context.Context) (*appleJWKS, error) {
 		return nil, errors.New("apple jwks response too large")
 	}
 
-	set, err := parseAppleJWKS(body)
-	if err != nil || len(set.invalid) != 0 {
-		return set, err
-	}
-	p.jwksMu.Lock()
-	p.jwks = set.keys
-	p.lastRefresh = time.Now()
-	p.jwksMu.Unlock()
-	return set, nil
+	return parseAppleJWKS(body)
 }
 
 func parseAppleJWKS(body []byte) (*appleJWKS, error) {
