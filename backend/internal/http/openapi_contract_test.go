@@ -5,14 +5,34 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"backend/internal/config"
 	"backend/internal/openapi"
+	"backend/pkg/errcode"
 
 	"github.com/gin-gonic/gin"
 )
+
+func TestOpenAPILoginErrorResponses(t *testing.T) {
+	doc, err := openapi.LoadDocument(openapiSpecPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := doc.Paths.Value("/api/v1/auth/login")
+	if login == nil || login.Post == nil || login.Post.Responses == nil {
+		t.Fatal("missing login responses")
+	}
+	for _, want := range []*errcode.Error{errcode.ErrInvalidCredentials, errcode.ErrInvalidToken, errcode.ErrInternal} {
+		ref := login.Post.Responses.Status(want.HTTPStatus)
+		if ref == nil || ref.Value == nil || ref.Value.Description == nil ||
+			!strings.Contains(*ref.Value.Description, strconv.Itoa(want.Code)) || !strings.Contains(*ref.Value.Description, want.MsgID) {
+			t.Errorf("login response %d must document %d %s", want.HTTPStatus, want.Code, want.MsgID)
+		}
+	}
+}
 
 func TestOpenAPIContractMatchesRouter(t *testing.T) {
 	r := newContractRouter(t)

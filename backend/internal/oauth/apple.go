@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -21,8 +22,7 @@ import (
 
 const appleJWKSURL = "https://appleid.apple.com/auth/keys"
 
-// jwksRefreshMinInterval 限制 JWKS 远程刷新频率：kid 未命中时至多每分钟请求一次 Apple，
-// 防止伪造 token 携带随机 kid 打爆 JWKS 端点（Apple 密钥轮换极低频，1 分钟足够）。
+// 成功加载完整 JWKS 后，未命中的 kid 一分钟内不再触发刷新。
 const jwksRefreshMinInterval = time.Minute
 
 // AppleConfig Sign in with Apple 配置。
@@ -79,6 +79,12 @@ func (p *AppleProvider) Verify(ctx context.Context, req VerifyRequest) (*Identit
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil {
+		// JWKS 网络、非 200 或解析失败属于上游可用性故障，透传脱敏后的原始错误供上层记内部错误并返回 5xx；
+		// 仅将令牌本身校验失败（签名、alg、kid、iss/aud/exp 等）映射为 ErrInvalidToken。
+		var fetchErr *jwksFetchError
+		if errors.As(err, &fetchErr) {
+			return nil, fetchErr.err
+		}
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 	if !token.Valid {
@@ -122,38 +128,69 @@ func (p *AppleProvider) publicKey(ctx context.Context, kid string) (*rsa.PublicK
 		return nil, fmt.Errorf("kid %s not found in apple jwks", kid)
 	}
 
-	if _, err, _ := p.sf.Do("jwks-refresh", func() (any, error) {
-		return nil, p.refreshJWKS(ctx)
-	}); err != nil {
-		return nil, err
+	// 并发请求可能查询不同的 kid，只共享拉取结果，不共享某个 kid 的判定。
+	result, err, _ := p.sf.Do("jwks-refresh", func() (any, error) {
+		return p.refreshJWKS(ctx)
+	})
+	if err != nil {
+		return nil, &jwksFetchError{err: err}
 	}
 
-	p.jwksMu.RLock()
-	defer p.jwksMu.RUnlock()
-	key, ok = p.jwks[kid]
+	set := result.(*appleJWKS)
+	if set.invalid[kid] {
+		return nil, &jwksFetchError{err: errMalformedAppleKey}
+	}
+	key, ok = set.keys[kid]
 	if !ok {
 		return nil, fmt.Errorf("kid %s not found in apple jwks", kid)
 	}
 	return key, nil
 }
 
-func (p *AppleProvider) refreshJWKS(ctx context.Context) error {
+// 仅用于一次刷新；含异常密钥的结果不能替换缓存，也不能启动成功刷新后的节流。
+type appleJWKS struct {
+	keys    map[string]*rsa.PublicKey
+	invalid map[string]bool
+}
+
+var errMalformedAppleKey = errors.New("malformed apple jwks signing key")
+
+func (p *AppleProvider) refreshJWKS(ctx context.Context) (*appleJWKS, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.jwksEndpoint(), nil)
 	if err != nil {
-		return outbounderr.Sanitize(err)
+		return nil, outbounderr.Sanitize(err)
 	}
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return outbounderr.Sanitize(err)
+		return nil, outbounderr.Sanitize(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return outbounderr.Sanitize(err)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("apple jwks status %d", resp.StatusCode)
 	}
 
+	const maxJWKSSize = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKSSize+1))
+	if err != nil {
+		return nil, outbounderr.Sanitize(err)
+	}
+	if len(body) > maxJWKSSize {
+		return nil, errors.New("apple jwks response too large")
+	}
+
+	set, err := parseAppleJWKS(body)
+	if err != nil || len(set.invalid) != 0 {
+		return set, err
+	}
+	p.jwksMu.Lock()
+	p.jwks = set.keys
+	p.lastRefresh = time.Now()
+	p.jwksMu.Unlock()
+	return set, nil
+}
+
+func parseAppleJWKS(body []byte) (*appleJWKS, error) {
 	var jwks struct {
 		Keys []struct {
 			Kty string `json:"kty"`
@@ -165,29 +202,37 @@ func (p *AppleProvider) refreshJWKS(ctx context.Context) error {
 		} `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &jwks); err != nil {
-		return err
+		return nil, errors.New("malformed apple jwks response")
 	}
 
-	keys := make(map[string]*rsa.PublicKey, len(jwks.Keys))
+	set := &appleJWKS{
+		keys:    make(map[string]*rsa.PublicKey, len(jwks.Keys)),
+		invalid: make(map[string]bool),
+	}
 	for _, k := range jwks.Keys {
-		if k.Kty != "RSA" || k.Kid == "" {
+		if (k.Kty != "" && k.Kty != "RSA") || (k.Use != "" && k.Use != "sig") || (k.Alg != "" && k.Alg != "RS256") {
+			continue
+		}
+		if strings.TrimSpace(k.Kid) == "" {
+			return nil, errMalformedAppleKey
+		}
+		// 重复 kid 不能靠条目顺序决定使用哪把密钥。
+		if k.Kty == "" || set.invalid[k.Kid] || set.keys[k.Kid] != nil {
+			delete(set.keys, k.Kid)
+			set.invalid[k.Kid] = true
 			continue
 		}
 		pub, err := rsaPublicKeyFromModExp(k.N, k.E)
 		if err != nil {
+			set.invalid[k.Kid] = true
 			continue
 		}
-		keys[k.Kid] = pub
+		set.keys[k.Kid] = pub
 	}
-	if len(keys) == 0 {
-		return fmt.Errorf("no usable keys in apple jwks")
+	if len(set.keys) == 0 {
+		return nil, errors.New("no usable keys in apple jwks")
 	}
-
-	p.jwksMu.Lock()
-	p.jwks = keys
-	p.lastRefresh = time.Now() // 仅成功时记录：端点故障恢复后合法登录可立即重试
-	p.jwksMu.Unlock()
-	return nil
+	return set, nil
 }
 
 func (p *AppleProvider) jwksEndpoint() string {
@@ -198,22 +243,33 @@ func (p *AppleProvider) jwksEndpoint() string {
 }
 
 func rsaPublicKeyFromModExp(nB64, eB64 string) (*rsa.PublicKey, error) {
-	nBytes, err := base64.RawURLEncoding.DecodeString(nB64)
-	if err != nil {
-		return nil, err
+	// JWK 的 n、e 都是必填的无符号整数，不接受空值、前导零或默认指数。
+	enc := base64.RawURLEncoding.Strict()
+	nBytes, err := enc.DecodeString(nB64)
+	if err != nil || len(nBytes) == 0 || nBytes[0] == 0 {
+		return nil, errMalformedAppleKey
 	}
-	eBytes, err := base64.RawURLEncoding.DecodeString(eB64)
-	if err != nil {
-		return nil, err
+	n := new(big.Int).SetBytes(nBytes)
+	if n.BitLen() < 2048 || n.Bit(0) == 0 {
+		return nil, errMalformedAppleKey
 	}
 
-	n := new(big.Int).SetBytes(nBytes)
-	e := 0
-	for _, b := range eBytes {
-		e = e<<8 + int(b)
+	// 先限制字节数，再转换为 int，避免超长指数移位溢出。
+	eBytes, err := enc.DecodeString(eB64)
+	if err != nil || len(eBytes) == 0 || len(eBytes) > 4 || eBytes[0] == 0 {
+		return nil, errMalformedAppleKey
 	}
-	if e == 0 {
-		e = 65537
+	e := new(big.Int).SetBytes(eBytes).Int64()
+	if e < 3 || e > 1<<31-1 || e%2 == 0 {
+		return nil, errMalformedAppleKey
 	}
-	return &rsa.PublicKey{N: n, E: e}, nil
+	return &rsa.PublicKey{N: n, E: int(e)}, nil
 }
+
+// jwksFetchError 标记来自 Apple JWKS 远程拉取/解析的上游故障，便于从 jwt.Parse 返回链中与用户令牌错误区分。
+type jwksFetchError struct {
+	err error
+}
+
+func (e *jwksFetchError) Error() string { return e.err.Error() }
+func (e *jwksFetchError) Unwrap() error { return e.err }

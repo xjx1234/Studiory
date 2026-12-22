@@ -2,7 +2,13 @@ package authservice
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
+	"math/big"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,6 +20,7 @@ import (
 	"backend/internal/service/domainerr"
 	"backend/internal/testutil"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -296,4 +303,134 @@ type rtFunc func(*http.Request) (*http.Response, error)
 
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func TestLoginWithOAuthAppleJWKSFailureReturnsInternal(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	signToken := func(kid string) string {
+		now := time.Now()
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iss": "https://appleid.apple.com",
+			"aud": "apple-client-1",
+			"sub": "apple-sub-1",
+			"iat": now.Unix(),
+			"exp": now.Add(time.Hour).Unix(),
+		})
+		tok.Header["kid"] = kid
+		signed, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatalf("sign token: %v", err)
+		}
+		return signed
+	}
+	idToken := signToken("kid-1")
+
+	const upstreamBodySecret = "apple-jwks-upstream-body-secret"
+	jwks := func(keys ...map[string]string) string {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"keys": keys, "detail": upstreamBodySecret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	validKey := map[string]string{
+		"kty": "RSA", "kid": "other", "use": "sig", "alg": "RS256",
+		"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"non-200 jwks", http.StatusServiceUnavailable, upstreamBodySecret},
+		{"missing modulus", http.StatusOK, jwks(map[string]string{"kty": "RSA", "kid": "kid-1", "e": "AQAB"})},
+		{"malformed target among usable keys", http.StatusOK, jwks(validKey, map[string]string{
+			"kty": "RSA", "kid": "kid-1", "n": upstreamBodySecret + "!", "e": "AQAB",
+		})},
+	} {
+		t.Run(tc.name+" returns CodeInternal and logs without body leak", func(t *testing.T) {
+			provider := oauth.NewAppleProvider(
+				oauth.AppleConfig{ClientID: "apple-client-1"},
+				oauth.WithHTTPTransport(rtFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: tc.status,
+						Body:       io.NopCloser(strings.NewReader(tc.body)),
+					}, nil
+				})),
+			)
+
+			core, logs := observer.New(zap.ErrorLevel)
+			svc := New(testutil.NewFakeUserRepo(), nil,
+				WithLogger(zap.New(core)),
+				WithTokenIssuer(testTokenIssuer()),
+				WithOAuthRepo(newFakeOAuthRepo()),
+				WithOAuthProviders([]string{oauth.ProviderApple}),
+				WithOAuthVerifier(oauth.NewRouter(zap.NewNop(), false, provider)),
+			)
+
+			_, e := svc.Login(context.Background(), &auth.LoginRequest{
+				GrantType: auth.GrantTypeOAuth,
+				Provider:  oauth.ProviderApple,
+				IDToken:   idToken,
+			})
+			if e == nil || !domainerr.IsCode(e, domainerr.CodeInternal) {
+				t.Fatalf("expected CodeInternal on Apple JWKS failure, got %+v", e)
+			}
+			if logs.Len() == 0 {
+				t.Fatal("expected internal error log entry")
+			}
+			for _, entry := range logs.All() {
+				if strings.Contains(entry.Message, upstreamBodySecret) {
+					t.Fatalf("log message leaked body: %q", entry.Message)
+				}
+				for _, field := range entry.Context {
+					if strings.Contains(field.String, upstreamBodySecret) {
+						t.Fatalf("log field %s leaked body: %q", field.Key, field.String)
+					}
+					if errVal, ok := field.Interface.(error); ok && errVal != nil && strings.Contains(errVal.Error(), upstreamBodySecret) {
+						t.Fatalf("log error field %s leaked body: %q", field.Key, errVal.Error())
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("unknown kid after valid jwks still returns CodeInvalidToken", func(t *testing.T) {
+		jwksPayload := jwks(validKey)
+		provider := oauth.NewAppleProvider(
+			oauth.AppleConfig{ClientID: "apple-client-1"},
+			oauth.WithHTTPTransport(rtFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(jwksPayload)),
+				}, nil
+			})),
+		)
+
+		core, logs := observer.New(zap.ErrorLevel)
+		svc := New(testutil.NewFakeUserRepo(), nil,
+			WithLogger(zap.New(core)),
+			WithTokenIssuer(testTokenIssuer()),
+			WithOAuthRepo(newFakeOAuthRepo()),
+			WithOAuthProviders([]string{oauth.ProviderApple}),
+			WithOAuthVerifier(oauth.NewRouter(zap.NewNop(), false, provider)),
+		)
+
+		_, e := svc.Login(context.Background(), &auth.LoginRequest{
+			GrantType: auth.GrantTypeOAuth,
+			Provider:  oauth.ProviderApple,
+			IDToken:   signToken("unknown-kid"),
+		})
+		if e == nil || !domainerr.IsCode(e, domainerr.CodeInvalidToken) {
+			t.Fatalf("expected CodeInvalidToken for unknown kid, got %+v", e)
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("expected no internal error log for invalid token, got %d", logs.Len())
+		}
+	})
 }

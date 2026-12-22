@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,10 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,8 +287,10 @@ func TestAppleProvider_UnknownKidThrottledAfterRefresh(t *testing.T) {
 }
 
 func TestAppleProvider_JWKSFetchFailureRejected(t *testing.T) {
+	const upstreamBodySecret = "upstream-internal-error-body"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(upstreamBodySecret))
 	}))
 	defer srv.Close()
 
@@ -296,14 +302,23 @@ func TestAppleProvider_JWKSFetchFailureRejected(t *testing.T) {
 	tokenStr := signAppleTestToken(t, key, testAppleKid, defaultAppleClaims("client-1", "sub-1"))
 
 	_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
-	if !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("expected ErrInvalidToken, got %v", err)
+	if err == nil {
+		t.Fatal("expected upstream error when JWKS returns 500")
+	}
+	if errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("JWKS HTTP 500 must not be classified as ErrInvalidToken, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "status 500") {
+		t.Fatalf("expected status 500 in error, got %v", err)
+	}
+	if strings.Contains(err.Error(), upstreamBodySecret) {
+		t.Fatalf("JWKS error leaked upstream body: %q", err.Error())
 	}
 }
 
 func TestAppleProvider_MalformedJWKSRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("not json"))
+		_, _ = w.Write([]byte("not json secret-body"))
 	}))
 	defer srv.Close()
 
@@ -315,8 +330,14 @@ func TestAppleProvider_MalformedJWKSRejected(t *testing.T) {
 	tokenStr := signAppleTestToken(t, key, testAppleKid, defaultAppleClaims("client-1", "sub-1"))
 
 	_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
-	if !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("expected ErrInvalidToken, got %v", err)
+	if err == nil {
+		t.Fatal("expected error for malformed JWKS")
+	}
+	if errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("malformed JWKS must not be classified as ErrInvalidToken, got %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-body") {
+		t.Fatalf("malformed JWKS error leaked body: %q", err.Error())
 	}
 }
 
@@ -337,8 +358,11 @@ func TestAppleProvider_NoUsableKeysRejected(t *testing.T) {
 	tokenStr := signAppleTestToken(t, key, testAppleKid, defaultAppleClaims("client-1", "sub-1"))
 
 	_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
-	if !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("expected ErrInvalidToken, got %v", err)
+	if err == nil {
+		t.Fatal("expected error when JWKS has no usable RSA keys")
+	}
+	if errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("empty JWKS must not be classified as ErrInvalidToken, got %v", err)
 	}
 }
 
@@ -373,12 +397,235 @@ func TestAppleProvider_TransportErrorSanitizesURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when jwks endpoint is unreachable")
 	}
+	if errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("JWKS transport error must not be classified as ErrInvalidToken, got %v", err)
+	}
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		t.Fatalf("expected *url.Error preserved, got %T: %v", err, err)
+	}
+	if strings.Contains(err.Error(), "apple-secret-pw") || strings.Contains(err.Error(), "apple-secret-qs") ||
+		strings.Contains(urlErr.URL, "apple-secret-pw") || strings.Contains(urlErr.URL, "apple-secret-qs") {
+		t.Fatalf("apple error leaked url secret: err=%q url=%q", err.Error(), urlErr.URL)
+	}
+}
+
+type appleRTFunc func(*http.Request) (*http.Response, error)
+
+func (f appleRTFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestAppleProvider_InvalidKeyDoesNotPoisonCache(t *testing.T) {
+	key := generateTestRSAKey(t)
+	n, e := base64URLBigInt(key.N), base64URLExponent(key.E)
+	req := VerifyRequest{IDToken: signAppleTestToken(t, key, testAppleKid, defaultAppleClaims("client-1", "sub-1"))}
+	for _, tc := range []struct{ name, n, e string }{
+		{"missing modulus", "", e},
+		{"missing exponent", n, ""},
+		{"zero modulus", "AA", e},
+		{"short modulus", "Aw", e},
+		{"zero exponent", n, "AA"},
+		{"even exponent", n, "BA"},
+		{"oversized exponent", n, "AQAAAAE"},
+		{"invalid encoding", "secret-body!", e},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			p := NewAppleProvider(AppleConfig{ClientID: "client-1"}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				mod, exp := n, e
+				if calls == 1 {
+					mod, exp = tc.n, tc.e
+				}
+				body := fmt.Sprintf(`{"keys":[{"kty":"RSA","kid":%q,"n":%q,"e":%q}]}`, testAppleKid, mod, exp)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})))
+			if _, err := p.Verify(context.Background(), req); err == nil || errors.Is(err, ErrInvalidToken) || strings.Contains(err.Error(), "secret-body") {
+				t.Fatalf("expected sanitized upstream failure, got %v", err)
+			}
+			if len(p.jwks) != 0 || !p.lastRefresh.IsZero() {
+				t.Fatal("invalid key was cached as a successful refresh")
+			}
+			if _, err := p.Verify(context.Background(), req); err != nil || calls != 2 {
+				t.Fatalf("expected immediate recovery, calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}
+
+func TestAppleProvider_PartialJWKSClassifiesEachKID(t *testing.T) {
+	key := generateTestRSAKey(t)
+	valid := func(kid string) string {
+		return fmt.Sprintf(`{"kty":"RSA","kid":%q,"n":%q,"e":%q}`, kid, base64URLBigInt(key.N), base64URLExponent(key.E))
+	}
+	partial := valid("good") + `,{"kty":"RSA","kid":"broken","n":"secret-body!","e":"AQAB"}`
+	body := partial
+	calls := 0
+	p := NewAppleProvider(AppleConfig{ClientID: "client-1"}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"keys":[` + body + `]}`))}, nil
+	})))
+	verify := func(kid string) error {
+		token := signAppleTestToken(t, key, kid, defaultAppleClaims("client-1", "sub-1"))
+		_, err := p.Verify(context.Background(), VerifyRequest{IDToken: token})
+		return err
+	}
+	previous := time.Now().Add(-2 * jwksRefreshMinInterval)
+	p.lastRefresh = previous
+	p.jwks["old"] = &key.PublicKey
+	if err := verify("good"); err != nil {
+		t.Fatalf("unrelated broken key must not reject a valid key: %v", err)
+	}
+	if err := verify("absent"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("unknown kid should still be invalid: %v", err)
+	}
+	if err := verify("broken"); err == nil || errors.Is(err, ErrInvalidToken) || strings.Contains(err.Error(), "secret-body") {
+		t.Fatalf("expected sanitized upstream failure for malformed target, got %v", err)
+	}
+	body = valid("good") + "," + valid("broken") + "," + valid("broken")
+	if err := verify("broken"); !errors.Is(err, errMalformedAppleKey) {
+		t.Fatalf("duplicate signing kid must not be resolved by entry order: %v", err)
+	}
+	if !p.lastRefresh.Equal(previous) || len(p.jwks) != 1 || p.jwks["old"] == nil {
+		t.Fatal("partial JWKS replaced a previously valid cache")
+	}
+	before := calls
+	if err := verify("old"); err != nil || calls != before {
+		t.Fatalf("previous key must remain available offline: %v", err)
+	}
+	body = valid("broken")
+	if err := verify("broken"); err != nil || calls != before+1 {
+		t.Fatalf("expected immediate recovery after partial JWKS: %v", err)
+	}
+}
+
+func TestAppleProvider_JWKSRejectsOversizedResponse(t *testing.T) {
+	key := generateTestRSAKey(t)
+	// 即使前 1 MiB 是完整可解析的 JSON，也不能缓存被截断的响应。
+	valid := fmt.Sprintf(`{"keys":[{"kty":"RSA","kid":%q,"n":%q,"e":%q}]}`,
+		testAppleKid, base64URLBigInt(key.N), base64URLExponent(key.E))
+	body := valid + strings.Repeat(" ", (1<<20)-len(valid)) + "!"
+	p := NewAppleProvider(AppleConfig{ClientID: "client-1"}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})))
+	_, err := p.publicKey(context.Background(), testAppleKid)
+	var fetchErr *jwksFetchError
+	if !errors.As(err, &fetchErr) || !p.lastRefresh.IsZero() || len(p.jwks) != 0 {
+		t.Fatalf("oversized response must be an upstream failure without a cache update: %v", err)
+	}
+}
+
+func TestAppleProvider_JWKSNonOKStatusAndRecovery(t *testing.T) {
+	// 不依赖本地端口：验证非 200 状态码不返回 ErrInvalidToken、不更新 lastRefresh、恢复 200 后可立即验签通过，
+	// 同时验证缓存中不存在的 kid 仍映射为 ErrInvalidToken。
+	key := generateTestRSAKey(t)
+	jwksPayload, err := json.Marshal(map[string]any{
+		"keys": []map[string]string{
+			{
+				"kty": "RSA", "kid": testAppleKid, "use": "sig", "alg": "RS256",
+				"n": base64URLBigInt(key.N), "e": base64URLExponent(key.E),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal jwks: %v", err)
+	}
+
+	var calls atomic.Int32
+	p := NewAppleProvider(AppleConfig{ClientID: "client-1"}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Body:       io.NopCloser(strings.NewReader("rate limit secret body")),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(jwksPayload)),
+		}, nil
+	})))
+
+	validToken := signAppleTestToken(t, key, testAppleKid, defaultAppleClaims("client-1", "sub-1"))
+	_, err = p.Verify(context.Background(), VerifyRequest{IDToken: validToken})
+	if err == nil {
+		t.Fatal("expected error when JWKS returns 429")
+	}
+	if errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("JWKS HTTP 429 must not be classified as ErrInvalidToken, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "status 429") {
+		t.Fatalf("expected status 429 in error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "rate limit secret body") {
+		t.Fatalf("JWKS error leaked body: %q", err.Error())
+	}
+
+	// 上游恢复 200 后，因上次刷新失败未写入 lastRefresh，应立即重试并验签成功。
+	identity, err := p.Verify(context.Background(), VerifyRequest{IDToken: validToken})
+	if err != nil {
+		t.Fatalf("expected immediate recovery after JWKS returns 200, got %v", err)
+	}
+	if identity.OpenID != "sub-1" {
+		t.Fatalf("OpenID = %q, want sub-1", identity.OpenID)
+	}
+
+	// JWKS 成功加载后，未知 kid 仍应作为令牌错误返回 ErrInvalidToken。
+	unknownKidToken := signAppleTestToken(t, key, "unknown-kid", defaultAppleClaims("client-1", "sub-1"))
+	_, err = p.Verify(context.Background(), VerifyRequest{IDToken: unknownKidToken})
 	if !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("expected ErrInvalidToken, got %v", err)
+		t.Fatalf("unknown kid must remain ErrInvalidToken, got %v", err)
 	}
-	if strings.Contains(err.Error(), "apple-secret-pw") || strings.Contains(err.Error(), "apple-secret-qs") {
-		t.Fatalf("apple error leaked url secret: %q", err.Error())
-	}
+}
+
+func TestAppleProvider_JWKSTransportAndRedirectErrorSanitized(t *testing.T) {
+	key := generateTestRSAKey(t)
+	tokenStr := signAppleTestToken(t, key, testAppleKid, defaultAppleClaims("client-1", "sub-1"))
+
+	t.Run("transport error preserves url.Error without secrets or ErrInvalidToken", func(t *testing.T) {
+		p := NewAppleProvider(AppleConfig{ClientID: "client-1"}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial failure")
+		})))
+		p.jwksURL = "https://user:apple-secret-pw@appleid.apple.com/auth/keys?secret_q=apple-secret-qs"
+
+		_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+		if err == nil {
+			t.Fatal("expected transport error")
+		}
+		if errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("transport error must not be ErrInvalidToken, got %v", err)
+		}
+		var urlErr *url.Error
+		if !errors.As(err, &urlErr) {
+			t.Fatalf("expected *url.Error, got %T: %v", err, err)
+		}
+		if strings.Contains(err.Error(), "apple-secret-pw") || strings.Contains(err.Error(), "apple-secret-qs") ||
+			strings.Contains(urlErr.URL, "apple-secret-pw") || strings.Contains(urlErr.URL, "apple-secret-qs") {
+			t.Fatalf("error leaked URL secrets: err=%q url=%q", err.Error(), urlErr.URL)
+		}
+	})
+
+	t.Run("unparseable redirect Location does not leak secret or become ErrInvalidToken", func(t *testing.T) {
+		const fakeSecret = "fake-apple-redirect-secret"
+		p := NewAppleProvider(AppleConfig{ClientID: "client-1"}, WithHTTPTransport(appleRTFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"http://127.0.0.1/%zz?secret=" + fakeSecret}},
+				Body:       http.NoBody,
+			}, nil
+		})))
+
+		_, err := p.Verify(context.Background(), VerifyRequest{IDToken: tokenStr})
+		if err == nil {
+			t.Fatal("expected redirect parse error")
+		}
+		if errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("redirect parse error must not be ErrInvalidToken, got %v", err)
+		}
+		if strings.Contains(err.Error(), fakeSecret) || strings.Contains(err.Error(), "%zz") {
+			t.Fatalf("redirect error leaked location/secret: %q", err.Error())
+		}
+	})
 }
 
 func TestAppleProvider_RequiredAudienceAndExpiration(t *testing.T) {
