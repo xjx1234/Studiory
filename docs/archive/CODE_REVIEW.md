@@ -30,7 +30,7 @@
 
 | 编号 | 结论 | 依据（当前代码现状） |
 |------|------|----------------------|
-| P1-1 | **未动** | `repo/mysql`、`migrations/mysql/000001`、compose `mysql`/`api-mysql` profile、Makefile `DB_DRIVER` 分支、CI MySQL job 全部存在；[README.md](../../README.md#L11) 仍只写“PostgreSQL 迁移”，`docs/*.md` 全文 0 处 `mysql`，[env-vars.md](../../docs/env-vars.md#L33) 仍无 `DB_DRIVER`；[sqlc.yaml](https://github.com/xjx1234/Studiory/blob/c287361b01f7d31cf8c837867b0b52fe6dedb824/backend/sqlc.yaml#L1-L10) 仍只有 postgresql 一组 |
+| P1-1 | **未动** | `repo/mysql`、`migrations/mysql/000001`、compose `mysql`/`api-mysql` profile、Makefile `DB_DRIVER` 分支、CI MySQL job 全部存在；[README.md](../../README.md) 仍只写“PostgreSQL 迁移”，`docs/*.md` 全文 0 处 `mysql`，[env-vars.md](../../docs/env-vars.md) 仍无 `DB_DRIVER`；[sqlc.yaml](https://github.com/xjx1234/Studiory/blob/c287361b01f7d31cf8c837867b0b52fe6dedb824/backend/sqlc.yaml#L1-L10) 仍只有 postgresql 一组 |
 | P1-2 | **已修复** | 归一化落在 [strutil.go](../../backend/pkg/strutil/strutil.go#L69-L118)，覆盖 `SendCode`/三个验证码键/`loginWithCode`/`findUserByAccount`/`loginAccountID`/`RegisterInput.Canonicalize`/`checkAccountExists`/`cmd/seed`/`SendCodeReq.Validate`；[000005](../../backend/migrations/000005_identity_canonical.up.sql) 清洗历史邮箱并建 `lower(email)` 部分唯一索引；手机号历史清洗后来单独补在 [000007](../../backend/migrations/000007_identity_canonical_phone.up.sql)（含撞号预检）；三张单测表 + `canonical_test.go` + PG/MySQL 集成断言齐备。另确认 `UpdateProfile` 只改昵称/头像（[user/service.go](../../backend/internal/service/user/service.go#L28-L33)），不存在绕过归一化改邮箱/手机号的旁路，覆盖面完整 |
 | P1-3 | **未动** | [token.go](../../backend/internal/service/auth/token.go#L57-L104) 的 `Refresh` 仍只校验+签发，无 `Expire` 续期；[session.go](../../backend/internal/session/session.go#L114-L140) 的“session 键兜底”分支仍在，集合续期副作用依旧隐式 |
 | P1-4 | **未动** | [base.yaml](../../backend/config/base.yaml#L45) 仍 `access_ttl: 2h`；[config.go](../../backend/internal/config/config.go#L220-L328) 的 `Validate` 仍无 access/refresh TTL 关系校验 |
@@ -44,11 +44,11 @@
 | P2-6 | **已修复** | `Validate` 现校验 `access_ttl < refresh_ttl`（前批）、`redis.key_prefix` 非空且不含冒号/空白、Redis 读写超时必须大于 0、`*` + credentials 组合（[config.go](../../backend/internal/config/config.go#L283-L300)） |
 | P2-7 | **已修复** | 死代码 `postgresReadyCheck` 及其单测已删除，`/ready` 只用 `databaseReadyCheck`（[app.go](../../backend/internal/app/app.go#L219-L227)） |
 | P2-8 | **已修复** | `/ready` 并发执行所有探针（共享 2s 预算），逐项返回 `name`/`ok`/`latency_ms`，任一失败 503，具体错误只写日志（[health.go](../../backend/internal/http/health.go#L44-L80)） |
-| P2-9 | **已修复** | [architecture.md](../../docs/architecture.md#L222-L231) 已注明 `frontend/`、`apps/node/`、`apps/python/` 当前不存在；示例迁移编号改为 `000006_orders`（L64-L68） |
+| P2-9 | **已修复** | [architecture.md](../../docs/architecture.md) 已注明 `frontend/`、`apps/node/`、`apps/python/` 当前不存在；示例迁移编号改为 `000006_orders`（L64-L68） |
 | P2-10 | **已修复** | `[]Module` 模块化注册：`AuthModule` / `UserModule` / `TodoModule` / `AdminModule` 各自持有 service 与路由中间件，`Deps` 只留全局依赖，新增模块只改「实现 Module + app.Modules 追加一项」（[module.go](../../backend/internal/http/module.go)、[deps.go](../../backend/internal/http/deps.go)） |
 | P2-11 | **已修复** | 吊销检查 + session 校验合并为一次 MGET（`session.Store.CheckAccess`），`Auth` 每请求 1 次 Redis 往返；`Auth` 签名随之简化为 `(issuer, sessions, failOpen, logger)`（[session.go](../../backend/internal/session/session.go#L123-L194)、[auth.go](../../backend/internal/http/middleware/auth.go#L23-L71)） |
 | P2-12 | **未动** | PG [users.sql](https://github.com/xjx1234/Studiory/blob/c287361b01f7d31cf8c837867b0b52fe6dedb824/backend/internal/repo/sqlc/query/users.sql#L57-L70) 仍 `ILIKE '%kw%'`，MySQL [store.go](https://github.com/xjx1234/Studiory/blob/c287361b01f7d31cf8c837867b0b52fe6dedb824/backend/internal/repo/mysql/store.go#L114-L131) 仍 `LIKE '%kw%'`；两边都是 `LIMIT/OFFSET` 深翻页 |
-| P2-13 | **未动** | `oauth.wechat.app_secret` 仍只被读取映射（[config.go](../../backend/internal/config/config.go#L180)），[env-vars.md](../../docs/env-vars.md#L116) 标注“预留”，无代码消费 |
+| P2-13 | **未动** | `oauth.wechat.app_secret` 仍只被读取映射（[config.go](../../backend/internal/config/config.go#L180)），[env-vars.md](../../docs/env-vars.md) 标注“预留”，无代码消费 |
 
 **汇总（第二批时点快照）**：当时已修复 1 / 部分修复 0 / 未动 18，第二批改动只覆盖 P1-2；行内状态随后续批次更新，后续记录见 §7.4 与 §7.6。
 
@@ -56,7 +56,7 @@
 
 | # | 判定 | 说明 |
 |---|------|------|
-| N-1 | **违反既有约定（应修）** | [architecture.md](../../docs/architecture.md#L70) 明确要求“执行 `migrate up` 后，把新文件加入 `backend/sqlc.yaml` 的 schema 列表”，但 `000005` **没有登记**。当前无功能影响（只含数据清洗+表达式索引，不改表结构，`sqlc generate` 不会产出 diff），但同一次提交就漏掉了这条规则，说明该约定目前只靠人记；下次迁移若含列变更会被静默漏检。修复成本 1 行 |
+| N-1 | **违反既有约定（应修）** | [architecture.md](../../docs/architecture.md) 明确要求“执行 `migrate up` 后，把新文件加入 `backend/sqlc.yaml` 的 schema 列表”，但 `000005` **没有登记**。当前无功能影响（只含数据清洗+表达式索引，不改表结构，`sqlc generate` 不会产出 diff），但同一次提交就漏掉了这条规则，说明该约定目前只靠人记；下次迁移若含列变更会被静默漏检。修复成本 1 行 |
 | N-2 | 新引入的口径不一致（低） | `SendCode` 现在接受 `+86 138-0013-8000`（[auth.go](../../backend/internal/http/auth.go#L76-L93)），但 `RegisterReq.Phone` / `LoginReq.Phone` 仍绑 `phone_cn`（[auth.go](../../backend/internal/http/auth.go#L40-L45)、[rules.go](../../backend/pkg/validator/rules.go#L11)）只接受裸 11 位 → 同一个号码“能收码、不能注册/登录”。建议二者取齐：要么绑定前先归一化，要么 send-code 也只收裸号 |
 | N-3 | **已修复** | 手机号历史清洗不再塞进已发布的 000005，而是新增 [000007_identity_canonical_phone](../../backend/migrations/000007_identity_canonical_phone.up.sql)：先做撞号预检（RAISE 带出冲突 phone 与 id），再执行三条幂等 UPDATE；[scripts/check_phone_collisions.sql](../../scripts/check_phone_collisions.sql) 提供只读预检，`Migrations` workflow 用真实 PG 验证「基线建库 + 脏号码 → up 到 HEAD」 |
 | N-4 | 部署说明缺失（低） | `000005` 的 `UPDATE users SET email = lower(btrim(email))` 在历史重复邮箱上会因 `users_email_key` 冲突**刻意中止迁移**（SQL 注释已说明），但 `docs/deploy.md` 没有对应处置说明，滚动发布会表现为“新 Pod 起不来”。建议补一句：先查重、人工合并、再发布 |
@@ -183,7 +183,7 @@
 - 代码里 `cfg.DBDriver == "mysql"` 分支完整存在（[app.go](../../backend/internal/app/app.go#L60-L90)），并有 250 行左右的手写 SQL repo（[store.go](https://github.com/xjx1234/Studiory/blob/c287361b01f7d31cf8c837867b0b52fe6dedb824/backend/internal/repo/mysql/store.go)）与独立的 MySQL 集成测试。
 - 迁移只有一份压缩版 [000001](../../backend/migrations/mysql/000001_init_schema.up.sql)，把 PG 的 000001/000002/000003/000004 合并进去了。下次加业务表时，**必须同时改两套迁移**，而流程、CI 校验、文档都没有约束这件事。
 - `sqlc.yaml` 只声明 `engine: postgresql`（[sqlc.yaml](https://github.com/xjx1234/Studiory/blob/c287361b01f7d31cf8c837867b0b52fe6dedb824/backend/sqlc.yaml)），MySQL 侧是第二份手写 SQL，等于**同一查询维护两遍**，且 MySQL 侧 `List`/`Count` 用 `(?='' OR phone LIKE ?)` 这种写法，PG 侧用 sqlc 参数化，两边索引利用方式也不同。
-- README 第 1 行写"技术栈固定"，[README.md](../../README.md#L21-L31) 只有 PG；但 compose 有 `mysql` profile（[docker-compose.yml](../../docker-compose.yml#L74-L127)），Makefile 有 `DB_DRIVER=mysql` 分支（[Makefile](../../Makefile#L6-L9)），CI 有 MySQL 集成 job（[ci.yml](../../.github/workflows/ci.yml#L120-L122)）。
+- README 第 1 行写"技术栈固定"，[README.md](../../README.md) 只有 PG；但 compose 有 `mysql` profile（[docker-compose.yml](../../docker-compose.yml#L74-L127)），Makefile 有 `DB_DRIVER=mysql` 分支（[Makefile](../../Makefile#L6-L9)），CI 有 MySQL 集成 job（[ci.yml](../../.github/workflows/ci.yml#L120-L122)）。
 
 **影响**：新同学按 README 只会在 PG 上开发；一旦有项目选 MySQL，迁移脚本、索引、时间语义（`DATETIME(6)` vs `TIMESTAMPTZ`）都会靠人肉记忆维护。
 
@@ -272,7 +272,7 @@
 | P2-6 | 配置校验缺 TTL / Redis 超时 / `key_prefix` 约束 | [config.go](../../backend/internal/config/config.go#L220-L328) | 补 `access_ttl > 0`、`refresh_ttl > access_ttl`、`redis.key_prefix` 非空且不含 `:` |
 | P2-7 | 死代码 `postgresReadyCheck` 仅被测试引用 | [app.go](../../backend/internal/app/app.go#L218-L225) | 删除，或改用 `pool.Ping` 直接构造 `ReadyCheck` |
 | P2-8 | `/ready` 串行检查且共享 2s context，DB 卡住时 Redis 根本没被探测 | [health.go](../../backend/internal/http/health.go#L22-L40) | `errgroup.WithContext` 并发 + 每项独立超时；响应体带上每个依赖的结果 |
-| P2-9 | 文档漂移：`frontend/`、`apps/node`、`apps/python` 不存在；示例 migration 编号 `000002` 已被占用 | [architecture.md](../../docs/architecture.md#L218-L233)、[architecture.md](../../docs/architecture.md#L64-L70) | 改成"若需要则创建"的语气并注明当前不存在；示例编号改 `000005_orders` |
+| P2-9 | 文档漂移：`frontend/`、`apps/node`、`apps/python` 不存在；示例 migration 编号 `000002` 已被占用 | [architecture.md](../../docs/architecture.md)、[architecture.md](../../docs/architecture.md) | 改成"若需要则创建"的语气并注明当前不存在；示例编号改 `000005_orders` |
 | P2-10 | `Deps` 是上帝结构体：每加一个模块要改 5 处（Deps 字段、validateDeps、app 装配、router 挂载、docs） | [deps.go](../../backend/internal/http/deps.go)、[router.go](../../backend/internal/http/router.go#L89-L118) | 模块化注册：`type Module interface{ Register(*gin.RouterGroup) }`，`app.New` 收集 `[]Module`，`validateDeps` 退化为启动时逐个 `module.Init()` 报错 |
 | P2-11 | 每个已鉴权请求 2 次 Redis 往返（revoke + session） | [auth.go](../../backend/internal/http/middleware/auth.go#L46-L54) | 用 pipeline/MGET 合并；或把 revoke 时间戳缓存 5–10s（接受极小延迟） |
 | P2-12 | 后台列表 `keyword LIKE '%x%'` 全表扫描，且 `Page` 很大时 OFFSET 深翻 | [mysql store.go](https://github.com/xjx1234/Studiory/blob/c287361b01f7d31cf8c837867b0b52fe6dedb824/backend/internal/repo/mysql/store.go#L109-L133) | 明确列表规模上限；若增长，改成前缀匹配 + 游标分页（`created_at,id`） |

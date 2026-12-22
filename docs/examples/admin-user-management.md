@@ -28,7 +28,7 @@
 
 ### 列表过滤参数
 
-- `keyword`：对 `phone` / `email` / `nickname` 做前后通配模糊匹配（PG `ILIKE`，MySQL 在 ci 排序规则下等价 `LIKE`），为空不过滤
+- `keyword`：对 `phone` / `email` / `nickname` 做前后通配模糊匹配（PG `ILIKE`，MySQL 在 ci 排序规则下等价 `LIKE`），为空不过滤。输入中的 `\`、`%`、`_` 会先转义再拼接（SQL 带显式 `ESCAPE`），因此按字面匹配，不能拿 `%` 当通配符用
 - `status`：`active` / `disabled`，为空不过滤（传非法值返回 `400`）
 - `page` / `page_size`：同统一分页约定（`page` 从 1 开始、上限 10000，`page_size` 1~100；超出上限按上限处理）
 

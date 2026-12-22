@@ -3,6 +3,9 @@
 - 状态：Accepted（2026-12-16，同日修订）
 - 日期：2026-12-16
 - 修订：2026-12-17，NEXT-01 将改密和验证码重置密码纳入同一 outbox。
+- 修订：2026-12-22，补偿器增加单轮超时（默认 30s）与停机等待：`Run` 退出时关闭 `Done()`，
+  `App.Close` 先等待在途轮次（5s 兜底）再关闭 DB/Redis；新增 `Observer` 输出
+  `session_revocation_pending` 与 `session_revocation_reconcile_total{result}`。
 - 相关：[ADR 0003](0003-n8-audit-same-tx.md)、[会话](../session.md)、[架构](../architecture.md)、[Redis 键](../redis-keys.md)、[OpenAPI](../api/openapi.yaml)
 
 ## 背景
@@ -91,7 +94,8 @@
 ### 4. 后台补偿器（`internal/revocation.Compensator`）
 
 - `Run(ctx)`：启动即补偿一次（重启前积压的任务不必再等一个周期），之后每 30s 一轮；
-  由 `App.New` 启动、`App.Close` 取消，保证关闭 DB/Redis 前先停下。
+  每轮有独立超时（默认 30s，可覆写）；由 `App.New` 启动、`App.Close` 取消并等待
+  `Done()`（5s 兜底）后才关闭 DB/Redis。
 - 每轮 `List → RevokeUser(user, boundary) → Delete(user, version)`；
   失败只 `RecordAttempt(user, version, …, next_attempt_at)` 并等下一轮。
 - 单轮上限 100 行；多副本部署时每个副本都会跑，重复吊销因边界固定而幂等。

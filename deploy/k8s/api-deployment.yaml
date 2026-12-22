@@ -47,9 +47,9 @@ spec:
                   matchLabels:
                     app: studiory-api
                 topologyKey: kubernetes.io/hostname
-      # preStop（5s）+ 应用内优雅关闭（main.go 里 shutdown ctx 10s）+ 余量，
-      # 需要 terminationGracePeriodSeconds 覆盖两者之和，否则会被强杀（SIGKILL）。
-      terminationGracePeriodSeconds: 20
+      # preStop（5s）+ HTTP Shutdown（10s）+ 补偿器退出等待（≤5s）+ telemetry flush（≤5s）+ 余量，
+      # terminationGracePeriodSeconds 必须覆盖整条链，否则会被强杀（SIGKILL）。
+      terminationGracePeriodSeconds: 30
       containers:
         - name: api
           # 替换为实际镜像仓库，例如 registry.example.com/studiory-api:v1.0.0

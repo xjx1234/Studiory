@@ -10,7 +10,7 @@
   本表从未逐条登记）。
 - **SQL 片段**：传给 bun 查询构造器的 SQL 字符串（`Where`/`Set`/`Join`/`On`/`Order`/`For`/`Returning`/`Column`）。
   本文件逐条登记，不把方言片段静默计入 0。T2-0 起生产 bunstore 不再使用 `Returning`；
-  `updatedAtExpr`/`likeOp`/`ciEqCond` 返回的片段与 `type:` tag 的 DML 编码由方言实现/审计，单列一节登记。
+  `updatedAtExpr`/`likeOp`/`likeEscapeClause`/`ciEqCond` 返回的片段与 `type:` tag 的 DML 编码由方言实现/审计，单列一节登记。
 - 范围：生产 [`bunstore`](../backend/internal/repo/bunstore)（users + OAuth + Audit + Todos）
   与 test-only upsert 探针。
 - `Set` 的动态参数由 `updateUser`/`updateUserOn` 的调用方提供，下表按**调用方**登记；
@@ -64,7 +64,7 @@ grep -RnE 'CURRENT_TIMESTAMP|ILIKE|lower\(' backend/internal/repo/bunstore/diale
 | 位置 | 片段 | 来源 | MySQL 接入动作 |
 |------|------|------|----------------|
 | `user_repo.go` `GetByEmail` | `lower(email) = lower(?)` | `dialect_pg.go` `ciEqCond`；MySQL：`dialect_mysql.go` | 已实现（T3-2）：返回 `email = ?`——`email` 列是 ci 排序规则（见 [000005_identity_collation.up.sql](../backend/migrations/mysql/000005_identity_collation.up.sql)），不区分大小写且命中唯一索引；不包函数（`lower(col)` 会使唯一索引失效） |
-| `user_repo.go` `applyUserFilters` | `(phone ILIKE ? OR email ILIKE ? OR nickname ILIKE ?)` | `dialect_pg.go` `likeOp`；MySQL：`dialect_mysql.go` | 已实现（T3-2）：返回 `LIKE`；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
+| `user_repo.go` `applyUserFilters` | `(phone ILIKE ? ESCAPE '\' OR email … OR nickname …)` | `dialect_pg.go` `likeOp` + `likeEscapeClause`；MySQL：`dialect_mysql.go` | 已实现（T3-2 / 2026-12-22）：MySQL 返回 `LIKE` 与 `ESCAPE '\\'`（MySQL 字面量里 `'\\'` 才是一个反斜杠，PG 反之）。关键字先由 `likePattern` 转义 `\ % _` 再拼 `%pattern%`，输入的 `%`/`_` 按字面匹配，不再触发全表扫；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
 | （非 SQL 片段）排序规则语义差 | ci 列 `josé@x.com = jose@x.com`、`'a ' = 'a'`；`_bin` 列 `'a ' = 'a'` | MySQL 排序规则 | ci 口径比 PG `lower()` 更宽：**accent-insensitive + PAD SPACE**——`=` 把重音变体视为同一邮箱（唯一索引更严，legacy 既有）、`LIKE` 折叠重音、尾随空格被忽略；`_bin` 列大小写敏感但同样 PAD SPACE（`open_id = ?` 忽略尾随空格）。T3-2 决策保留 ci；conformance 不覆盖，证据 `scripts/spike-mysql.sql` 第 4 节 |
 | （非 SQL 片段）字符串 NUL | `'\x00'` 静默丢弃 | `mysqldialect@v1.3.0` `AppendString` | PG 服务端对 NUL 报错、legacy MySQL 走驱动参数化（二进制协议）原样保留；bun 化后 MySQL 侧自由文本（nickname/avatar 等）含 NUL 会丢字符。仅登记不校验（NUL 非正常输入） |
 | `user_repo.go` `UpdatePasswordIfUnchanged` / `updateUserOn`、`todo_repo.go` `Update` | `CURRENT_TIMESTAMP` | `dialect_pg.go` `updatedAtExpr`；MySQL：`dialect_mysql.go` | 已实现（T3-2）：返回 `CURRENT_TIMESTAMP(6)`，保住列定义的微秒精度 |
@@ -111,7 +111,7 @@ T3-2 已实现 `factory.Open` MySQL 分支的 `verifyMySQLSessionMode`（DB 往�
 | `todo_repo.go` `ListByUserIDPaginated` | `user_id = ?` / `created_at DESC` / `LIMIT ? OFFSET ?` | 排序键仅 `created_at`（不加 id tiebreaker，与 legacy 契约一致）；空集返回空切片；错误不包装 |
 | `todo_repo.go` `GetByIDAndUserID` | `id = ?` / `user_id = ?` / `LIMIT 1` | 经 `wrapErr` → `ErrNotFound` |
 | `todo_repo.go` `Create` | 显式列 `id, user_id, title` | 客户端 UUID；`created_at`/`updated_at` 不进 INSERT（库默认）；Exec 后按 `id + user_id` 回查（带租户守卫，镜像 legacy MySQL） |
-| `todo_repo.go` `Update` | `title = ?` / `done = ?` / `updated_at = ...`（方言表达式） / `id = ?` / `user_id = ?` | Exec 后回查；no-op 更新返回行，不用 `RowsAffected` 判存在 |
+| `todo_repo.go` `Update` | `title = ?` / `done = ?`（按非 nil 动态拼接）/ `updated_at = ...`（方言表达式） / `id = ?` / `user_id = ?` | PATCH 语义：只 SET 请求体中提供的列，两列都未提供时仅推进 `updated_at`；Exec 后回查；no-op 更新返回行，不用 `RowsAffected` 判存在 |
 | `todo_repo.go` `Delete` | `id = ?` / `user_id = ?` | `RowsAffected == 0` → `ErrNotFound`（legacy PG 是 `RETURNING id`） |
 
 写入后果（与 users 节同类，但重试语义不同）：CREATE 回查失败后调用方重试会生成新的

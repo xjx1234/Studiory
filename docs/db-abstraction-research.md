@@ -67,7 +67,7 @@
 | sqlc | `*sqlcgen.Queries` | `Queries.WithTx(tx)` | ⚠️ `DBTX` 由 `sql_package` 决定（`pgx/v5` 与 `database/sql` 不通用） | ⚠️ |
 | jet / go-cloud / Dapr | — | — | ❌ | — |
 
-依据：bun 的 `IDB` 与 `RunInTx`（[pkg.go.dev/uptrace/bun](https://pkg.go.dev/github.com/uptrace/bun)）；go-zero `SqlConn`/`TransactCtx`（[pkg.go.dev/.../stores/sqlx](https://pkg.go.dev/github.com/zeromicro/go-zero/core/stores/sqlx)）；upper/db `Session` 与 `sess.SQL()`（[upper.io/v4](https://upper.io/v4/getting-started/)）；sqlc `sql_package` 配置项（[docs.sqlc.dev config](https://docs.sqlc.dev/en/stable/reference/config.html)）。
+依据：bun 的 `IDB` 与 `RunInTx`（[pkg.go.dev/uptrace/bun](https://pkg.go.dev/github.com/uptrace/bun)）；go-zero `SqlConn`/`TransactCtx`（[pkg.go.dev/.../stores/sqlx](https://pkg.go.dev/github.com/zeromicro/go-zero/core/stores/sqlx)）；upper/db `Session` 与 `sess.SQL()`（[GitHub upper/db](https://github.com/upper/db)）；sqlc `sql_package` 配置项（[docs.sqlc.dev config](https://docs.sqlc.dev/en/stable/reference/config.html)）。
 
 ### 4.2 方言适配的真实边界
 
@@ -86,7 +86,7 @@
 
 **ent 的 upsert 也自动翻译**（`OnConflict` 生成 `ON CONFLICT` 或 `ON DUPLICATE KEY`）。来源：[ent CRUD](https://entgo.io/docs/crud/)、[ent Upsert API](https://entgo.io/blog/2021/08/05/announcing-upsert-api/)。
 
-> 对本仓库的直接含义：现有 `Create` 采用"INSERT 后按 ID 回查"的写法（[store.go](../backend/internal/repo/mysql/store.go#L81-L91)），这本身就是跨库最稳的模式——不依赖 RETURNING。迁移到 bun/GORM 时应保留该模式，而不是改用 `Returning`。
+> 对本仓库的直接含义：现有 `Create` 采用"INSERT 后按 ID 回查"的写法（当时实现 `repo/mysql/store.go`，已随迁移删除；现行 [bunstore](../backend/internal/repo/bunstore/user_repo.go) 同样如此），这本身就是跨库最稳的模式——不依赖 RETURNING。迁移到 bun/GORM 时应保留该模式，而不是改用 `Returning`。
 
 ### 4.3 错误归一
 
@@ -191,7 +191,7 @@ Stars 与许可取自各仓库 GitHub API（2026-12-01 读取）；go-cloud 的�
 
 - `db.Session` 统一 `Exec/Query/QueryRow`，`sess.SQL()` 提供 builder，`sess.Tx(fn)` 事务，适配器覆盖 PG/MySQL/SQLite/Cockroach/MSSQL/Mongo → 第 1、2 条成立。
 - 但**没有统一 upsert、没有 RETURNING 抽象、没有版本化迁移**，错误也只有 `ErrNoMoreRows`。
-- 依据：[upper.io v4 Getting Started](https://upper.io/v4/getting-started/)、[GitHub upper/db](https://github.com/upper/db)。
+- 依据：[GitHub upper/db](https://github.com/upper/db)（原 upper.io 文档站已失效）。
 
 ### go-cloud —— 不是数据访问层
 
@@ -239,8 +239,8 @@ Stars 与许可取自各仓库 GitHub API（2026-12-01 读取）；go-cloud 的�
 | 项 | 事实 |
 |---|---|
 | 仓储入口 | `repo.Storage` 接口已存在，含 `Users/OAuth/Todos/Audit/Ping/Close` + `WithUserOAuthTx`（[store.go](../backend/internal/repo/store.go)、[tx.go](../backend/internal/repo/tx.go)） |
-| PG 实现 | 约 520 行（`pg/` 目录），依赖 `sqlcgen.Queries`（[pg/store.go](../backend/internal/repo/pg/store.go)） |
-| MySQL 实现 | 300 行单文件，手写 `?` 占位符、`CURRENT_TIMESTAMP(6)`、派生表绕 MySQL 1093、1062 错误映射（[mysql/store.go](../backend/internal/repo/mysql/store.go)） |
+| PG 实现 | 约 520 行（`pg/` 目录），依赖 `sqlcgen.Queries`（`repo/pg/store.go`，迁移后已删除） |
+| MySQL 实现 | 300 行单文件，手写 `?` 占位符、`CURRENT_TIMESTAMP(6)`、派生表绕 MySQL 1093、1062 错误映射（`repo/mysql/store.go`，迁移后已删除） |
 | sqlc 资产 | 4 个查询文件（157 行）、6 个生成文件（754 行）、`sqlc.yaml` 列了 7 个 schema 文件 |
 | 迁移 | PG 7 个版本；MySQL 3 个版本（压缩快照起点，对齐 PG 终态） |
 | 错误 | 仅 `ErrNotFound` / `ErrAlreadyExists` / `ErrLastAdmin`（[errors.go](../backend/internal/repo/errors.go)） |
@@ -308,7 +308,7 @@ handler → service → repo.Storage（不变）
 - GORM：[Error Handling](https://gorm.io/docs/error_handling.html) · [Migration](https://gorm.io/docs/migration.html) · [Create](https://gorm.io/docs/create.html) · [Update](https://gorm.io/docs/update.html) · [GitHub](https://github.com/go-gorm/gorm)
 - sqlc：[Config reference](https://docs.sqlc.dev/en/stable/reference/config.html) · [Language support](https://docs.sqlc.dev/en/v1.28.0/reference/language-support.html) · [GitHub](https://github.com/sqlc-dev/sqlc)
 - jet：[pkg.go.dev](https://pkg.go.dev/github.com/go-jet/jet/v2) · [jet/mysql](https://pkg.go.dev/github.com/go-jet/jet/v2/mysql) · [GitHub](https://github.com/go-jet/jet)
-- upper/db：[Getting Started](https://upper.io/v4/getting-started/) · [GitHub](https://github.com/upper/db)
+- upper/db：[GitHub](https://github.com/upper/db)（原 Getting Started 站点已 404）
 - go-cloud：[README / Project status](https://github.com/google/go-cloud) · [pkg.go.dev](https://pkg.go.dev/gocloud.dev)
 - Dapr：[State management](https://docs.dapr.io/developing-applications/building-blocks/state-management/_print/) · [Microsoft Learn](https://learn.microsoft.com/EN-US/dotnet/architecture/dapr-for-net-developers/state-management) · [GitHub](https://github.com/dapr/dapr)
 - go-zero：[stores/sqlx](https://pkg.go.dev/github.com/zeromicro/go-zero/core/stores/sqlx) · [stores/sqlc](https://pkg.go.dev/github.com/zeromicro/go-zero/core/stores/sqlc) · [GitHub](https://github.com/zeromicro/go-zero)

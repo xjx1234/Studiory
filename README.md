@@ -166,8 +166,9 @@ MySQL 已知限制：
 ## 常用业务 API
 
 - `GET /api/v1/user/profile`：获取当前登录用户资料
-- `PATCH /api/v1/user/profile`：更新当前登录用户资料
+- `PATCH /api/v1/user/profile`：更新当前登录用户资料（PATCH 语义：省略字段保留原值，显式空串用于清空）
 - `GET /api/v1/user/todos?page=&page_size=`：待办列表（分页）
+- `PATCH /api/v1/user/todos/:id`：部分更新待办（只改请求体中出现的字段，`done` 可显式置 `false`）
 - `POST /api/v1/auth/login`（`grant_type=oauth`）：第三方登录，见 [docs/oauth.md](docs/oauth.md)
 - `POST /api/v1/auth/reset-password`：凭一次性验证码重置密码（密码与吊销任务同事务提交，返回 `sessions_revoked` 表示吊销是否已完成）
 

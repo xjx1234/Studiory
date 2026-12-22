@@ -6,6 +6,10 @@
 >
 > 实施状态：2026-12-03 起按 [ADR 0001](adr/0001-bun-step2-slice.md) 执行；PG 装配已演进为
 > bun 主池 + legacy 小池。本文“现状基线”保留评估时点，不再代表当前代码。
+>
+> 现状基线已过期（2026-12-22）：文中 `repo/mysql`、`repo/sqlc`、`backend/sqlc.yaml` 已随 bun
+> 迁移删除，相关链接改为纯路径记录；当前实现见 [bunstore](../backend/internal/repo/bunstore) 与
+> [ADR 0002](adr/0002-bun-step3-4-boundaries.md)。
 
 ## 0. 结论
 
@@ -28,11 +32,11 @@
 
 现状基线（与选型直接相关）：
 
-- sqlc 仅为 PostgreSQL 生成，`sql_package: pgx/v5`（[sqlc.yaml](../backend/sqlc.yaml#L3-L23)）。
-- 生成的 `DBTX` 是 pgx 原生签名：`Exec(...) (pgconn.CommandTag, error)`、`Query(...) (pgx.Rows, error)`、`QueryRow(...) pgx.Row`（[db.go](../backend/internal/repo/sqlc/gen/db.go#L14-L18)）。
+- sqlc 仅为 PostgreSQL 生成，`sql_package: pgx/v5`（`backend/sqlc.yaml`，迁移后已删除）。
+- 生成的 `DBTX` 是 pgx 原生签名：`Exec(...) (pgconn.CommandTag, error)`、`Query(...) (pgx.Rows, error)`、`QueryRow(...) pgx.Row`（`repo/sqlc/gen/db.go`，迁移后已删除）。
 - 装配层按 `cfg.DBDriver` 二选一：PG 走 `pgxpool`，MySQL 走 `*sql.DB`（[app.go](../backend/internal/app/app.go#L60-L90)）。
 - 配置校验目前只允许 `postgres`、`mysql`（[config.go](../backend/internal/config/config.go#L265-L272)）。
-- MySQL 仓储已是 `database/sql` + 手写 `?` 占位符（[store.go](../backend/internal/repo/mysql/store.go#L16-L47)）；Redis 使用 go-redis v9（[redis.go](../backend/internal/store/redis.go#L19-L52)）。
+- MySQL 仓储已是 `database/sql` + 手写 `?` 占位符（`repo/mysql/store.go`，迁移后已删除）；Redis 使用 go-redis v9（[redis.go](../backend/internal/store/redis.go#L19-L52)）。
 - 应用层契约 `repo.Storage` 不依赖具体驱动（[store.go](../backend/internal/repo/store.go#L5-L13)、[tx.go](../backend/internal/repo/tx.go#L5-L9)），这是低改造量的基础。
 
 ## 2. 关系型：bun vs upper/db
@@ -158,7 +162,7 @@ config
 2. **扩展配置**：`internal/config/config.go` 的 `Validate` 放开 `sqlite` 等 driver，`buildDatabaseURL` 增加对应分支；`database.driver` 保持唯一入口，不新增并行配置键。
 3. **装配切换**：`internal/app/app.go` 用 `OpenSQL` 替换当前 PG/MySQL 二选一分支；`repo.Storage` 不变。PG 指标如仍用 `pgxpool` collector，可先保留旧路径；新路径用 `NewSQLDBCollector(bunDB.DB)`。
 4. **sqlc 双目标**：`backend/sqlc.yaml` 保留现有 `pgx/v5` 块不动，新增一个 `sql_package: database/sql` 的块（如 `package: sqlcstd`、`out: internal/repo/sqlc/std`），供新模块使用。新模块在事务内用 `sqlcstd.New(tx)`，其中 `tx` 是 `bun.Tx`，直接满足 `DBTX`。
-5. **先迁 MySQL（可选但收益快）**：现有 MySQL 仓储只依赖 `ExecContext/QueryContext/QueryRowContext`（[store.go](../backend/internal/repo/mysql/store.go#L21-L27)），`*bun.DB` 已实现该接口。把 `NewStore` 的参数类型从 `*sql.DB` 放宽为现有 `executor` 接口（或直接收 `*bun.DB`），传入 `bunDB`，SQL 基本不动，用来验证多驱动配置。
+5. **先迁 MySQL（可选但收益快）**：现有 MySQL 仓储只依赖 `ExecContext/QueryContext/QueryRowContext`（`repo/mysql/store.go`，迁移后已删除），`*bun.DB` 已实现该接口。把 `NewStore` 的参数类型从 `*sql.DB` 放宽为现有 `executor` 接口（或直接收 `*bun.DB`），传入 `bunDB`，SQL 基本不动，用来验证多驱动配置。
 6. **测试**：把现有 PG/MySQL 集成测试按 `DB_DRIVER` 参数化；新增一个「配置 → OpenSQL → 基础 CRUD → Close」的 smoke test。
 
 > 不在第一步做的事：不重写 `repo/pg` 的 pgtype 转换、不删除 sqlc、不引入 `bun/migrate`（继续用 golang-migrate）。这些留到「确实需要单一句柄/单一事务」时再做。
@@ -188,7 +192,7 @@ config
 - upper/db：[GitHub](https://github.com/upper/db) · [pkg.go.dev v4.10.0](https://pkg.go.dev/github.com/upper/db/v4) · `Session`/`Driver()` 源码（`internal/sqladapter/session.go`）
 - gokv：[GitHub](https://github.com/philippgille/gokv) · [pkg.go.dev](https://pkg.go.dev/github.com/philippgille/gokv) · [v0.7.0 Release](https://github.com/philippgille/gokv/releases/tag/release/v0.7.0) · Redis/LevelDB 实现源码
 - goleveldb：[GitHub](https://github.com/syndtr/goleveldb)
-- 仓库现状：[sqlc.yaml](../backend/sqlc.yaml) · [sqlcgen/db.go](../backend/internal/repo/sqlc/gen/db.go) · [app.go](../backend/internal/app/app.go) · [config.go](../backend/internal/config/config.go) · [mysql/store.go](../backend/internal/repo/mysql/store.go) · [store/redis.go](../backend/internal/store/redis.go)
+- 仓库现状：[app.go](../backend/internal/app/app.go) · [config.go](../backend/internal/config/config.go) · [store/redis.go](../backend/internal/store/redis.go)（评估时点的 `sqlc.yaml`、`sqlcgen/db.go`、`mysql/store.go` 已随迁移删除）
 - 相关长文：[db-abstraction-research.md](./db-abstraction-research.md)
 
 > 社区数据为 2026-12-01/02 读取的仓库元数据；stars、issue 数会随时间变化，选型结论主要依据维护趋势与接口能力，而非单点数字。

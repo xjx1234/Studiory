@@ -461,9 +461,12 @@ lifecycle:
       command: ["sh", "-c", "sleep 5"]
 ```
 
-时间线：`preStop`（5s，只 sleep 不处理业务）→ kubelet 发 SIGTERM → 应用内优雅关闭（`main.go` 里 shutdown ctx 10s）。
-`terminationGracePeriodSeconds` 必须覆盖这两段时间之和，否则会在关闭完成前被 kubelet 强杀（SIGKILL），
-所以清单里设为 `20`（5 + 10 + 余量）。若调整了 shutdown 超时或 preStop 时长，记得同步调整这个值。
+时间线：`preStop`（5s，只 sleep 不处理业务）→ kubelet 发 SIGTERM → 应用内优雅关闭：
+HTTP `Shutdown`（`main.go` 里 shutdown ctx 10s）→ `App.Close` 先等补偿循环退出（≤5s 兜底）
+→ telemetry flush（≤5s）→ 关 DB/Redis。
+`terminationGracePeriodSeconds` 必须覆盖这整条链，否则会在关闭完成前被 kubelet 强杀（SIGKILL），
+所以清单里设为 `30`（5 + 10 + 5 + 5 + 余量）。若调整了 shutdown 超时、补偿等待或 preStop 时长，
+记得同步调整这个值。
 
 ### 反亲和（podAntiAffinity）与 PodDisruptionBudget
 
