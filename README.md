@@ -2,18 +2,21 @@
 
 一套可复用的 Go 后端 API 脚手架：统一 HTTP API 入口，技术栈固定，**不包含具体业务**，新项目克隆后按模块扩展即可。
 
+升级已有项目时，先查看[变更记录与升级提示](CHANGELOG.md)。
+
 ## 顶层结构
 
 ```text
 .
 ├── backend/          # Golang 后端（统一 API，独立部署）
 │   ├── config/       # 分层 YAML 配置
-│   ├── migrations/   # PostgreSQL 迁移
+│   ├── migrations/   # PostgreSQL 迁移，mysql/ 子目录存放 MySQL 迁移
 │   ├── internal/     # 业务实现（分层见 docs/architecture.md）
 │   ├── pkg/          # 可复用公共库
 │   └── main.go
 ├── docs/             # 架构说明、Redis 键规范、部署、示例 API 等
 ├── deploy/k8s/       # Kubernetes 示例清单（Deployment、Service、ConfigMap、Ingress、PDB、ServiceMonitor、迁移 Job）
+├── CHANGELOG.md      # 未发布改动与版本记录
 ├── docker-compose.yml
 └── Makefile
 ```
@@ -128,6 +131,7 @@ curl http://localhost:8080/api/v1/user/profile \
 
 ```bash
 make test        # go test ./...
+make docs-check  # 离线检查 Markdown 链接、锚点和本机路径（Git + Python 3.9+）
 make test-e2e    # HTTP、吊销补偿与进程验收（需 Docker：PostgreSQL + Redis）
 E2E_DB_DRIVER=mysql make test-e2e  # 同一套用例切换到 MySQL + Redis
 make build       # 构建后端

@@ -1,0 +1,35 @@
+# 变更记录
+
+面向使用脚手架的开发者和部署人员，记录需要关注的行为变化与升级步骤。首次整理以 `migrations-baseline-20261126` 之后的主要变更为范围；该标签只标记数据库迁移基线，不是应用发布版本。
+
+## 未发布（Unreleased）
+
+### 升级前必读
+
+1. **先迁移数据库，再部署 API。** PostgreSQL 和 MySQL 维护独立的版本序列。存量库先按[迁移前置检查](docs/deploy.md#阻塞性迁移的前置检查)处理手机号、邮箱归一化冲突，再运行对应的迁移。会话吊销补偿依赖 [PostgreSQL 000009](backend/migrations/000009_pending_session_revocations.up.sql) 或 [MySQL 000006](backend/migrations/mysql/000006_pending_session_revocations.up.sql) 创建的表。
+2. **核对生产配置。** 密码注册要求验证码；生产环境默认在 Redis 限流存储初始化失败时终止启动。请检查 [生产环境必改清单](docs/env-vars.md#生产环境必改清单)，并确认验证码渠道已配置。
+3. **切换 JWT 密钥前先部署验签配置。** 从单密钥首次轮换时保留 `default`，所有副本加载新旧密钥后再切换签发。`JWT_SECRET` 在密钥环模式下只兼容无 `kid` 历史令牌，详见 [JWT 滚动轮换](docs/env-vars.md#jwt-滚动轮换)。
+4. **Kubernetes 发布流程有变。** SQL 不再挂载到迁移 ConfigMap。用同一提交构建 API 和迁移镜像，每次发布创建独立 Job，成功后才更新 API。旧 Secret 中的非敏感开关应迁到 ConfigMap，见[部署手册](docs/deploy.md#迁移与发布约束)。
+
+### 新增
+
+- 新增 `POST /api/v1/auth/reset-password`，支持通过手机或邮箱验证码重置密码。改密及重置成功时，`sessions_revoked=false` 表示旧会话吊销待补偿，不需要再次提交密码。见 [API 契约](docs/api/openapi.yaml)。
+- 增加 [OpenTelemetry 追踪](docs/tracing.md)，可关联 HTTP、数据库、Redis 和 OAuth 外呼；默认关闭。
+- 新增 `make new-module NAME=order` 生成业务模块、迁移、契约与测试，见[新增业务模块](docs/architecture.md#新增业务模块标准步骤)。
+
+### 行为变化与修复
+
+- PostgreSQL 和 MySQL 统一使用 bun 仓储，移除旧 sqlc 和手写 MySQL 实现。双引擎分别执行迁移回放与结构漂移检查，见[数据库支持范围](README.md#选择数据库db_driver)。
+- 管理员角色和状态变更与审计记录同事务提交；改密、重置密码及权限变更在数据库中登记吊销任务。Redis 写入失败后可重试，重启时会扫描待办，且不会误删变更后的新会话。见[吊销补偿设计](docs/adr/0006-session-revocation-outbox.md)。
+- Refresh Token 严格单次使用。客户端应串行刷新，并发重复使用同一令牌会吊销该会话。验证码默认连续输错 3 次后失效。见[会话说明](docs/session.md)和[验证码说明](docs/code-sender.md)。
+- 公开路由、用户路由和敏感认证路由分别挂载限流器，新增鉴权路由无需修改路径前缀列表。
+- 用户资料及 Todo 的 PATCH 只更新显式提交的字段。头像可用空字符串清空，非空时只接受带主机名的 HTTPS 地址。
+- [OAuth](docs/oauth.md) 外呼错误和追踪信息脱敏；Apple 登录校验受众及过期时间，区分 JWKS 上游故障与无效令牌，并对刷新失败进行指数退避。移除未使用的 `OAUTH_WECHAT_APP_SECRET`。
+- [Seed 初始管理员](docs/deploy.md#初始化管理员)使用与注册一致的密码规则和 bcrypt 成本，重复执行不覆盖已有管理员密码。
+
+### 测试与维护
+
+- 双数据库 E2E 增加多副本吊销补偿、JWT 滚动轮换、Seed CLI 和 Unix 下的 SIGTERM 优雅停机验收。
+- 新增 `make docs-check`，在 CI 中离线检查 Markdown 仓库内链接、标题锚点、源码行号和本机路径。
+
+<!-- 发布时将上述条目移至新的「## 版本号 - YYYY-MM-DD」下，保留未发布区。新版本在前，使用实际发布日。 -->

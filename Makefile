@@ -12,7 +12,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X backend/internal/buildinfo.Version=$(VERSION) -X backend/internal/buildinfo.Commit=$(COMMIT) -X backend/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
-.PHONY: help setup up down logs run build test cover test-integration test-e2e lint vuln openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
+.PHONY: help setup up down logs run build test cover test-integration test-e2e lint vuln docs-check openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
 
 help:
 	@echo "Available targets:"
@@ -27,6 +27,7 @@ help:
 	@echo "  make schema-drift  Check migrations vs declarative schema (needs atlas)"
 	@echo "  make schema-gen NAME=<slug>  Generate next migration from declarative schema"
 	@echo "  make openapi-check Verify OpenAPI spec and router contract"
+	@echo "  make docs-check    Check Markdown links, anchors and local paths (Python 3.9+)"
 	@echo "  make seed          Init admin user (set SEED_ADMIN_* env vars)"
 	@echo "  make run           Run backend"
 	@echo "  make build         Build backend"
@@ -85,6 +86,10 @@ schema-drift:
 
 schema-gen:
 	DB_DRIVER=$(DB_DRIVER) NAME=$(NAME) bash scripts/atlas-gen.sh
+
+docs-check:
+	python3 -B -m unittest discover -s scripts -p 'test_check_docs.py'
+	python3 -B scripts/check_docs.py
 
 openapi-check:
 	cd $(BACKEND_DIR) && go test -run 'Test(OpenAPI|LoadDocument)' ./internal/openapi/... ./internal/http/...

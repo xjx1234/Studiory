@@ -28,6 +28,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Check Markdown links and local paths (offline)
+        run: make docs-check
+
       - name: Setup Go
         uses: actions/setup-go@v7
         with:

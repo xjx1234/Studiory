@@ -832,7 +832,7 @@ func TestLogin_AccountLocked(t *testing.T) {
 
 ```yaml
 jobs:
-  lint:          # golangci-lint v2.15.0（含 depguard 分层规则；需随 go1.26 构建）
+  lint:          # make docs-check + golangci-lint v2.15.0（含 depguard 分层规则；需随 go1.26 构建）
   vuln:          # govulncheck 依赖漏洞扫描
   integration:   # PG/MySQL conformance、repo factory、dbparity、app 启动链、E2E(PG)
   backend:       # OpenAPI 契约 + go test -race + coverage + build
@@ -842,7 +842,7 @@ jobs:
 
 六个 Job 互不依赖，**并行执行**，任何一个失败即整体失败。另有 `Migrations` workflow 按路径触发，负责迁移回放、升级路径与声明式 schema 漂移检查（见 §8.1）。
 
-每个 Job 在 Setup Go 之后都会跑一次 `.github/scripts/check-go-toolchain.sh`：
+使用 Setup Go 的 Job 都会在它之后跑一次 `.github/scripts/check-go-toolchain.sh`：
 `actions/setup-go` v6 起会无条件 `export GOTOOLCHAIN=local`（只跑 runner 装的那份 Go），
 这会让 workflow 级 `GOTOOLCHAIN=go<补丁>+auto` 的「不低于该补丁版」保证失效——而且实测
 Setup Go 之后连 `${{ env.GOTOOLCHAIN }}` 都取到 `local`，workflow 级 `env` 已被 `GITHUB_ENV` 盖掉。
