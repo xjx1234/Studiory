@@ -8,18 +8,45 @@ REAL_KUBECTL=$(command -v kubectl)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+render() {
+  kubectl patch --local -f "$1" --type=merge -p '{}' -o json
+}
+
+render deploy/k8s/network-policy.yaml > "$work/policies.json"
 for component in api migrate; do
   file=deploy/k8s/api-deployment.yaml
   if [[ $component == migrate ]]; then file=deploy/k8s/migrate-job.yaml; fi
-  kubectl patch --local -f "$file" --type=merge -p '{}' -o json |
-    jq -e '.spec.template.spec |
+  render "$file" > "$work/$component.json"
+  # 策略匹配 Pod 模板，而不是 Deployment / Job 自身的 metadata.labels。
+  jq -e --slurpfile policies "$work/policies.json" --arg name "studiory-$component-netpol" '
+    .spec.template.metadata.labels as $labels |
+    [$policies[] | select(.metadata.name == $name) | .spec.podSelector.matchLabels] as $selectors |
+    ($selectors | length) == 1 and ($selectors[0] | length) > 0 and
+    all($selectors[0] | to_entries[]; $labels[.key] == .value)' "$work/$component.json" >/dev/null || {
+      echo "$component NetworkPolicy 与 Pod 标签不匹配" >&2
+      exit 1
+    }
+  jq -e '.spec.template.spec |
       .automountServiceAccountToken == false and
       .securityContext.runAsNonRoot == true and .securityContext.runAsUser > 0 and
       .securityContext.seccompProfile.type == "RuntimeDefault" and
       all(.containers[].securityContext;
         .allowPrivilegeEscalation == false and .readOnlyRootFilesystem == true and
-        .capabilities.drop == ["ALL"])' >/dev/null
+        .capabilities.drop == ["ALL"])' "$work/$component.json" >/dev/null
 done
+
+# 用测试值演练首次轮换，避免示例误删 default 或提前改用新密钥签发。
+sed -E 's/^  # (JWT_(ACTIVE_KID|KEYS):)/  \1/; s/<原密钥>/old-test-key-material-for-ci-only/g; s/<新密钥>/new-test-key-material-for-ci-only/g' deploy/k8s/secret.example.yaml |
+  render - > "$work/secret.json"
+render deploy/k8s/configmap.yaml | jq -e --slurpfile api "$work/api.json" --slurpfile secret "$work/secret.json" '
+  $secret[0].stringData as $s |
+  ((.data | keys) + ($s | keys) + [$api[0].spec.template.spec.containers[].env[].name]) as $names |
+  ($names | length) == ($names | unique | length) and
+  $s.JWT_ACTIVE_KID == "default" and
+  ($s.JWT_KEYS | split(",") | sort) == ["default=" + $s.JWT_SECRET, "k2=new-test-key-material-for-ci-only"]' >/dev/null || {
+    echo 'K8s 环境变量重复或 JWT 首次轮换模板与单密钥不兼容' >&2
+    exit 1
+  }
 
 cat > "$work/kubectl" <<'MOCK'
 #!/usr/bin/env bash
@@ -34,6 +61,7 @@ case "$1" in
       .kind == "Job" and .metadata.name == null and .metadata.generateName == "studiory-migrate-" and
       (.spec.template.spec | .volumes == null and
         (.containers[0] | .image == $image and .envFrom == null and
+          all(.resources.requests, .resources.limits; .cpu != null and .memory != null) and
           [.env[].name] == ["DATABASE_URL"] and .env[0].valueFrom.secretKeyRef.key == "DATABASE_URL"))' >/dev/null
     echo "job.batch/studiory-migrate-$RELEASE" ;;
   get)
@@ -62,4 +90,4 @@ for condition in Failed Pending; do
     grep -q '等待 job.batch/studiory-migrate-third 超时' "$work/result"
   fi
 done
-echo 'Kubernetes 安全配置、连续发布、失败和超时检查通过'
+echo 'Kubernetes 网络策略、配置分离、JWT 轮换、安全配置、连续发布、失败和超时检查通过'

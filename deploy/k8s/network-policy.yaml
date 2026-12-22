@@ -1,0 +1,85 @@
+# NetworkPolicy 示例：收窄 API 与迁移 Job 的东西向/南北向网络访问（需要 CNI 支持 NetworkPolicy，如 Calico/Cilium）。
+#
+# 默认仅按端口过滤：未指定 from 的入站规则允许任意来源，未指定 to 的出站规则允许任意目的地址。
+# 请在创建迁移 Job 前应用，并按实际集群拓扑调整：
+#   - 若 Ingress Controller / Prometheus 在特定命名空间，请取消对应 namespaceSelector 注释并收窄来源；
+#   - 若使用 MySQL（3306）或托管数据库/Redis 的集群外 IP，按实际端口或 ipBlock 调整 Egress；
+#   - 443 适用于 OAuth 和 HTTPS OTLP；SMTP 和 4318 的可选规则见下方，默认不放行。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: studiory-api-netpol
+spec:
+  podSelector:
+    matchLabels:
+      app: studiory-api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+      # 生产建议收窄到 Ingress Controller 与监控采集来源，例如：
+      # from:
+      #   - namespaceSelector:
+      #       matchLabels:
+      #         kubernetes.io/metadata.name: ingress-nginx
+      #   - namespaceSelector:
+      #       matchLabels:
+      #         kubernetes.io/metadata.name: monitoring
+  egress:
+    # DNS 解析（kube-dns / CoreDNS）
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # PostgreSQL / Redis（若使用 MySQL，请增加或替换为 3306）
+    - ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
+    # 公网 OAuth 校验（api.weixin.qq.com / appleid.apple.com / oauth2.googleapis.com）及 HTTPS OTLP
+    - ports:
+        - protocol: TCP
+          port: 443
+    # 可选：启用 SMTP 后按 SMTP_PORT 放行，建议加 to 限定邮件中继地址。
+    # - ports:
+    #     - protocol: TCP
+    #       port: 587 # 内置 SMTP Provider 使用 STARTTLS
+    #     - protocol: TCP
+    #       port: 465 # 仅适用于另行接入的隐式 TLS 客户端，勿同时默认开放
+    # 可选：使用 ConfigMap 中的 OTLP/HTTP 示例时，按实际 Collector 命名空间和端口调整。
+    # - to:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: observability
+    #   ports:
+    #     - protocol: TCP
+    #       port: 4318
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: studiory-migrate-netpol
+spec:
+  podSelector:
+    matchLabels:
+      app: studiory-migrate
+  policyTypes:
+    - Ingress
+    - Egress
+  # 迁移 Job 不接收任何入站连接
+  ingress: []
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 数据库直连（PostgreSQL 5432；若使用 MySQL 改为 3306）
+    - ports:
+        - protocol: TCP
+          port: 5432

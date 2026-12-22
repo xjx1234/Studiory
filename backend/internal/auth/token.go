@@ -146,10 +146,6 @@ func (t *TokenIssuer) ParseRefreshToken(tokenStr string) (*Claims, error) {
 	return t.parseToken(tokenStr, "refresh")
 }
 
-func signToken(userID, role, sessionID, tokenType string, ttl time.Duration, secret []byte) (string, error) {
-	return signTokenWithKID(userID, role, sessionID, tokenType, ttl, DefaultKeyID, secret)
-}
-
 func signTokenWithKID(userID, role, sessionID, tokenType string, ttl time.Duration, kid string, secret []byte) (string, error) {
 	now := time.Now()
 	claims := &Claims{

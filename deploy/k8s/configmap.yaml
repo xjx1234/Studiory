@@ -2,7 +2,8 @@
 #
 # Deployment 通过 envFrom.secretRef + envFrom.configMapRef 组合加载：
 #   - secret.example.yaml → DATABASE_URL / REDIS_URL / JWT_SECRET 等
-#   - 本文件               → APP_ENV / LOG_FORMAT / CORS 等
+#   - 本文件               → LOG_FORMAT / CORS / 限流等
+# APP_ENV 和 SERVER_ADDR 由 api-deployment.yaml 显式设置，不要在这里重复定义。
 #
 # 应用：
 #   kubectl apply -f deploy/k8s/configmap.yaml
@@ -11,14 +12,12 @@ kind: ConfigMap
 metadata:
   name: studiory-api-config
 data:
-  APP_ENV: "production"
-  SERVER_ADDR: ":8080"
-
   # 日志
   LOG_LEVEL: "info"
   LOG_FORMAT: "json"
 
   # Auth
+  AUTH_MOCK_CODE_ENABLED: "false"
   AUTH_MULTI_DEVICE_ENABLED: "true"
   # 密码注册必须先通过一次性验证码（证明持有该手机号/邮箱）。生产环境必须为 true：
   # 关掉后任何人都能抢注别人的号码，且 /register 退化成账号存在性查询接口。

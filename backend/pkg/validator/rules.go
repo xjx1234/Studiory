@@ -59,15 +59,19 @@ func registerPhoneCN(v *validator.Validate, zhTrans, enTrans ut.Translator) {
 	)
 }
 
-// strong_password 校验密码：8 ≤ 长度 ≤ 72 字节，至少含一个字母和一个数字。
+// IsStrongPassword 是 HTTP strong_password 和管理员 Seed 共用的密码规则：
+// 8–72 字节，至少含一个英文字母和一个数字。无需初始化 Gin 校验器。
 //
 // 上限 72 来自 bcrypt：x/crypto/bcrypt 对超过 72 字节的密码直接返回
 // ErrPasswordTooLong，若不在此拦截，注册/改密会变成 500。这里按字节计数
 // （len 而非 utf8.RuneCountInString），与 bcrypt 的实际限制保持一致。
+func IsStrongPassword(s string) bool {
+	return len(s) >= 8 && len(s) <= maxPasswordBytes && rePasswordSafe.MatchString(s) && rePasswordNum.MatchString(s)
+}
+
 func registerPassword(v *validator.Validate, zhTrans, enTrans ut.Translator) {
 	_ = v.RegisterValidation("strong_password", func(fl validator.FieldLevel) bool {
-		s := fl.Field().String()
-		return len(s) >= 8 && len(s) <= maxPasswordBytes && rePasswordSafe.MatchString(s) && rePasswordNum.MatchString(s)
+		return IsStrongPassword(fl.Field().String())
 	})
 
 	_ = v.RegisterTranslation("strong_password", zhTrans,

@@ -31,7 +31,7 @@ import (
 // 为什么不能直接 SET：不同任务（旧版本落后于新版本）可能乱序到达；用较旧的时间戳
 // 覆盖较新的值，会让已经失效的 token 重新通过 iat 比较（iat > 旧边界）。
 // 取大值保证边界单调推进，重试与乱序都安全。
-// KEYS: 1=revokeKey  ARGV: 1=边界(Unix 秒) 2=TTL(ms)
+// KEYS: 1=revokeKey  ARGV: 1=边界(Unix 毫秒) 2=TTL(ms)
 const setRevokeBoundaryLua = `
 local cur = redis.call('GET', KEYS[1])
 if (not cur) or (tonumber(cur) or 0) < tonumber(ARGV[1]) then

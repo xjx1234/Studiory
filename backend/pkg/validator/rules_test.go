@@ -66,9 +66,13 @@ func TestStrongPassword_Valid(t *testing.T) {
 		"Password1",
 		"a1b2c3d4",
 		"StrongPass123!",
+		"a1中文",                   // 8 字节
 		strings.Repeat("a1", 36), // 恰好 72 字节：bcrypt 的上限
 	}
 	for _, pw := range valid {
+		if !IsStrongPassword(pw) {
+			t.Errorf("IsStrongPassword rejected a valid %d-byte password", len(pw))
+		}
 		if err := v.Var(pw, "strong_password"); err != nil {
 			t.Errorf("strong_password(%q) should be valid, got error: %v", pw, err)
 		}
@@ -83,9 +87,13 @@ func TestStrongPassword_Invalid(t *testing.T) {
 		"alllettersnodigit",            // 无数字
 		"12345678",                     // 无字母
 		"1234567",                      // 太短且无字母
+		"a1" + strings.Repeat("中", 24), // 多字节字符也按字节数限制
 		strings.Repeat("a1", 36) + "x", // 73 字节：超过 bcrypt 上限，必须在校验层拦下
 	}
 	for _, pw := range invalid {
+		if IsStrongPassword(pw) {
+			t.Errorf("IsStrongPassword accepted an invalid %d-byte password", len(pw))
+		}
 		if err := v.Var(pw, "strong_password"); err == nil {
 			t.Errorf("strong_password(%q) should be invalid, got nil error", pw)
 		}

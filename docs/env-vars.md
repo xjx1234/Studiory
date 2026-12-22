@@ -221,13 +221,18 @@ traces-only 接入（HTTP/DB/Redis + 日志关联），语义与验证方法见 
 |------|--------|------|------|
 | `SEED_ADMIN_PHONE` | — | 否 | admin 手机号；等价于 `--phone`，命令行参数优先 |
 | `SEED_ADMIN_EMAIL` | — | 否 | admin 邮箱；等价于 `--email`，命令行参数优先 |
-| `SEED_ADMIN_PASSWORD` | — | 是 | admin 密码；等价于 `--password` |
+| `SEED_ADMIN_PASSWORD` | — | 是 | admin 密码；等价于 `--password`。与注册、改密一致：8–72 字节，至少包含一个英文字母和一个数字 |
 | `SEED_ADMIN_NICKNAME` | `管理员` | 否 | admin 昵称；等价于 `--nickname` |
 
-`--phone` 与 `--email` 至少提供一个。这些变量在 `config.Load()` 加载 `.env` 之前读取，**写在 `.env` 文件里不生效**，需在 shell 中导出，如：
+`--phone` 与 `--email` 至少提供一个。这些变量在 `config.Load()` 加载 `.env` 之前读取，**写在 `.env` 文件里不生效**。用 Bash 交互输入，避免将明文密码写入命令历史：
 
 ```bash
-SEED_ADMIN_PHONE=13800000000 SEED_ADMIN_PASSWORD=YourStrongPass make seed
+(
+  read -rs -p '管理员密码: ' SEED_ADMIN_PASSWORD || exit 1
+  echo
+  export SEED_ADMIN_PASSWORD
+  SEED_ADMIN_PHONE=13800000000 make seed
+)
 ```
 
 ---

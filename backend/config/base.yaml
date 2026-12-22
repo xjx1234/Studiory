@@ -33,8 +33,8 @@ database:
   password: ""
   name: app
   ssl_mode: disable          # disable | require | verify-full
-  # PostgreSQL statement_timeout（每个连接建立时下发），防止慢查询长期占用连接池。
-  # 0 = 不设置；MySQL 驱动下当前不生效（见 CODE_REVIEW P1-1 的双栈治理）。
+  # 单条语句服务端超时预算（每个连接建立时下发），防止慢查询/长时间锁等待占满连接池。
+  # 0 = 不设置；PostgreSQL 使用 statement_timeout，MySQL 使用 max_execution_time + innodb_lock_wait_timeout。
   statement_timeout: 3s
   pool:
     max_conns: 20

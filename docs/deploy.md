@@ -41,10 +41,15 @@ make down
 
 ### 初始化管理员
 
-全栈启动后，可在容器内或本地创建 admin 账号：
+全栈启动后，在仓库根目录用 Bash 交互输入初始管理员密码。与注册、改密共用校验规则：8–72 字节，至少包含一个英文字母和一个数字。请使用密码管理器生成独立的强密码。
 
 ```bash
-SEED_ADMIN_PHONE=13800000000 SEED_ADMIN_PASSWORD=YourStrongPass make seed
+(
+  read -rs -p '管理员密码: ' SEED_ADMIN_PASSWORD || exit 1
+  echo
+  export SEED_ADMIN_PASSWORD
+  SEED_ADMIN_PHONE=13800000000 make seed
+)
 ```
 
 > `make seed` 默认连接 `localhost:5432`。compose 已将 PostgreSQL 端口映射到宿主机，可直接运行。
@@ -403,7 +408,7 @@ CI 的 `Migrations` workflow 会以**最早可达**的 `migrations-baseline-*` t
 
 ## 四、Kubernetes 部署示例
 
-示例清单位于 [`deploy/k8s/`](../deploy/k8s/)，包含 Deployment（探针 + 资源限制 + 优雅下线 + 反亲和）、Service、ConfigMap（非敏感配置）、Ingress（域名 + TLS）、PodDisruptionBudget、ServiceMonitor（可选）、迁移 Job 与 Secret 模板。
+示例清单位于 [`deploy/k8s/`](../deploy/k8s/)，包含 Deployment（探针 + 资源限制 + 优雅下线 + 反亲和）、Service、ConfigMap（非敏感配置）、Ingress（域名 + TLS）、PodDisruptionBudget、NetworkPolicy（可选隔离）、ServiceMonitor（可选）、迁移 Job 与 Secret 模板。
 
 ### 迁移与发布约束
 
@@ -446,6 +451,8 @@ CI 的 `Migrations` workflow 会以**最早可达**的 `migrations-baseline-*` t
 | limits | 500m | 512Mi |
 
 Go API 通常内存占用不高；高并发或大量连接时可按 Prometheus / 压测结果调高 `limits`，并同步调整 `database.pool.max_conns`、`redis.pool_size`。
+
+`migrate-job.yaml` 默认资源限制为 `requests: 50m/64Mi`、`limits: 250m/256Mi`，足够常规 schema 迁移；若存量表数据清洗或索引重建耗时较高，可按库大小适当放大。
 
 ### 优雅下线（preStop + terminationGracePeriodSeconds）
 
@@ -504,8 +511,7 @@ kubectl apply -f deploy/k8s/pdb.yaml
   也可以改用 `bearer_token_file`；两种写法都需要把 Secret 里的 `METRICS_TOKEN` 挂进 Prometheus。
 
   > ⚠️ `secret.example.yaml` 里的 `METRICS_TOKEN` 是公开的占位值，必须在部署前替换。
-  > 示例 [`ingress.yaml`](../deploy/k8s/ingress.yaml) 以 `path: /` 转发全部路径，`/metrics` 也会被暴露到公网；
-  > 未替换 token 之前，建议在 Ingress 层单独 deny `/metrics`，或把 Ingress 收敛为只转发 `/api`。
+  > 示例 [`ingress.yaml`](../deploy/k8s/ingress.yaml) 通过 nginx 的 `server-snippet` 拒绝 `/metrics`。若集群不支持该注解，需另行限制外部访问，例如让 Ingress 只转发 `/api`。NetworkPolicy 不能按 HTTP 路径隔离 `/metrics`。
 
 - **Prometheus Operator**：应用 [`service-monitor.yaml`](../deploy/k8s/service-monitor.yaml)（需要集群已安装
   `ServiceMonitor` CRD）。该文件已声明 `bearerTokenSecret` 指向 `studiory-api-secret` 的 `METRICS_TOKEN`，
@@ -517,22 +523,34 @@ kubectl apply -f deploy/k8s/service-monitor.yaml
 
 ### ConfigMap 与 Secret（配置分离）
 
-配置分为两类，通过 `envFrom` 组合注入容器：
+API 的 `APP_ENV=production`、`SERVER_ADDR=:8080` 由 [Deployment](../deploy/k8s/api-deployment.yaml) 的 `env` 显式设置。不要在以下两个 `envFrom` 来源重复配置；变更监听端口时也要核对容器端口、Service、探针、监控和网络策略。
 
 | 来源 | 文件 | 存放内容 | 更新方式 |
 |------|------|----------|----------|
-| **ConfigMap** | [`configmap.yaml`](../deploy/k8s/configmap.yaml) | 非敏感配置：`APP_ENV`、`LOG_FORMAT`、`CORS_ALLOW_ORIGINS`、`RATE_LIMIT_*`、`SERVER_TRUSTED_PROXIES`、`TRACING_*` 等 | `kubectl apply -f` |
-| **Secret** | [`secret.example.yaml`](../deploy/k8s/secret.example.yaml) | 敏感信息：`DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`、`METRICS_TOKEN`、`OAUTH_*` 等 | 复制为 `secret.yaml` 编辑后 apply |
+| **ConfigMap** | [`configmap.yaml`](../deploy/k8s/configmap.yaml) | 非敏感配置：`LOG_FORMAT`、`AUTH_MOCK_CODE_ENABLED`、`AUTH_MULTI_DEVICE_ENABLED`、`OAUTH_DEV_MODE`、`CORS_ALLOW_ORIGINS`、`RATE_LIMIT_*`、`SERVER_TRUSTED_PROXIES`、`TRACING_*` 等 | `kubectl apply -f` |
+| **Secret** | [`secret.example.yaml`](../deploy/k8s/secret.example.yaml) | 敏感凭据：`DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`（及可选 `JWT_ACTIVE_KID` / `JWT_KEYS`）、`METRICS_TOKEN`、`OAUTH_*` 凭据 | 复制为 `secret.yaml` 编辑后 apply |
+
+> 从旧模板升级时，把原 Secret 中的 CORS、认证开关和限流配置迁到 ConfigMap，并从实际 Secret 中删除这些同名键，否则旧值仍会覆盖 ConfigMap。
 
 ```bash
 kubectl apply -f deploy/k8s/configmap.yaml
 
-cp deploy/k8s/secret.example.yaml secret.yaml
+# 仅首次部署时复制，勿覆盖已有密钥
+test -f secret.yaml || cp deploy/k8s/secret.example.yaml secret.yaml
 # 编辑 secret.yaml 后：
 kubectl apply -f secret.yaml
 ```
 
-> ConfigMap 更新后不会自动重启 Pod，需手动触发：`kubectl rollout restart deployment/studiory-api`
+ConfigMap 和 Secret 作为环境变量注入，更新后需依次执行 `kubectl rollout restart deployment/studiory-api` 和 `kubectl rollout status deployment/studiory-api`，确保所有副本加载完毕。
+
+从单密钥切换时，先在 `JWT_KEYS` 中以 `default` 保留原密钥并预装 `k2`，保持 `JWT_ACTIVE_KID=default`。所有实例完成滚动重启后才能切到 `k2` 并再次滚动重启。旧票到期后再退役 `default`；`JWT_SECRET` 仅对无 `kid` 历史票兜底。各阶段的等待时间和操作见 [JWT 滚动轮换](env-vars.md#jwt-滚动轮换)。
+
+### NetworkPolicy（可选）
+
+在支持 NetworkPolicy 的 CNI 上，先调整并应用[网络策略](../deploy/k8s/network-policy.yaml)，再创建迁移 Job。策略按 `spec.template.metadata.labels` 选择同一命名空间的 Pod，而非 Job 自身的标签。
+
+- 示例默认按端口过滤，API 的 TCP 8080 未限定来源，出站端口也未限定目的地址。生产环境按实际拓扑配置 `from` / `to`，尤其要核对 Ingress、Prometheus、DNS 和数据库。使用 MySQL 时，API 和迁移 Job 都要调整数据库出站端口。
+- API 仅在启用相应服务时才需要放行 SMTP STARTTLS（默认 TCP 587）或内网 OTLP/HTTP（示例 TCP 4318）。TCP 465 仅适用于另行接入的隐式 TLS 客户端，内置 SMTP 不使用该模式。迁移 Job 不需要这些端口。
 
 ### Ingress（域名 + TLS）
 
@@ -626,6 +644,9 @@ kubectl apply -f deploy/k8s/configmap.yaml
 # 编辑 secret.yaml 后：
 kubectl apply -f secret.yaml
 
+# 可选：按上文核对 CNI、命名空间和依赖端口，首次发布也要在创建迁移 Job 前应用。
+# kubectl apply -f deploy/k8s/network-policy.yaml
+
 # 3.5 仅存量 PostgreSQL 库必须执行（全新空库跳过；MySQL 在迁移内预检）。
 # 另开终端运行 kubectl port-forward svc/postgres 5433:5432，确认就绪后再执行下列检查。
 # 按实际环境设置 PGUSER / PGDATABASE，通过 .pgpass 提供密码，检查结束后停止转发。
@@ -662,6 +683,6 @@ curl -s http://localhost:8080/ready
 ### 说明
 
 - PostgreSQL / Redis 需由集群内其他 Helm Chart 或托管服务提供；Secret 中的 `DATABASE_URL`、`REDIS_URL` 指向对应地址。
-- 生产务必设置 `APP_ENV=production` 及第三节所列安全项；`secret.example.yaml` 已默认关闭 mock 验证码与 OAuth dev 模式。
-- `/metrics` 生产环境需配置 `METRICS_TOKEN` bearer token（应用层保护），并通过 NetworkPolicy / 内网 ServiceMonitor 限制访问，见 [metrics.md](metrics.md)。
+- 生产务必设置 `APP_ENV=production` 及第三节所列安全项；[`configmap.yaml`](../deploy/k8s/configmap.yaml) 已默认关闭 mock 验证码与 OAuth dev 模式。
+- `/metrics` 生产环境需配置 `METRICS_TOKEN` bearer token（应用层保护），并配合 [`network-policy.yaml`](../deploy/k8s/network-policy.yaml) / 内网 ServiceMonitor 限制访问，见 [metrics.md](metrics.md)。
 - 滚动发布时，旧 Pod 在 `readinessProbe` 失败期间自动摘流；新 Pod 通过 `/ready` 后才接流量。

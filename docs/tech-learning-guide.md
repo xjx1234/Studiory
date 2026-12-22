@@ -306,7 +306,7 @@ var (
 `main.go` 启动时打印版本信息：
 
 ```go
-zap.L().Info("配置加载完成",
+logger.Info("配置加载完成",
     zap.String("version", buildinfo.Version),
     zap.String("commit", buildinfo.Commit),
     zap.String("build_time", buildinfo.BuildTime),
@@ -464,9 +464,9 @@ go func() {
 var runErr error
 select {
 case <-ctx.Done():
-    zap.L().Info("收到退出信号，开始优雅停机")
+    logger.Info("收到退出信号，开始优雅停机")
 case runErr = <-serverErr:
-    zap.L().Error("服务器异常退出", zap.Error(runErr))
+    logger.Error("服务器异常退出", zap.Error(runErr))
 }
 
 // 4. 带超时优雅关闭（10 秒内等待请求完成）

@@ -32,9 +32,8 @@ func main() {
 
 	logger := initLogger(cfg)
 	defer func() { _ = logger.Sync() }()
-	zap.ReplaceGlobals(logger)
 
-	zap.L().Info("配置加载完成",
+	logger.Info("配置加载完成",
 		zap.String("env", cfg.AppEnv),
 		zap.String("addr", cfg.ServerAddr),
 		zap.String("version", buildinfo.Version),
@@ -45,12 +44,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	a, err := app.New(ctx, cfg, zap.L())
+	a, err := app.New(ctx, cfg, logger)
 	if err != nil {
-		zap.L().Fatal("应用初始化失败", zap.Error(err))
+		logger.Fatal("应用初始化失败", zap.Error(err))
 	}
 
-	zap.L().Info("API 服务启动", zap.String("addr", cfg.ServerAddr))
+	logger.Info("API 服务启动", zap.String("addr", cfg.ServerAddr))
 
 	// 非阻塞启动 HTTP Server；启动失败通过 channel 通知主 goroutine，
 	// 避免在 goroutine 内直接 Fatal（os.Exit 会跳过 defer 清理）
@@ -65,16 +64,16 @@ func main() {
 	var runErr error
 	select {
 	case <-ctx.Done():
-		zap.L().Info("收到退出信号，开始优雅停机")
+		logger.Info("收到退出信号，开始优雅停机")
 	case runErr = <-serverErr:
-		zap.L().Error("服务器异常退出", zap.Error(runErr))
+		logger.Error("服务器异常退出", zap.Error(runErr))
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	a.Shutdown(shutdownCtx)
 
-	zap.L().Info("服务已安全退出")
+	logger.Info("服务已安全退出")
 
 	// 清理完成后再以非零码退出（os.Exit 跳过 defer，故显式刷日志）
 	if runErr != nil {

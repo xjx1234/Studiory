@@ -141,9 +141,9 @@ func TestParseAccessToken_RejectsMalformedToken(t *testing.T) {
 func TestParseAccessToken_RejectsExpiredToken(t *testing.T) {
 	issuer := newTestIssuer()
 
-	expired, err := signToken("user-1", "user", "session-1", "access", -time.Hour, issuer.keys[issuer.activeKID])
+	expired, err := signTokenWithKID("user-1", "user", "session-1", "access", -time.Hour, issuer.activeKID, issuer.keys[issuer.activeKID])
 	if err != nil {
-		t.Fatalf("signToken failed: %v", err)
+		t.Fatalf("signTokenWithKID failed: %v", err)
 	}
 
 	_, err = issuer.ParseAccessToken(expired)

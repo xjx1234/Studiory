@@ -15,10 +15,12 @@ import (
 	"os"
 	"time"
 
+	"backend/internal/auth"
 	"backend/internal/config"
 	"backend/internal/repo"
 	storagefactory "backend/internal/repo/factory"
 	"backend/pkg/strutil"
+	"backend/pkg/validator"
 
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
@@ -27,7 +29,7 @@ import (
 func main() {
 	phone := flag.String("phone", envOr("SEED_ADMIN_PHONE", ""), "admin 手机号（可选）")
 	email := flag.String("email", envOr("SEED_ADMIN_EMAIL", ""), "admin 邮箱（可选）")
-	password := flag.String("password", envOr("SEED_ADMIN_PASSWORD", ""), "admin 密码（必填）")
+	password := flag.String("password", envOr("SEED_ADMIN_PASSWORD", ""), "admin 密码（必填，8–72 字节，须包含英文字母和数字）")
 	nickname := flag.String("nickname", envOr("SEED_ADMIN_NICKNAME", "管理员"), "admin 昵称")
 	flag.Parse()
 
@@ -38,6 +40,10 @@ func main() {
 
 	if *password == "" {
 		fmt.Fprintln(os.Stderr, "错误：必须提供 --password 或环境变量 SEED_ADMIN_PASSWORD")
+		os.Exit(1)
+	}
+	if !validator.IsStrongPassword(*password) {
+		fmt.Fprintln(os.Stderr, "错误：admin 密码须为 8–72 字节，且包含英文字母和数字")
 		os.Exit(1)
 	}
 	if *phone == "" && *email == "" {
@@ -91,8 +97,8 @@ func main() {
 		logger.Fatal("查询用户失败", zap.Error(lookupErr))
 	}
 
-	// 创建 admin 用户
-	hash, err := bcrypt.GenerateFromPassword([]byte(*password), bcrypt.DefaultCost)
+	// 创建 admin 用户（与注册/改密业务层使用同一目标 bcrypt cost）
+	hash, err := bcrypt.GenerateFromPassword([]byte(*password), auth.PasswordHashCost)
 	if err != nil {
 		logger.Fatal("密码哈希失败", zap.Error(err))
 	}
