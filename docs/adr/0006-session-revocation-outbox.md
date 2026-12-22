@@ -187,3 +187,13 @@
 吊销仓储统一将登记边界、到期查询与重试记账参数转为 UTC，避免 MySQL `DATETIME(6)`
 写入本地时间、按 UTC 读回时产生偏移。双数据库共享用例 `RevocationTimestampsPreserveInstant`
 混用 UTC 与固定 UTC+8 时间，验证边界往返、到期过滤和失败退避不改变实际时刻。
+
+### NEXT-06：多副本并发补偿验收
+
+[`TestRevocationReplicas`](../../backend/e2e/revocation_replicas_test.go) 在 PostgreSQL 和 MySQL 上分别使用独立的测试库，两个副本共享同一 outbox 和 Redis 命名空间，连接池相互独立。
+
+- `live-app-handoff`：A 改密后即时吊销失败，B 启动扫描完成补偿。A 仍在线时就应拒绝旧 access；A 下线后，B 拒绝旧 access/refresh，保留边界后新登录的会话。
+- `late-success` / `late-failure`：在 A 读完任务后暂停，B 完成同一任务并为同用户登记新请求。两条记录的版本号相同但 `request_id` 不同。A 恢复后的删除或失败记账都不能影响新任务；B 再次执行时，只吊销新边界及之前的会话。
+- `worker-exit`：A 读完任务后被取消，未处理任务由 B 完成。并发时序通过通道控制，不依赖两个轮询周期恰好重叠。
+
+`TestShutdownWaitsForInFlightCompensator` 使用真实补偿循环和可暂停的仓储读取，验证收到取消后，`App.Shutdown` 等到在途补偿退出才关闭数据库与 Redis。此用例不模拟操作系统强杀。

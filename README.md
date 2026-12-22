@@ -128,10 +128,13 @@ curl http://localhost:8080/api/v1/user/profile \
 
 ```bash
 make test        # go test ./...
-make test-e2e    # HTTP 端到端（需 Docker：PG + Redis + 真实路由）
+make test-e2e    # HTTP、吊销补偿与进程验收（需 Docker：PostgreSQL + Redis）
+E2E_DB_DRIVER=mysql make test-e2e  # 同一套用例切换到 MySQL + Redis
 make build       # 构建后端
 make migrate-up  # 执行迁移
 ```
+
+E2E 套件包含[多副本吊销补偿](docs/adr/0006-session-revocation-outbox.md)、[JWT 滚动轮换](docs/env-vars.md#jwt-滚动轮换)、Seed CLI 和 Unix 下的 SIGTERM 在途登录验收。运行时会构建临时二进制并启动隔离的测试服务，不需要先运行 `make up`。
 
 ## 数据库与 Redis
 

@@ -27,7 +27,13 @@ func TestChangePassword_RevocationRecoversAfterRestart(t *testing.T) {
 		t.Fatalf("start isolated database: %v", err)
 	}
 	t.Cleanup(func() { closeDB(context.Background()) })
+	checkPasswordRevocation(t, dsn, true)
+}
 
+// restart=true 验证原实例退出后的恢复；false 验证原实例仍在线时由另一实例接管。
+func checkPasswordRevocation(t *testing.T, dsn string, restart bool) {
+	t.Helper()
+	ctx := t.Context()
 	cfg := testConfig(e2eDBDriver, dsn, e2eApp.Cfg.RedisURL)
 	cfg.RedisKeyPrefix = "restart-" + uuid.NewString()
 	before, err := app.New(ctx, cfg, zap.NewNop())
@@ -76,32 +82,30 @@ func TestChangePassword_RevocationRecoversAfterRestart(t *testing.T) {
 	if profile.Code != http.StatusOK || body.Code != 0 {
 		t.Fatalf("old access before recovery: http=%d body=%s", profile.Code, profile.Body.String())
 	}
-	// 等到边界所在毫秒结束后再登录，不让测试结果依赖请求恰好跨过毫秒边界。
-	delay := time.Until(time.UnixMilli(tasks[0].BoundaryAt.UnixMilli() + 1))
-	if delay > time.Second {
-		t.Fatalf("persisted boundary %v is unexpectedly in the future (%v)", tasks[0].BoundaryAt, delay)
-	}
-	if delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
+	waitPastBoundary(t, tasks[0].BoundaryAt)
 	fresh := loginOn(t, before.Router, phone, newPassword)
-	before.Close()
-	closed = true
+	if restart {
+		before.Close()
+		closed = true
+	}
 
 	// 相同 DB/Redis 命名空间、全新连接和后台循环。故障仅挂在旧客户端，
 	// 因此新实例不需要改表、删键或手动调用补偿器来恢复。
 	after, err := app.New(ctx, cfg, zap.NewNop())
 	if err != nil {
-		t.Fatalf("restart app: %v", err)
+		t.Fatalf("start second app: %v", err)
 	}
 	t.Cleanup(after.Close)
 	waitForStartupRevocation(t, after.Store.PendingRevocations())
+	if !restart {
+		// 先确认旧实例也立即看到了另一副本写入的吊销边界，再让它下线。
+		w, response := doJSONOn(t, before.Router, http.MethodGet, "/api/v1/user/profile", nil, bearer(old.Tokens.AccessToken)...)
+		if w.Code != http.StatusUnauthorized || response.Code != errcode.ErrInvalidToken.Code {
+			t.Fatalf("original replica still accepts revoked access: HTTP %d/%d", w.Code, response.Code)
+		}
+		before.Close()
+		closed = true
+	}
 
 	for _, check := range []struct {
 		name string
@@ -121,6 +125,24 @@ func TestChangePassword_RevocationRecoversAfterRestart(t *testing.T) {
 		})
 		if w.Code != check.want || body.Code != check.code {
 			t.Errorf("%s refresh after recovery: http=%d want=%d body=%s", check.name, w.Code, check.want, w.Body.String())
+		}
+	}
+}
+
+func waitPastBoundary(t *testing.T, boundary time.Time) {
+	t.Helper()
+	// 等到边界所在毫秒结束后再登录，不让测试结果依赖请求恰好跨过毫秒边界。
+	delay := time.Until(time.UnixMilli(boundary.UnixMilli() + 1))
+	if delay > time.Second {
+		t.Fatalf("persisted boundary %v is unexpectedly in the future (%v)", boundary, delay)
+	}
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
 		}
 	}
 }

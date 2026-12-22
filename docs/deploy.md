@@ -54,6 +54,8 @@ make down
 
 > `make seed` 默认连接 `localhost:5432`。compose 已将 PostgreSQL 端口映射到宿主机，可直接运行。
 
+重复执行不会修改已存在管理员的密码或昵称；若命中普通用户，命令以非零状态退出，不会自动提权。[Seed CLI 回归测试](../backend/e2e/seed_test.go) 会构建并运行真实命令，检查两种数据库中的账号、密码哈希成本和登录结果。
+
 ### 说明
 
 - compose 中的 `api` 默认以 `APP_ENV=development` 运行，启用 mock 验证码（固定 `123456`）、OAuth dev 模式与默认 CORS，**开箱即用**。
@@ -474,6 +476,8 @@ HTTP `Shutdown`（`main.go` 里 shutdown ctx 10s）→ `App.Close` 先等补偿�
 `terminationGracePeriodSeconds` 必须覆盖这整条链，否则会在关闭完成前被 kubelet 强杀（SIGKILL），
 所以清单里设为 `30`（5 + 10 + 5 + 5 + 余量）。若调整了 shutdown 超时、补偿等待或 preStop 时长，
 记得同步调整这个值。
+
+[SIGTERM 验收](../backend/e2e/shutdown_test.go) 在 Unix 上启动 API 子进程，用 `100 Continue` 确认登录请求已到达，再发送 SIGTERM。监听关闭后才发送请求正文，验证在途登录成功、进程正常退出，且另一个实例仍能使用这次登录创建的会话。该测试不模拟 Kubernetes 的摘流传播时间。
 
 ### 反亲和（podAntiAffinity）与 PodDisruptionBudget
 

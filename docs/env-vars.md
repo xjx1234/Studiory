@@ -120,6 +120,8 @@
 
 配置顺序为 `base.yaml` → 环境 YAML → `local.yaml` → 环境变量。只有显式指定的 `jwt.keys` 才替换整张表：省略即继承，`keys: {}` 或 `JWT_KEYS=""` 表示清空，不会从低优先级配置补回旧密钥。清空密钥环返回单密钥模式时，也须清空 `JWT_ACTIVE_KID` 并设置安全的 `JWT_SECRET`。
 
+[`TestJWTRollingRotation`](../backend/e2e/jwt_rotation_test.go) 通过四个 HTTP 实例验证上述过渡。测试专门留出未消费的旧 refresh，确认它在退役实例上被拒绝、在仍保留旧密钥的实例上可用，避免将重复刷新导致的拒绝误判为密钥退役。
+
 ---
 
 ## Auth
