@@ -81,3 +81,21 @@ func TestLimitInt32_ClampsNegativePageSizeToZero(t *testing.T) {
 		t.Errorf("LimitInt32() = %d, want 0 for negative PageSize", got)
 	}
 }
+
+func TestParseCursorQuery(t *testing.T) {
+	for _, tc := range []struct {
+		raw, token string
+		limit      int
+	}{
+		{"", "", DefaultPageSize}, {"cursor=next&limit=1", "next", 1}, {"limit=100", "", MaxPageSize},
+		{"page=1", "", 0}, {"page_size=20", "", 0}, {"cursor=a&cursor=b", "", 0},
+		{"limit=2&limit=3", "", 0}, {"limit=0", "", 0}, {"limit=101", "", 0}, {"limit=abc", "", 0}, {"cursor=%xx", "", 0},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/items/cursor?"+tc.raw, nil)
+		token, limit, ok := ParseCursorQuery(c)
+		if ok != (tc.limit > 0) || token != tc.token || limit != tc.limit {
+			t.Errorf("%s: got %q %d %v", tc.raw, token, limit, ok)
+		}
+	}
+}

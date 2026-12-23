@@ -255,4 +255,26 @@ func testTodoPaginationOrder(t *testing.T, env Env) {
 	if len(empty) != 0 {
 		t.Errorf("page past end len = %d, want 0", len(empty))
 	}
+
+	// 跨用户记录不能占用分页名额。删掉游标行并写入新记录后，应继续读取同刻的较小 ID。
+	other := createUser(t, env, repo.RoleUser)
+	mustCreateTodo(t, env, other.ID, "other")
+	first, err := todos.ListByUserIDCursor(ctx, u.ID, nil, 3)
+	if err != nil || len(first) != 3 || first[0].ID != ids[0] || first[1].ID != ids[1] || first[2].ID != ids[2] {
+		t.Fatalf("first cursor page: %+v err=%v", first, err)
+	}
+	after := &repo.ListPosition{ID: first[2].ID, CreatedAt: first[2].CreatedAt}
+	if err := todos.Delete(ctx, after.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	mustCreateTodo(t, env, u.ID, "newer")
+	last, err := todos.ListByUserIDCursor(ctx, u.ID, after, 3)
+	if err != nil || len(last) != 1 || last[0].ID != ids[3] {
+		t.Fatalf("last cursor page: %+v err=%v", last, err)
+	}
+	after = &repo.ListPosition{ID: last[0].ID, CreatedAt: last[0].CreatedAt}
+	end, err := todos.ListByUserIDCursor(ctx, u.ID, after, 3)
+	if err != nil || end == nil || len(end) != 0 {
+		t.Fatalf("cursor past end: %+v err=%v", end, err)
+	}
 }

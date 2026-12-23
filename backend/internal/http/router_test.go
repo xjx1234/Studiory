@@ -20,6 +20,7 @@ import (
 	todoservice "backend/internal/service/todo"
 	userservice "backend/internal/service/user"
 	"backend/pkg/errcode"
+	"backend/pkg/pagination"
 	"backend/pkg/resp"
 	pkgvalidator "backend/pkg/validator"
 
@@ -378,6 +379,28 @@ func TestChangePassword_ReportsSessionRevocation(t *testing.T) {
 }
 
 // ── Todo（受保护）─────────────────────────────────────────────────────────────
+
+func TestTodoCursorParameters(t *testing.T) {
+	r, ts := newTestServer(t)
+	const route = "/api/v1/user/todos/cursor"
+	calls := 0
+	ts.todo.cursorFn = func(_ context.Context, userID, token string, limit int) (pagination.CursorPage[todoservice.Item], error) {
+		calls++
+		if userID != authedUser || token != "next" || limit != 7 {
+			t.Fatalf("unexpected params: %s %s %d", userID, token, limit)
+		}
+		return pagination.CursorPage[todoservice.Item]{Items: []todoservice.Item{}}, nil
+	}
+	w, body := doJSON(t, r, http.MethodGet, route, nil)
+	assertStatusCode(t, w, body, http.StatusUnauthorized, errcode.ErrUnauthorized.Code)
+	w, body = doJSON(t, r, http.MethodGet, route+"?page=2", nil, authHeaders(repo.RoleUser)...)
+	assertStatusCode(t, w, body, http.StatusBadRequest, errcode.ErrBadRequest.Code)
+	w, body = doJSON(t, r, http.MethodGet, route+"?cursor=next&limit=7", nil, authHeaders(repo.RoleUser)...)
+	assertStatusCode(t, w, body, http.StatusOK, 0)
+	if calls != 1 {
+		t.Fatalf("cursor calls: %d", calls)
+	}
+}
 
 func TestCreateTodo_Success(t *testing.T) {
 	r, _ := newTestServer(t)

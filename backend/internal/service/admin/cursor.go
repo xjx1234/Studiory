@@ -2,70 +2,29 @@ package adminservice
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"strings"
-	"time"
 
 	"backend/internal/repo"
+	baseservice "backend/internal/service"
 	"backend/internal/service/domainerr"
 	"backend/pkg/pagination"
-
-	"github.com/google/uuid"
 )
 
-// CursorPage 不查询总数。next_cursor 为空表示没有下一页。
-type CursorPage struct {
-	Items      []UserItem `json:"items"`
-	NextCursor string     `json:"next_cursor"`
-}
+// CursorPage 保留后台列表的响应类型和原有 v1 游标格式。
+type CursorPage = pagination.CursorPage[UserItem]
 
-// 只绑定筛选条件，允许翻页时调节批量大小。摘要用于检测误用，不作为授权凭据。
-func filterKey(in ListInput) string {
-	sum := sha256.Sum256([]byte(in.Status + "\x00" + in.Keyword))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
+func filterKey(in ListInput) baseservice.CursorScope {
+	return baseservice.NewCursorScope(in.Status + "\x00" + in.Keyword)
 }
-
-// 不使用 UserItem 的秒级展示时间，否则同秒内不同时刻的记录会漏掉。
-const cursorTime = "2006-01-02T15:04:05.000000Z"
 
 func encodeCursor(u *repo.User, in ListInput) string {
-	raw := "v1|" + u.CreatedAt.UTC().Format(cursorTime) + "|" + u.ID.String() + "|" + filterKey(in)
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
-}
-
-func decodeCursor(token string, in ListInput) (*repo.UserListPosition, error) {
-	if token == "" {
-		return nil, nil
-	}
-	invalid := domainerr.New(domainerr.CodeInvalidArgument, "invalid user cursor")
-	if len(token) > 160 || strings.ContainsAny(token, "\r\n") {
-		return nil, invalid
-	}
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	if err != nil {
-		return nil, invalid
-	}
-	fields := strings.Split(string(raw), "|")
-	if len(fields) != 4 || fields[0] != "v1" || fields[3] != filterKey(in) {
-		return nil, invalid
-	}
-	at, err := time.Parse(cursorTime, fields[1])
-	if err != nil || at.Year() < 1000 || at.Format(cursorTime) != fields[1] {
-		return nil, invalid
-	}
-	id, err := uuid.Parse(fields[2])
-	if err != nil || id.String() != fields[2] {
-		return nil, invalid
-	}
-	return &repo.UserListPosition{CreatedAt: at, ID: id}, nil
+	return filterKey(in).Encode(repo.ListPosition{CreatedAt: u.CreatedAt, ID: u.ID})
 }
 
 func (s *adminServiceImpl) ListUsersByCursor(ctx context.Context, in ListInput, cursor string, size int) (CursorPage, error) {
 	if size < 1 || size > pagination.MaxPageSize || (in.Status != "" && !isValidStatus(in.Status)) {
 		return CursorPage{}, domainerr.New(domainerr.CodeInvalidArgument, "invalid cursor page parameters")
 	}
-	after, err := decodeCursor(cursor, in)
+	after, err := filterKey(in).Decode(cursor)
 	if err != nil {
 		return CursorPage{}, err
 	}

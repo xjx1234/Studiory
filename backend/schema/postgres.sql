@@ -20,8 +20,8 @@ CREATE TABLE "public"."users" (
   PRIMARY KEY ("id"),
   CONSTRAINT "users_email_key" UNIQUE ("email"),
   CONSTRAINT "users_phone_key" UNIQUE ("phone"),
-  CONSTRAINT "users_role_check" CHECK ((role)::text = ANY ((ARRAY['admin'::character varying, 'user'::character varying])::text[])),
-  CONSTRAINT "users_status_check" CHECK ((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[]))
+  CONSTRAINT "users_role_check" CHECK (role IN ('admin', 'user')),
+  CONSTRAINT "users_status_check" CHECK (status IN ('active', 'disabled'))
 );
 -- Create index "idx_users_created_at" to table: "users"
 CREATE INDEX "idx_users_created_at" ON "public"."users" ("created_at" DESC);
@@ -61,8 +61,8 @@ CREATE TABLE "public"."todos" (
   PRIMARY KEY ("id"),
   CONSTRAINT "todos_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."users" ("id") ON UPDATE NO ACTION ON DELETE CASCADE
 );
--- Create index "idx_todos_user_created_at" to table: "todos"
-CREATE INDEX "idx_todos_user_created_at" ON "public"."todos" ("user_id", "created_at" DESC);
+-- Create index "idx_todos_cursor" to table: "todos"
+CREATE INDEX "idx_todos_cursor" ON "public"."todos" ("user_id", "created_at" DESC, "id" DESC);
 -- Create "user_oauth" table
 CREATE TABLE "public"."user_oauth" (
   "id" uuid NOT NULL DEFAULT gen_random_uuid(),

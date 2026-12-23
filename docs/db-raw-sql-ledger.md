@@ -64,7 +64,7 @@ grep -RnE 'CURRENT_TIMESTAMP|ILIKE|lower\(' backend/internal/repo/bunstore/diale
 | 位置 | 片段 | 来源 | MySQL 接入动作 |
 |------|------|------|----------------|
 | `user_repo.go` `GetByEmail` | `lower(email) = lower(?)` | `dialect_pg.go` `ciEqCond`；MySQL：`dialect_mysql.go` | 已实现（T3-2）：返回 `email = ?`——`email` 列是 ci 排序规则（见 [000005_identity_collation.up.sql](../backend/migrations/mysql/000005_identity_collation.up.sql)），不区分大小写且命中唯一索引；不包函数（`lower(col)` 会使唯一索引失效） |
-| `user_repo.go` `List` 游标续页 | PG：`(created_at, id) < (?, ?)` | `dialect_pg.go` / `dialect_mysql.go` 的 `seekUsers` | MySQL 展开为 `created_at < ? OR (created_at = ? AND id < ?)`；整体与筛选条件相与，时间转 UTC，均使用 `idx_users_cursor` 对应的降序键 |
+| `user_repo.go` `List` 游标续页 | PG：`(created_at, id) < (?, ?)` | `dialect_pg.go` / `dialect_mysql.go` 的 `seekCreatedAtID` | MySQL 展开为 `created_at < ? OR (created_at = ? AND id < ?)`；整体与筛选条件相与，时间转 UTC，均使用 `idx_users_cursor` 对应的降序键 |
 | `user_repo.go` `applyUserFilters` | `(phone ILIKE ? ESCAPE '\' OR email … OR nickname …)` | `dialect_pg.go` `likeOp` + `likeEscapeClause`；MySQL：`dialect_mysql.go` | 已实现（T3-2 / 2026-12-22）：MySQL 返回 `LIKE` 与 `ESCAPE '\\'`（MySQL 字面量里 `'\\'` 才是一个反斜杠，PG 反之）。关键字先由 `likePattern` 转义 `\ % _` 再拼 `%pattern%`，输入的 `%`/`_` 按字面匹配，不再触发全表扫；`phone`/`email`/`nickname` 目前是 ci 排序规则，语义与 `ILIKE` 对齐。若将来改成 `_bin` 排序规则，需改为 `LOWER(col) LIKE LOWER(?)` 并说明索引代价 |
 | （非 SQL 片段）排序规则语义差 | ci 列 `josé@x.com = jose@x.com`、`'a ' = 'a'`；`_bin` 列 `'a ' = 'a'` | MySQL 排序规则 | ci 口径比 PG `lower()` 更宽：**accent-insensitive + PAD SPACE**——`=` 把重音变体视为同一邮箱（唯一索引更严，legacy 既有）、`LIKE` 折叠重音、尾随空格被忽略；`_bin` 列大小写敏感但同样 PAD SPACE（`open_id = ?` 忽略尾随空格）。T3-2 决策保留 ci；conformance 不覆盖，证据 `scripts/spike-mysql.sql` 第 4 节 |
 | （非 SQL 片段）字符串 NUL | `'\x00'` 静默丢弃 | `mysqldialect@v1.3.0` `AppendString` | PG 服务端对 NUL 报错、legacy MySQL 走驱动参数化（二进制协议）原样保留；bun 化后 MySQL 侧自由文本（nickname/avatar 等）含 NUL 会丢字符。仅登记不校验（NUL 非正常输入） |
@@ -109,6 +109,7 @@ T3-2 已实现 `factory.Open` MySQL 分支的 `verifyMySQLSessionMode`（DB 往�
 | 位置 | 片段 | 说明 |
 |------|------|------|
 | `todo_repo.go` `CountByUserID` | `user_id = ?` | `COUNT(*)` 经 bun `Count`；去掉了 legacy PG 的 `::bigint`（`database/sql` 两引擎都扫描 int64）；无 not-found 语义，错误不包装 |
+| `todo_repo.go` 和生成模块的 `ListByUserIDCursor` | `user_id = ?` / `seekCreatedAtID` / `created_at DESC, id DESC` / `LIMIT ?` | 严格续页边界与后台用户列表共用；使用 `(user_id, created_at DESC, id DESC)` 索引，不使用 COUNT 或 OFFSET |
 | `todo_repo.go` `ListByUserIDPaginated` | `user_id = ?` / `created_at DESC, id DESC` / `LIMIT ? OFFSET ?` | 创建时间并列时按唯一 ID 降序；空集返回空切片；错误不包装 |
 | `todo_repo.go` `GetByIDAndUserID` | `id = ?` / `user_id = ?` / `LIMIT 1` | 经 `wrapErr` → `ErrNotFound` |
 | `todo_repo.go` `Create` | 显式列 `id, user_id, title` | 客户端 UUID；`created_at`/`updated_at` 不进 INSERT（库默认）；Exec 后按 `id + user_id` 回查（带租户守卫，镜像 legacy MySQL） |

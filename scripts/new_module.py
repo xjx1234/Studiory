@@ -90,6 +90,7 @@ import (
 type @Name@Repo interface {
     CountByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
     ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]@Name@, error)
+    ListByUserIDCursor(ctx context.Context, userID uuid.UUID, after *ListPosition, limit int32) ([]@Name@, error)
     GetByIDAndUserID(ctx context.Context, id, userID uuid.UUID) (*@Name@, error)
     Create(ctx context.Context, userID uuid.UUID, title string) (*@Name@, error)
     // Update 是部分更新（PATCH）：nil 表示该字段未提供、保持原值；
@@ -162,14 +163,26 @@ func (r *@name@Repo) CountByUserID(ctx context.Context, userID uuid.UUID) (int64
 
 // ListByUserIDPaginated 按 created_at DESC, id DESC 排序；空集返回空切片而非 ErrNotFound。
 func (r *@name@Repo) ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]repo.@Name@, error) {
+    return r.listByUserID(ctx, userID, nil, limit, offset)
+}
+
+// ListByUserIDCursor 只使用严格降序边界；不查总数，不依赖游标行仍存在。
+func (r *@name@Repo) ListByUserIDCursor(ctx context.Context, userID uuid.UUID, after *repo.ListPosition, limit int32) ([]repo.@Name@, error) {
+    return r.listByUserID(ctx, userID, after, limit, 0)
+}
+
+func (r *@name@Repo) listByUserID(ctx context.Context, userID uuid.UUID, after *repo.ListPosition, limit, offset int32) ([]repo.@Name@, error) {
+    if limit <= 0 {
+        return []repo.@Name@{}, nil
+    }
     rows := make([]*@name@Row, 0)
-    err := r.idb.NewSelect().
-        Model(&rows).
-        Where("user_id = ?", userID).
-        Order("created_at DESC", "id DESC").
-        Limit(int64(limit)).
-        Offset(int64(offset)).
-        Scan(ctx)
+    q := r.idb.NewSelect().Model(&rows).Where("user_id = ?", userID)
+    if after != nil {
+        r.d.seekCreatedAtID(q, *after)
+    } else if offset > 0 {
+        q.Offset(int64(offset))
+    }
+    err := q.Order("created_at DESC", "id DESC").Limit(int64(limit)).Scan(ctx)
     if err != nil {
         return nil, err
     }
@@ -252,6 +265,17 @@ func (r *@name@Repo) Delete(ctx context.Context, id, userID uuid.UUID) error {
 }
 """
 
+BUN_LIST_TEST_TEMPLATE = r"""package bunstore
+
+import "testing"
+
+func Test@Name@ListSQL(t *testing.T) {
+    eachDialect(t, func(t *testing.T, s *Store, r *recorder) {
+        checkOwnedListSQL(t, s, r, s.@Plural@())
+    })
+}
+"""
+
 SERVICE_TEMPLATE = r"""package @name@service
 
 import (
@@ -295,6 +319,7 @@ type UpdateInput struct {
 // 映射集中在 internal/http/errors.go。
 type Service interface {
     List(ctx context.Context, userID string, page pagination.Query) (pagination.List[Item], error)
+    ListByCursor(ctx context.Context, userID, token string, limit int) (pagination.CursorPage[Item], error)
     Get(ctx context.Context, userID, @name@ID string) (*Item, error)
     Create(ctx context.Context, userID string, in *CreateInput) (*Item, error)
     Update(ctx context.Context, userID, @name@ID string, in *UpdateInput) (*Item, error)
@@ -349,6 +374,37 @@ func (s *serviceImpl) List(ctx context.Context, userID string, page pagination.Q
     }
 
     return pagination.NewList(items, page, total), nil
+}
+
+func (s *serviceImpl) ListByCursor(ctx context.Context, userID, token string, limit int) (pagination.CursorPage[Item], error) {
+    var page pagination.CursorPage[Item]
+    uid, err := baseservice.ParseUUIDError(userID)
+    if err != nil {
+        return page, err
+    }
+    if limit < 1 || limit > pagination.MaxPageSize {
+        return page, domainerr.New(domainerr.CodeInvalidArgument, "invalid cursor limit")
+    }
+    scope := baseservice.OwnedCursorScope("@plural@", uid)
+    after, err := scope.Decode(token)
+    if err != nil {
+        return page, err
+    }
+    rows, err := s.items.ListByUserIDCursor(ctx, uid, after, int32(limit+1))
+    if err != nil {
+        s.LogInternal(ctx, "ListByCursor @plural@", err, baseservice.UserIDField(userID))
+        return page, domainerr.Wrap(domainerr.CodeInternal, "list @plural@ by cursor", err)
+    }
+    if len(rows) > limit {
+        rows = rows[:limit]
+        last := rows[limit-1]
+        page.NextCursor = scope.Encode(repo.ListPosition{CreatedAt: last.CreatedAt, ID: last.ID})
+    }
+    page.Items = make([]Item, 0, len(rows))
+    for i := range rows {
+        page.Items = append(page.Items, toItem(&rows[i]))
+    }
+    return page, nil
 }
 
 func (s *serviceImpl) Get(ctx context.Context, userID, @name@ID string) (*Item, error) {
@@ -456,6 +512,7 @@ import (
 )
 
 type fake@Name@Repo struct {
+    cursorFn func(uuid.UUID, *repo.ListPosition, int32) ([]repo.@Name@, error)
     items []repo.@Name@
 
     // 错误注入：非 nil 时对应方法直接返回该错误，用于覆盖 service 层的内部错误分支。
@@ -465,6 +522,69 @@ type fake@Name@Repo struct {
     createErr error
     updateErr error
     deleteErr error
+}
+
+func (r *fake@Name@Repo) ListByUserIDCursor(_ context.Context, uid uuid.UUID, after *repo.ListPosition, limit int32) ([]repo.@Name@, error) {
+    return r.cursorFn(uid, after, limit)
+}
+
+func TestCursorTraversal(t *testing.T) {
+    uid := uuid.New()
+    at := time.Date(2026, 12, 1, 10, 0, 0, 123456000, time.FixedZone("UTC+8", 8*3600))
+    first := repo.@Name@{ID: uuid.New(), CreatedAt: at}
+    second := repo.@Name@{ID: uuid.New(), CreatedAt: at.Add(-time.Microsecond)}
+    r := &fake@Name@Repo{countErr: errors.New("unexpected count"), listErr: errors.New("unexpected offset")}
+    calls := 0
+    r.cursorFn = func(owner uuid.UUID, after *repo.ListPosition, limit int32) ([]repo.@Name@, error) {
+        calls++
+        if owner != uid {
+            t.Fatal("wrong owner")
+        }
+        if calls == 1 {
+            if after != nil || limit != 2 {
+                t.Fatalf("first query: after=%+v limit=%d", after, limit)
+            }
+            return []repo.@Name@{first, second}, nil
+        }
+        if after == nil || after.ID != first.ID || !after.CreatedAt.Equal(at) || limit != 3 {
+            t.Fatalf("next query: after=%+v limit=%d", after, limit)
+        }
+        return []repo.@Name@{second}, nil
+    }
+    svc := New(r)
+    page, err := svc.ListByCursor(t.Context(), uid.String(), "", 1)
+    if err != nil || len(page.Items) != 1 || page.Items[0].ID != first.ID.String() || page.NextCursor == "" {
+        t.Fatalf("first: %+v err=%v", page, err)
+    }
+    if _, err := svc.ListByCursor(t.Context(), uuid.NewString(), page.NextCursor, 2); !domainerr.IsCode(err, domainerr.CodeInvalidArgument) {
+        t.Fatalf("cross-user cursor: %v", err)
+    }
+    last, err := svc.ListByCursor(t.Context(), uid.String(), page.NextCursor, 2)
+    if err != nil || len(last.Items) != 1 || last.Items[0].ID != second.ID.String() || last.NextCursor != "" || calls != 2 {
+        t.Fatalf("last: %+v err=%v calls=%d", last, err, calls)
+    }
+}
+
+func TestCursorErrorsAndEmptyPage(t *testing.T) {
+    uid := uuid.NewString()
+    r := &fake@Name@Repo{}
+    svc := New(r)
+    for _, tc := range []struct{owner, token string; limit int}{
+        {"bad", "", 1}, {uid, "", 0}, {uid, "", 101}, {uid, "bad!", 1},
+    } {
+        if _, err := svc.ListByCursor(t.Context(), tc.owner, tc.token, tc.limit); !domainerr.IsCode(err, domainerr.CodeInvalidArgument) {
+            t.Errorf("invalid input: %v", err)
+        }
+    }
+    r.cursorFn = func(uuid.UUID, *repo.ListPosition, int32) ([]repo.@Name@, error) { return nil, r.listErr }
+    page, err := svc.ListByCursor(t.Context(), uid, "", 100)
+    if err != nil || page.Items == nil || len(page.Items) != 0 || page.NextCursor != "" {
+        t.Fatalf("empty page: %+v err=%v", page, err)
+    }
+    r.listErr = errors.New("read failed")
+    if _, err := svc.ListByCursor(t.Context(), uid, "", 1); !domainerr.IsCode(err, domainerr.CodeInternal) {
+        t.Fatalf("repository failure: %v", err)
+    }
 }
 
 func (r *fake@Name@Repo) CountByUserID(_ context.Context, userID uuid.UUID) (int64, error) {
@@ -897,6 +1017,25 @@ func (h *User@Name@Handler) List(c *gin.Context) {
     resp.OK(c, list)
 }
 
+// ListByCursor GET /api/v1/user/@plural@/cursor
+func (h *User@Name@Handler) ListByCursor(c *gin.Context) {
+    userID, ok := mustUserID(c)
+    if !ok {
+        return
+    }
+    token, limit, ok := pagination.ParseCursorQuery(c)
+    if !ok {
+        resp.Fail(c, errcode.ErrBadRequest)
+        return
+    }
+    page, err := h.svc.ListByCursor(c.Request.Context(), userID, token, limit)
+    if err != nil {
+        failDomain(c, err)
+        return
+    }
+    resp.OK(c, page)
+}
+
 // Create POST /api/v1/user/@plural@
 func (h *User@Name@Handler) Create(c *gin.Context) {
     userID, ok := mustUserID(c)
@@ -1004,7 +1143,30 @@ import (
     "@module@/internal/service/domainerr"
     @name@service "@module@/internal/service/@name@"
     "@module@/pkg/errcode"
+    "@module@/pkg/pagination"
 )
+
+func Test@Name@CursorParameters(t *testing.T) {
+    r, ts := newTestServer(t)
+    const route = "/api/v1/user/@plural@/cursor"
+    calls := 0
+    ts.@name@.cursorFn = func(_ context.Context, userID, token string, limit int) (pagination.CursorPage[@name@service.Item], error) {
+        calls++
+        if userID != authedUser || token != "next" || limit != 7 {
+            t.Fatalf("unexpected params: %s %s %d", userID, token, limit)
+        }
+        return pagination.CursorPage[@name@service.Item]{Items: []@name@service.Item{}}, nil
+    }
+    w, body := doJSON(t, r, http.MethodGet, route, nil)
+    assertStatusCode(t, w, body, http.StatusUnauthorized, errcode.ErrUnauthorized.Code)
+    w, body = doJSON(t, r, http.MethodGet, route+"?page=2", nil, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusBadRequest, errcode.ErrBadRequest.Code)
+    w, body = doJSON(t, r, http.MethodGet, route+"?cursor=next&limit=7", nil, authHeaders(repo.RoleUser)...)
+    assertStatusCode(t, w, body, http.StatusOK, 0)
+    if calls != 1 {
+        t.Fatalf("cursor calls: %d", calls)
+    }
+}
 
 func TestCreate@Name@_Success(t *testing.T) {
     r, _ := newTestServer(t)
@@ -1073,6 +1235,7 @@ FAKE_TEMPLATE = r"""
 // ── fake@Name@Service ──────────────────────────────────────────────────────────
 
 type fake@Name@Service struct {
+    cursorFn func(context.Context, string, string, int) (pagination.CursorPage[@name@service.Item], error)
     listFn   func(ctx context.Context, userID string, page pagination.Query) (pagination.List[@name@service.Item], error)
     getFn    func(ctx context.Context, userID, @name@ID string) (*@name@service.Item, error)
     createFn func(ctx context.Context, userID string, in *@name@service.CreateInput) (*@name@service.Item, error)
@@ -1087,6 +1250,13 @@ func (f *fake@Name@Service) List(ctx context.Context, userID string, page pagina
         return f.listFn(ctx, userID, page)
     }
     return pagination.List[@name@service.Item]{Items: []@name@service.Item{}, Total: 0}, nil
+}
+
+func (f *fake@Name@Service) ListByCursor(ctx context.Context, userID, token string, limit int) (pagination.CursorPage[@name@service.Item], error) {
+    if f.cursorFn != nil {
+        return f.cursorFn(ctx, userID, token, limit)
+    }
+    return pagination.CursorPage[@name@service.Item]{Items: []@name@service.Item{}}, nil
 }
 
 func (f *fake@Name@Service) Get(ctx context.Context, userID, @name@ID string) (*@name@service.Item, error) {
@@ -1141,6 +1311,7 @@ func (m @Name@Module) Register(v1 *gin.RouterGroup) error {
     h := NewUser@Name@Handler(m.Svc)
     g := v1.Group("/user", m.Auth, m.RateLimit).Group("/@plural@")
     g.GET("", h.List)
+    g.GET("/cursor", h.ListByCursor)
     g.POST("", h.Create)
     g.GET("/:id", h.Get)
     g.PATCH("/:id", h.Update)
@@ -1165,6 +1336,18 @@ OPENAPI_SCHEMAS_TEMPLATE = r"""    @Name@Item:
         updated_at:
           type: string
           example: "2026-06-05T10:00:00Z"
+
+    @Name@CursorData:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/@Name@Item'
+        next_cursor:
+          type: string
+          description: 下一页游标，空串表示结束。请原样传回，不要从展示时间重建。
 
     @Name@ListData:
       type: object
@@ -1263,6 +1446,47 @@ OPENAPI_PATHS_TEMPLATE = r"""  /api/v1/user/@plural@:
                       data:
                         $ref: '#/components/schemas/@Name@Item'
 
+  /api/v1/user/@plural@/cursor:
+    get:
+      tags: [user]
+      summary: 按游标连续读取当前用户的 @plural@
+      description: >-
+        按 created_at DESC、id DESC 排序，不查询 total。首次省略 cursor，后续传入 next_cursor。
+        游标仅适用于当前用户及当前模块，不保证快照一致性。不可混用 page 或 page_size。
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: cursor
+          schema: {type: string, maxLength: 160}
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/@Name@CursorData'
+        '400':
+          description: 无效游标、查询范围不匹配、limit 非法或混用页码参数（code 20001）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+
   /api/v1/user/@plural@/{id}:
     parameters:
       - in: path
@@ -1331,6 +1555,15 @@ OPENAPI_SCHEMA_CASES_TEMPLATE = r"""        {
             responseType: reflect.TypeOf(pagination.List[@name@service.Item]{}),
         },
         {
+            name:         "cursor @plural@",
+            method:       http.MethodGet,
+            template:     "/api/v1/user/@plural@/cursor",
+            query:        "?cursor=example&limit=20",
+            queryParams:  []string{"cursor", "limit"},
+            headers:      authHeaders(repo.RoleUser),
+            responseType: reflect.TypeOf(pagination.CursorPage[@name@service.Item]{}),
+        },
+        {
             name:         "create @name@",
             method:       http.MethodPost,
             template:     "/api/v1/user/@plural@",
@@ -1367,6 +1600,10 @@ OPENAPI_SCHEMA_CASES_TEMPLATE = r"""        {
 QUERY_CONSTRAINT_CASE_TEMPLATE = r"""        {
             key: "GET /api/v1/user/@plural@",
             params: pageQuerySpecs(),
+        },
+        {
+            key: "GET /api/v1/user/@plural@/cursor",
+            params: cursorQuerySpecs(),
         },
 """
 
@@ -1623,6 +1860,28 @@ func test@Name@PaginationOrder(t *testing.T, env Env) {
     if len(empty) != 0 {
         t.Errorf("page past end len = %d, want 0", len(empty))
     }
+
+    // 跨用户记录不能占用分页名额。删掉游标行并写入新记录后，应继续读取同刻的较小 ID。
+    other := createUser(t, env, repo.RoleUser)
+    mustCreate@Name@(t, env, other.ID, "other")
+    first, err := items.ListByUserIDCursor(ctx, u.ID, nil, 3)
+    if err != nil || len(first) != 3 || first[0].ID != ids[0] || first[1].ID != ids[1] || first[2].ID != ids[2] {
+        t.Fatalf("first cursor page: %+v err=%v", first, err)
+    }
+    after := &repo.ListPosition{ID: first[2].ID, CreatedAt: first[2].CreatedAt}
+    if err := items.Delete(ctx, after.ID, u.ID); err != nil {
+        t.Fatal(err)
+    }
+    mustCreate@Name@(t, env, u.ID, "newer")
+    last, err := items.ListByUserIDCursor(ctx, u.ID, after, 3)
+    if err != nil || len(last) != 1 || last[0].ID != ids[3] {
+        t.Fatalf("last cursor page: %+v err=%v", last, err)
+    }
+    after = &repo.ListPosition{ID: last[0].ID, CreatedAt: last[0].CreatedAt}
+    end, err := items.ListByUserIDCursor(ctx, u.ID, after, 3)
+    if err != nil || end == nil || len(end) != 0 {
+        t.Fatalf("cursor past end: %+v err=%v", end, err)
+    }
 }
 """
 
@@ -1691,6 +1950,8 @@ func Test@Name@Lifecycle(t *testing.T) {
         t.Fatalf("expected at least 1 @name@, got %+v", list)
     }
 
+    checkOwnedCursor(t, "/api/v1/user/@plural@", token, created.ID)
+
     w, body = doJSON(t, http.MethodPatch, "/api/v1/user/@plural@/"+created.ID, map[string]any{
         "title": "updated",
         "done":  true,
@@ -1716,7 +1977,7 @@ CREATE TABLE @plural@ (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_@plural@_user_created_at ON @plural@(user_id, created_at DESC);
+CREATE INDEX idx_@plural@_cursor ON @plural@(user_id, created_at DESC, id DESC);
 """
 
 MYSQL_UP_TEMPLATE = r"""-- 模块 @name@：@plural@（make new-module 生成，按领域需要调整）。
@@ -1727,7 +1988,7 @@ CREATE TABLE @plural@ (
     done       BOOLEAN NOT NULL DEFAULT FALSE,
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-    INDEX idx_@plural@_user_created (user_id, created_at DESC),
+    INDEX idx_@plural@_cursor (user_id, created_at DESC, id DESC),
     CONSTRAINT fk_@plural@_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """
@@ -1746,8 +2007,8 @@ CREATE TABLE "public"."@plural@" (
   PRIMARY KEY ("id"),
   CONSTRAINT "@plural@_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."users" ("id") ON UPDATE NO ACTION ON DELETE CASCADE
 );
--- Create index "idx_@plural@_user_created_at" to table: "@plural@"
-CREATE INDEX "idx_@plural@_user_created_at" ON "public"."@plural@" ("user_id", "created_at" DESC);
+-- Create index "idx_@plural@_cursor" to table: "@plural@"
+CREATE INDEX "idx_@plural@_cursor" ON "public"."@plural@" ("user_id", "created_at" DESC, "id" DESC);
 """
 
 MYSQL_SCHEMA_TEMPLATE = r"""-- Create "@plural@" table
@@ -1759,7 +2020,7 @@ CREATE TABLE `@plural@` (
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
-  INDEX `idx_@plural@_user_created` (`user_id`, `created_at` DESC),
+  INDEX `idx_@plural@_cursor` (`user_id`, `created_at` DESC, `id` DESC),
   CONSTRAINT `fk_@plural@_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE
 ) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;
 """
@@ -1853,6 +2114,7 @@ def main():
     new_files = [
         (backend / "internal/repo" / (name + "_repo.go"), render_tpl(REPO_IFACE_TEMPLATE)),
         (backend / "internal/repo/bunstore" / (name + "_repo.go"), render_tpl(BUN_REPO_TEMPLATE)),
+        (backend / "internal/repo/bunstore" / (name + "_repo_test.go"), render_tpl(BUN_LIST_TEST_TEMPLATE)),
         (service_dir / "service.go", render_tpl(SERVICE_TEMPLATE)),
         (service_dir / "service_test.go", render_tpl(SERVICE_TEST_TEMPLATE)),
         (backend / "internal/http" / ("user_" + name + ".go"), render_tpl(HANDLER_TEMPLATE)),
@@ -2015,6 +2277,7 @@ def main():
     touched_go = [
         "backend/internal/repo/" + name + "_repo.go",
         "backend/internal/repo/bunstore/" + name + "_repo.go",
+        "backend/internal/repo/bunstore/" + name + "_repo_test.go",
         "backend/internal/service/" + name + "/service.go",
         "backend/internal/service/" + name + "/service_test.go",
         "backend/internal/http/user_" + name + ".go",
@@ -2052,6 +2315,7 @@ def main():
             "go",
             "test",
             "./internal/repo",
+            "./internal/repo/bunstore",
             "./internal/service/" + name,
             "./internal/http",
             "./migrations",
@@ -2074,7 +2338,7 @@ def main():
     print("OK: 模块 %s 已生成并通过自检（gofmt / go build / 目标包 go test / integration tag go vet）。" % name)
     print("  migrations: %s, %s" % (rel(root, pg_files[0][0]), rel(root, mysql_files[0][0])))
     print("  repo/service/http: internal/{repo,service/%s,http} + bunstore + schema + openapi" % name)
-    print("  tests: service 单测、handler 测试、conformance 套件、E2E 已生成并接线；")
+    print("  tests: 仓储 SQL、service、handler、conformance、E2E 已生成并接线（含页码和游标列表）；")
     print("         其中 conformance/E2E 需要数据库，已通过 go vet 编译但未在自检中执行。")
     print("下一步：")
     print("  1. 按领域调整字段/校验/文案（模板当前沿用 title/done 结构），同步 OpenAPI 与测试；")

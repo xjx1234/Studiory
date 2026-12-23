@@ -204,6 +204,7 @@ func (f *fakeAdminService) Authorize(ctx context.Context, userID string) (string
 // ── fakeTodoService ───────────────────────────────────────────────────────────
 
 type fakeTodoService struct {
+	cursorFn func(context.Context, string, string, int) (pagination.CursorPage[todoservice.Item], error)
 	listFn   func(ctx context.Context, userID string, page pagination.Query) (pagination.List[todoservice.Item], error)
 	getFn    func(ctx context.Context, userID, todoID string) (*todoservice.Item, error)
 	createFn func(ctx context.Context, userID string, in *todoservice.CreateInput) (*todoservice.Item, error)
@@ -218,6 +219,13 @@ func (f *fakeTodoService) List(ctx context.Context, userID string, page paginati
 		return f.listFn(ctx, userID, page)
 	}
 	return pagination.List[todoservice.Item]{Items: []todoservice.Item{}, Total: 0}, nil
+}
+
+func (f *fakeTodoService) ListByCursor(ctx context.Context, userID, token string, limit int) (pagination.CursorPage[todoservice.Item], error) {
+	if f.cursorFn != nil {
+		return f.cursorFn(ctx, userID, token, limit)
+	}
+	return pagination.CursorPage[todoservice.Item]{Items: []todoservice.Item{}}, nil
 }
 
 func (f *fakeTodoService) Get(ctx context.Context, userID, todoID string) (*todoservice.Item, error) {

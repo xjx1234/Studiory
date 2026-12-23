@@ -47,7 +47,7 @@ CREATE TABLE `todos` (
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
-  INDEX `idx_todos_user_created` (`user_id`, `created_at` DESC),
+  INDEX `idx_todos_cursor` (`user_id`, `created_at` DESC, `id` DESC),
   CONSTRAINT `fk_todos_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE
 ) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;
 -- Create "user_oauth" table

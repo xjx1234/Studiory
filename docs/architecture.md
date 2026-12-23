@@ -94,11 +94,13 @@ make new-module NAME=order
 - **Service**：`internal/service/<name>/service.go` 与单测，沿用 `domainerr`、`LogSupport`、`pkg/pagination` 约定。
 - **HTTP**：`internal/http/user_<name>.go` Handler 与 `<Name>Module`（`/api/v1/user/<plural>`，登录 + 用户级限流），并在 `app.New` 装配 service 与模块。
 - **契约与文档**：`docs/api/openapi.yaml` 增补 schema 与 paths；`openapi_schema_test.go` 同步 schemaCase 与查询参数约束用例。
-- **测试**：service 单测、handler 测试、`internal/repo/conformance` 套件、`e2e` happy path；conformance 的 `reset`、`Run<Plural>` 入口与 PG/MySQL 两个 harness、HTTP 测试 fake 装配都会自动接线。
+- **测试**：`bunstore` 双方言 SQL 单测、service 单测、handler 测试、`internal/repo/conformance` 套件、`e2e` happy path；conformance 的 `reset`、`Run<Plural>` 入口与 PG/MySQL 两个 harness、HTTP 测试 fake 装配都会自动接线。
+
+生成的模块提供[两种分页接口](examples/todo-module.md#游标分页)：`GET /api/v1/user/orders?page=1&page_size=20` 返回总数；`GET /api/v1/user/orders/cursor?limit=20` 按 `(created_at, id)` 倒序续读，只返回 `items`、`next_cursor`。两者共享 `user_id` 条件和三列复合索引。自定义筛选条件时，应同时更新 SQL 与游标绑定范围，避免混用不同查询的结果。生成器不改写已生成模块。
 
 生成器只在独立的 `// scaffold:<名称>` 标记前插入 Go 代码；OpenAPI 使用 `# scaffold:<名称>`。不再按 Todo、Admin、Audit 的类型名、接口路径、清表 SQL 或用例描述定位。生成后保留标记，供后续模块复用。实体、行模型、fake 实现和数据库声明直接追加到文件末尾。
 
-**升级旧副本时**，请同步下面的标记及 `http/openapi_schema_test.go` 中的 `pageQuerySpecs`、`repo/constraints_test.go` 中的 `sort.Strings(want)`。每个标记在指定文件内只能出现一次，需保留正确的作用域和缩进。缺失或重复会在任何文件写入前报错，不会回退到旧式文本匹配。
+**升级旧副本时**，请同步下面的标记及 `http/openapi_schema_test.go` 中的 `pageQuerySpecs` / `cursorQuerySpecs`、`repo/constraints_test.go` 中的 `sort.Strings(want)`。游标模板还依赖 `pagination.CursorPage`、`ParseCursorQuery`、`service.OwnedCursorScope`、`repo.ListPosition`、`seekCreatedAtID` 以及 `bunstore/owned_list_test.go`、`e2e/owned_cursor_test.go` 中的共用测试。每个标记在指定文件内只能出现一次，需保留正确的作用域和缩进。缺失或重复会在任何文件写入前报错，不会回退到旧式文本匹配。
 
 | 文件（相对 `backend/internal`） | 标记名与位置 |
 |---|---|

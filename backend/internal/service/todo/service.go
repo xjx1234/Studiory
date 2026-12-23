@@ -39,6 +39,7 @@ type UpdateInput struct {
 // 映射集中在 internal/http/errors.go。
 type Service interface {
 	List(ctx context.Context, userID string, page pagination.Query) (pagination.List[Item], error)
+	ListByCursor(ctx context.Context, userID, token string, limit int) (pagination.CursorPage[Item], error)
 	Get(ctx context.Context, userID, todoID string) (*Item, error)
 	Create(ctx context.Context, userID string, in *CreateInput) (*Item, error)
 	Update(ctx context.Context, userID, todoID string, in *UpdateInput) (*Item, error)
@@ -93,6 +94,37 @@ func (s *serviceImpl) List(ctx context.Context, userID string, page pagination.Q
 	}
 
 	return pagination.NewList(items, page, total), nil
+}
+
+func (s *serviceImpl) ListByCursor(ctx context.Context, userID, token string, limit int) (pagination.CursorPage[Item], error) {
+	var page pagination.CursorPage[Item]
+	uid, err := baseservice.ParseUUIDError(userID)
+	if err != nil {
+		return page, err
+	}
+	if limit < 1 || limit > pagination.MaxPageSize {
+		return page, domainerr.New(domainerr.CodeInvalidArgument, "invalid cursor limit")
+	}
+	scope := baseservice.OwnedCursorScope("todos", uid)
+	after, err := scope.Decode(token)
+	if err != nil {
+		return page, err
+	}
+	rows, err := s.todos.ListByUserIDCursor(ctx, uid, after, int32(limit+1))
+	if err != nil {
+		s.LogInternal(ctx, "ListByCursor todos", err, baseservice.UserIDField(userID))
+		return page, domainerr.Wrap(domainerr.CodeInternal, "list todos by cursor", err)
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		page.NextCursor = scope.Encode(repo.ListPosition{CreatedAt: last.CreatedAt, ID: last.ID})
+	}
+	page.Items = make([]Item, 0, len(rows))
+	for i := range rows {
+		page.Items = append(page.Items, toItem(&rows[i]))
+	}
+	return page, nil
 }
 
 func (s *serviceImpl) Get(ctx context.Context, userID, todoID string) (*Item, error) {

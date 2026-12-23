@@ -10,6 +10,12 @@ import (
 // - repo 层 types 是“数据访问层的稳定结构”，供 usecase 使用。
 // - 不直接暴露驱动/映射类型（pgtype、bun 模型等），避免上层被数据库细节绑死。
 
+// ListPosition 是最后一条已返回记录的完整排序键，时间保留数据库微秒精度。
+type ListPosition struct {
+	CreatedAt time.Time
+	ID        uuid.UUID
+}
+
 type User struct {
 	ID           uuid.UUID
 	Phone        *string

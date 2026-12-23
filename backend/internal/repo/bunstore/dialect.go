@@ -22,8 +22,8 @@ type Dialect interface {
 	runTx(ctx context.Context, db *bun.DB, fn func(context.Context, bun.Tx) error) error
 	// updatedAtExpr 返回写 updated_at 的 SQL 表达式（UPDATE 用，INSERT 交给库默认）。
 	updatedAtExpr() string
-	// seekUsers 为两类引擎生成适合复合索引的严格降序边界。
-	seekUsers(q *bun.SelectQuery, after repo.UserListPosition)
+	// seekCreatedAtID 为两类引擎生成适合复合索引的严格降序边界。
+	seekCreatedAtID(q *bun.SelectQuery, after repo.ListPosition)
 	// likeOp 返回关键字模糊匹配的大小写不敏感算子（ILIKE / LIKE）。
 	likeOp() string
 	// likeEscapeClause 返回 LIKE 的显式转义子句（含前导空格），用于把

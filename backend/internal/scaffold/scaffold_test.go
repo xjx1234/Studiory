@@ -136,6 +136,7 @@ func TestNewModuleScaffold(t *testing.T) {
 	backend := filepath.Join(dst, "backend")
 	for _, rel := range []string{
 		"internal/repo/scaffoldprobe_repo.go",
+		"internal/repo/bunstore/scaffoldprobe_repo_test.go",
 		"internal/repo/bunstore/scaffoldprobe_repo.go",
 		"internal/service/scaffoldprobe/service.go",
 		"internal/service/scaffoldprobe/service_test.go",
@@ -157,7 +158,16 @@ func TestNewModuleScaffold(t *testing.T) {
 				t.Fatalf("glob %s: %v", dir, err)
 			}
 			if len(matches) != 1 {
-				t.Errorf("%s: expected exactly 1 scaffoldprobes%s migration, got %v", dir, suffix, matches)
+				t.Fatalf("%s: expected exactly 1 scaffoldprobes%s migration, got %v", dir, suffix, matches)
+			}
+			if suffix == ".up.sql" {
+				ddl, err := os.ReadFile(matches[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(ddl), "(user_id, created_at DESC, id DESC)") {
+					t.Errorf("missing owner cursor index in %s", matches[0])
+				}
 			}
 		}
 	}
@@ -170,6 +180,8 @@ func TestNewModuleScaffold(t *testing.T) {
 	for _, want := range []string{
 		"    ScaffoldprobeItem:",
 		"  /api/v1/user/scaffoldprobes:",
+		"  /api/v1/user/scaffoldprobes/cursor:",
+		"    ScaffoldprobeCursorData:",
 		"  /api/v1/user/scaffoldprobes/{id}:",
 	} {
 		if !strings.Contains(openapi, want) {

@@ -15,7 +15,8 @@ import (
 )
 
 type fakeTodoRepo struct {
-	items []repo.Todo
+	cursorFn func(uuid.UUID, *repo.ListPosition, int32) ([]repo.Todo, error)
+	items    []repo.Todo
 
 	// 错误注入：非 nil 时对应方法直接返回该错误，用于覆盖 service 层的内部错误分支。
 	countErr  error
@@ -24,6 +25,72 @@ type fakeTodoRepo struct {
 	createErr error
 	updateErr error
 	deleteErr error
+}
+
+func (r *fakeTodoRepo) ListByUserIDCursor(_ context.Context, uid uuid.UUID, after *repo.ListPosition, limit int32) ([]repo.Todo, error) {
+	return r.cursorFn(uid, after, limit)
+}
+
+func TestCursorTraversal(t *testing.T) {
+	uid := uuid.New()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 123456000, time.FixedZone("UTC+8", 8*3600))
+	first := repo.Todo{ID: uuid.New(), CreatedAt: at}
+	second := repo.Todo{ID: uuid.New(), CreatedAt: at.Add(-time.Microsecond)}
+	r := &fakeTodoRepo{countErr: errors.New("unexpected count"), listErr: errors.New("unexpected offset")}
+	calls := 0
+	r.cursorFn = func(owner uuid.UUID, after *repo.ListPosition, limit int32) ([]repo.Todo, error) {
+		calls++
+		if owner != uid {
+			t.Fatal("wrong owner")
+		}
+		if calls == 1 {
+			if after != nil || limit != 2 {
+				t.Fatalf("first query: after=%+v limit=%d", after, limit)
+			}
+			return []repo.Todo{first, second}, nil
+		}
+		if after == nil || after.ID != first.ID || !after.CreatedAt.Equal(at) || limit != 3 {
+			t.Fatalf("next query: after=%+v limit=%d", after, limit)
+		}
+		return []repo.Todo{second}, nil
+	}
+	svc := New(r)
+	page, err := svc.ListByCursor(t.Context(), uid.String(), "", 1)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != first.ID.String() || page.NextCursor == "" {
+		t.Fatalf("first: %+v err=%v", page, err)
+	}
+	if _, err := svc.ListByCursor(t.Context(), uuid.NewString(), page.NextCursor, 2); !domainerr.IsCode(err, domainerr.CodeInvalidArgument) {
+		t.Fatalf("cross-user cursor: %v", err)
+	}
+	last, err := svc.ListByCursor(t.Context(), uid.String(), page.NextCursor, 2)
+	if err != nil || len(last.Items) != 1 || last.Items[0].ID != second.ID.String() || last.NextCursor != "" || calls != 2 {
+		t.Fatalf("last: %+v err=%v calls=%d", last, err, calls)
+	}
+}
+
+func TestCursorErrorsAndEmptyPage(t *testing.T) {
+	uid := uuid.NewString()
+	r := &fakeTodoRepo{}
+	svc := New(r)
+	for _, tc := range []struct {
+		owner, token string
+		limit        int
+	}{
+		{"bad", "", 1}, {uid, "", 0}, {uid, "", 101}, {uid, "bad!", 1},
+	} {
+		if _, err := svc.ListByCursor(t.Context(), tc.owner, tc.token, tc.limit); !domainerr.IsCode(err, domainerr.CodeInvalidArgument) {
+			t.Errorf("invalid input: %v", err)
+		}
+	}
+	r.cursorFn = func(uuid.UUID, *repo.ListPosition, int32) ([]repo.Todo, error) { return nil, r.listErr }
+	page, err := svc.ListByCursor(t.Context(), uid, "", 100)
+	if err != nil || page.Items == nil || len(page.Items) != 0 || page.NextCursor != "" {
+		t.Fatalf("empty page: %+v err=%v", page, err)
+	}
+	r.listErr = errors.New("read failed")
+	if _, err := svc.ListByCursor(t.Context(), uid, "", 1); !domainerr.IsCode(err, domainerr.CodeInternal) {
+		t.Fatalf("repository failure: %v", err)
+	}
 }
 
 func (r *fakeTodoRepo) CountByUserID(_ context.Context, userID uuid.UUID) (int64, error) {

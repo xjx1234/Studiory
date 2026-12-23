@@ -18,7 +18,7 @@
   静默数据损坏必须变成启动失败）。
 - **方言策略**：新增 `internal/repo/bunstore/dialect_<x>.go` 实现 `Dialect` 接口——唯一约束错误
   映射、事务隔离与死锁重试策略、`updated_at` 表达式、`LIKE` 大小写语义与**通配符转义子句**
-  （`seekUsers` 需支持 `(created_at, id)` 严格降序续页及微秒时间；`likeOp` + `likeEscapeClause`：反斜杠字面量在 PG/MySQL 写法不同，必须由方言给出，
+  （`seekCreatedAtID` 需支持 `(created_at, id)` 严格降序续页及微秒时间；`likeOp` + `likeEscapeClause`：反斜杠字面量在 PG/MySQL 写法不同，必须由方言给出，
   否则用户输入的 `%`/`_` 会变成通配）。共享文件**不得**按
   驱动分支（ADR 0002 决策 2）；先在方言 spike 中实测这些语义（错误码、行数语义、JSON 绑定/转义、
   collation），再写实现。

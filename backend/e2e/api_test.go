@@ -91,6 +91,8 @@ func TestTodoLifecycle(t *testing.T) {
 		t.Fatalf("expected at least 1 todo, got %+v", list)
 	}
 
+	checkOwnedCursor(t, "/api/v1/user/todos", token, created.ID)
+
 	w, body = doJSON(t, http.MethodPatch, "/api/v1/user/todos/"+created.ID, map[string]any{
 		"title": "updated",
 		"done":  true,

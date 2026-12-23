@@ -28,14 +28,26 @@ func (r *todoRepo) CountByUserID(ctx context.Context, userID uuid.UUID) (int64, 
 
 // ListByUserIDPaginated 用唯一 ID 打破创建时间并列，保持静态数据跨页顺序稳定。
 func (r *todoRepo) ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]repo.Todo, error) {
+	return r.listByUserID(ctx, userID, nil, limit, offset)
+}
+
+// ListByUserIDCursor 只使用严格降序边界；不查总数，不依赖游标行仍存在。
+func (r *todoRepo) ListByUserIDCursor(ctx context.Context, userID uuid.UUID, after *repo.ListPosition, limit int32) ([]repo.Todo, error) {
+	return r.listByUserID(ctx, userID, after, limit, 0)
+}
+
+func (r *todoRepo) listByUserID(ctx context.Context, userID uuid.UUID, after *repo.ListPosition, limit, offset int32) ([]repo.Todo, error) {
+	if limit <= 0 {
+		return []repo.Todo{}, nil
+	}
 	rows := make([]*todoRow, 0)
-	err := r.idb.NewSelect().
-		Model(&rows).
-		Where("user_id = ?", userID).
-		Order("created_at DESC", "id DESC").
-		Limit(int64(limit)).
-		Offset(int64(offset)).
-		Scan(ctx)
+	q := r.idb.NewSelect().Model(&rows).Where("user_id = ?", userID)
+	if after != nil {
+		r.d.seekCreatedAtID(q, *after)
+	} else if offset > 0 {
+		q.Offset(int64(offset))
+	}
+	err := q.Order("created_at DESC", "id DESC").Limit(int64(limit)).Scan(ctx)
 	if err != nil {
 		return nil, err
 	}

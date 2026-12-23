@@ -49,6 +49,25 @@ func (h *UserTodoHandler) List(c *gin.Context) {
 	resp.OK(c, list)
 }
 
+// ListByCursor GET /api/v1/user/todos/cursor
+func (h *UserTodoHandler) ListByCursor(c *gin.Context) {
+	userID, ok := mustUserID(c)
+	if !ok {
+		return
+	}
+	token, limit, ok := pagination.ParseCursorQuery(c)
+	if !ok {
+		resp.Fail(c, errcode.ErrBadRequest)
+		return
+	}
+	page, err := h.svc.ListByCursor(c.Request.Context(), userID, token, limit)
+	if err != nil {
+		failDomain(c, err)
+		return
+	}
+	resp.OK(c, page)
+}
+
 // Create POST /api/v1/user/todos
 func (h *UserTodoHandler) Create(c *gin.Context) {
 	userID, ok := mustUserID(c)

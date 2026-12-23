@@ -247,6 +247,18 @@ components:
           type: string
           example: "2026-06-05T10:00:00Z"
 
+    TodoCursorData:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TodoItem'
+        next_cursor:
+          type: string
+          description: 下一页游标，空串表示结束。请原样传回，不要从展示时间重建。
+
     TodoListData:
       type: object
       required: [items, page, page_size, total]
@@ -877,6 +889,47 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/TodoItem'
+
+  /api/v1/user/todos/cursor:
+    get:
+      tags: [user]
+      summary: 按游标连续读取当前用户的 todos
+      description: >-
+        按 created_at DESC、id DESC 排序，不查询 total。首次省略 cursor，后续传入 next_cursor。
+        游标仅适用于当前用户及当前模块，不保证快照一致性。不可混用 page 或 page_size。
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: cursor
+          schema: {type: string, maxLength: 160}
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TodoCursorData'
+        '400':
+          description: 无效游标、查询范围不匹配、limit 非法或混用页码参数（code 20001）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
 
   /api/v1/user/todos/{id}:
     parameters:

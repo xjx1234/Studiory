@@ -13,6 +13,7 @@
 
 ### 新增
 
+- Todo 与新生成模块增加[游标列表](docs/examples/todo-module.md#游标分页)（`/cursor?limit=20`），原页码接口及后台游标格式不变。先应用 PostgreSQL `000011` 或 MySQL `000008` 替换 Todo 复合索引。自定义 `TodoRepo` 和 Todo Service 分别需实现 `ListByUserIDCursor`、`ListByCursor`。已有业务模块不会自动改写。
 - 后台新增 [GET /api/v1/admin/users/cursor](docs/examples/admin-user-management.md#游标分页与分批导出)，按 `(created_at, id)` 续读，不查总数。页码接口不变。升级时先应用 PostgreSQL `000010` 或 MySQL `000007` 复合索引迁移，评估大表建索引开销。自定义后台服务需实现 `ListUsersByCursor`，自定义用户仓储需支持 `ListUsersParams.After`。
 - 新增 `POST /api/v1/auth/reset-password`，支持通过手机或邮箱验证码重置密码。改密及重置成功时，`sessions_revoked=false` 表示旧会话吊销待补偿，不需要再次提交密码。见 [API 契约](docs/api/openapi.yaml)。
 - 增加 [OpenTelemetry 追踪](docs/tracing.md)，可关联 HTTP、数据库、Redis 和 OAuth 外呼；默认关闭。
@@ -29,7 +30,7 @@
 - Refresh Token 严格单次使用。客户端应串行刷新，并发重复使用同一令牌会吊销该会话。验证码默认连续输错 3 次后失效。见[会话说明](docs/session.md)和[验证码说明](docs/code-sender.md)。
 - 公开路由、用户路由和敏感认证路由分别挂载限流器，新增鉴权路由无需修改路径前缀列表。
 - 用户资料及 Todo 的 PATCH 只更新显式提交的字段。并发修改昵称和头像不再相互覆盖；自定义 `UserRepo.UpdateProfile` 实现需将昵称和头像参数改为 `*string`，`nil` 表示省略。头像可用空字符串清空，非空时只接受带主机名的 HTTPS 地址。
-- 后台用户、Todo 和新生成模块的列表统一按 `created_at DESC, id DESC` 排序，避免静态数据因创建时间相同而跨页重复或遗漏。分页参数不变；翻页期间增删记录仍可能使 OFFSET 偏移。
+- 后台用户、Todo 和新生成模块的列表统一按 `created_at DESC, id DESC` 排序，避免静态数据因创建时间相同而跨页重复或遗漏。原页码分页参数不变；翻页期间增删记录仍可能使 OFFSET 偏移。
 - [OAuth](docs/oauth.md) 外呼错误和追踪信息脱敏；Apple 登录校验受众及过期时间，区分 JWKS 上游故障与无效令牌，并对刷新失败进行指数退避。移除未使用的 `OAUTH_WECHAT_APP_SECRET`。
 - [Seed 初始管理员](docs/deploy.md#初始化管理员)使用与注册一致的密码规则和 bcrypt 成本，重复执行不覆盖已有管理员密码。
 

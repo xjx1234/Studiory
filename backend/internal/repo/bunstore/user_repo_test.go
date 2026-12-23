@@ -118,11 +118,7 @@ func TestUserCursorSQLAndMapping(t *testing.T) {
 			t.Fatalf("mapped page: %+v %v", rows, err)
 		}
 		q := r.take(t, 1)[0]
-		bound := "((created_at, id) < ('2026-12-01 02:00:00.123456+00:00', '" + fixtureID.String() + "'))"
-		if _, ok := s.d.(mysqlDialect); ok {
-			bound = "((created_at < '2026-12-01 02:00:00.123456' OR (created_at = '2026-12-01 02:00:00.123456' AND id < '" + fixtureID.String() + "')))"
-		}
-		requireSQL(t, q, "WHERE (status = 'active') AND "+bound)
+		requireSQL(t, q, "WHERE (status = 'active') AND "+expectedCursorBound(s))
 		unquoted := withoutIdentQuotes(q)
 		if !strings.HasSuffix(unquoted, " ORDER BY created_at DESC, id DESC LIMIT 21") || strings.Contains(q, " OFFSET ") {
 			t.Fatalf("wrong keyset order or offset: %s", q)

@@ -27,7 +27,7 @@ func (pgDialect) runTx(ctx context.Context, db *bun.DB, fn func(context.Context,
 
 func (pgDialect) updatedAtExpr() string { return "CURRENT_TIMESTAMP" }
 
-func (pgDialect) seekUsers(q *bun.SelectQuery, after repo.UserListPosition) {
+func (pgDialect) seekCreatedAtID(q *bun.SelectQuery, after repo.ListPosition) {
 	q.Where("(created_at, id) < (?, ?)", after.CreatedAt.UTC(), after.ID)
 }
 

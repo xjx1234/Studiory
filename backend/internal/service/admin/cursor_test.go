@@ -53,6 +53,20 @@ func TestCursorTraversal(t *testing.T) {
 	}
 }
 
+// 固定抽取共用编解码器之前的线上协议，避免滚动发布时旧游标失效。
+func TestAdminCursorV1Compatibility(t *testing.T) {
+	const token = "djF8MjAyNi0xMi0wMVQwMjowMDowMC4xMjM0NTZafDAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMHxpdkE0NzRpX3JxUDE0Q2VCQjhBdDhyaldSdk9JRldQR2RCSWRaSnZUMmdB"
+	in := ListInput{Status: repo.StatusActive, Keyword: "example"}
+	u := &repo.User{CreatedAt: time.Date(2026, 12, 1, 2, 0, 0, 123456000, time.UTC)}
+	if encodeCursor(u, in) != token {
+		t.Fatal("admin cursor format changed")
+	}
+	got, err := filterKey(in).Decode(token)
+	if err != nil || got == nil || got.ID != u.ID || !got.CreatedAt.Equal(u.CreatedAt) {
+		t.Fatalf("legacy admin cursor: %+v, %v", got, err)
+	}
+}
+
 func TestCursorInvalidInput(t *testing.T) {
 	svc := New(testutil.NewFakeUserRepo())
 	in := ListInput{Keyword: "example", Status: repo.StatusActive}
@@ -65,8 +79,8 @@ func TestCursorInvalidInput(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"bad!", good + "\n", strings.Repeat("a", 161),
-		base64.RawURLEncoding.EncodeToString([]byte("v1|bad|bad|" + filterKey(in))),
-		base64.RawURLEncoding.EncodeToString([]byte("v1|2026-01-01T00:00:00.000000Z|bad|" + filterKey(in))),
+		base64.RawURLEncoding.EncodeToString([]byte("v1|bad|bad|" + string(filterKey(in)))),
+		base64.RawURLEncoding.EncodeToString([]byte("v1|2026-01-01T00:00:00.000000Z|bad|" + string(filterKey(in)))),
 	} {
 		if _, err := svc.ListUsersByCursor(t.Context(), in, bad, 10); !domainerr.IsCode(err, domainerr.CodeInvalidArgument) {
 			t.Errorf("malformed cursor: %v", err)

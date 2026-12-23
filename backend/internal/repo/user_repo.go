@@ -2,7 +2,6 @@ package repo
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -17,11 +16,8 @@ type CreateUserParams struct {
 	Role         string
 }
 
-// UserListPosition 是最后一条已返回记录的完整排序键，时间保留数据库微秒精度。
-type UserListPosition struct {
-	CreatedAt time.Time
-	ID        uuid.UUID
-}
+// UserListPosition 保留原有后台仓储接口的类型名。
+type UserListPosition = ListPosition
 
 // ListUsersParams 后台用户列表查询入参。
 // Keyword 为空时不做模糊匹配；Status 为空时不做状态过滤。

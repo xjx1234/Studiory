@@ -1121,7 +1121,7 @@ make new-module NAME=order
 |----|----------|----------|
 | 迁移 / 声明 | `backend/migrations/<next>_<plural>.{up,down}.sql`、`backend/migrations/mysql/<next>_<plural>.{up,down}.sql`、`backend/schema/{postgres,mysql}.sql` | 两引擎结构同构，供 dbparity 与 `make schema-drift` 校验 |
 | Repo 接口 | `internal/repo/<name>_repo.go`、实体追加到 `internal/repo/types.go` | `repo.Storage` 新增 `<Plural>() <Name>Repo`；`constraints_test.go` 的冻结方法集同步更新 |
-| Repo 实现 | `internal/repo/bunstore/<name>_repo.go`、模型追加到 `bunstore/models.go` | `Store` 新增访问器 |
+| Repo 实现 | `internal/repo/bunstore/<name>_repo.go` 和 `<name>_repo_test.go`、模型追加到 `bunstore/models.go` | `Store` 新增访问器 |
 | Service | `internal/service/<name>/service.go` 与 `service_test.go` | — |
 | HTTP | `internal/http/user_<name>.go`、`user_<name>_test.go` | `module.go` 新增 `<Name>Module`；`app.go` 构造 service 并追加到 `Modules`；测试 fake 与 `testServer` 同步接线 |
 | 契约与文档 | `docs/api/openapi.yaml`、`openapi_schema_test.go` | schema/paths、schemaCase 与查询参数约束用例同步追加 |
@@ -1140,13 +1140,15 @@ make new-module NAME=order
 - 接口放在 `internal/repo/<name>_repo.go`，实体放在 `internal/repo/types.go`；只暴露与驱动无关的领域结构。
 - 生产实现放 `internal/repo/bunstore/`：bun 只允许出现在 `internal/repo` 层（`constraints_test.go` 强制），迁移仍由 golang-migrate 执行。
 - 写路径约定（ADR 0002 决策 3）：Create 由客户端生成 UUID、显式列出写入列、`Exec` 后按 `(id, user_id)` 回查（不用 `RETURNING`）；Update 是 PATCH 语义——入参用 `*string` / `*bool`，只把非 nil 字段放进 SET，未提供的字段保持原值，并始终用方言 `updatedAtExpr()` 推进 `updated_at`；Update/Delete 不存在目标时经 `wrapErr` 映射 `repo.ErrNotFound`；List 按 `created_at DESC, id DESC` 排序且空集返回空切片。
+- `ListByUserIDCursor` 先按 `user_id` 限定范围，再通过 `seekCreatedAtID` 增加严格续页条件。索引为 `(user_id, created_at DESC, id DESC)`；PostgreSQL 使用行比较，MySQL 展开为两个范围条件。不执行 `COUNT` 或 `OFFSET`。
 - 生成的 conformance 套件覆盖 Create/Get、Update、Delete、跨用户隔离与分页顺序；两套 harness（PG/MySQL）会跑同一组断言，`make test-integration` 需要本机 Docker。
 
 ### 8.3 Service：领域错误与日志
 
 - 包名 `<name>service`，接口方法与实现返回 `error`；错误使用 `internal/service/domainerr`（`Code` + 仅供日志的 `Msg`/cause），service 层不得导入 `pkg/errcode`（depguard 规则 `service-no-errcode` 会拒绝）。
 - 入参 UUID 用 `baseservice.ParseUUIDError` / `ParseUUIDPairError`；`repo.ErrNotFound` 映射 `domainerr.CodeNotFound`；内部错误 `domainerr.Wrap(CodeInternal, ...)` 并先调用 `s.LogInternal(ctx, "...", err, baseservice.UserIDField(userID), zap.String("<name>_id", id))`。
-- 嵌入 `baseservice.LogSupport` 并通过 `WithLogger` 注入 `*zap.Logger`；分页使用 `pkg/pagination.Query`、`LimitInt32/OffsetInt32` 与 `pagination.NewList`。
+- 嵌入 `baseservice.LogSupport` 并通过 `WithLogger` 注入 `*zap.Logger`；页码分页使用 `pkg/pagination.Query`、`LimitInt32/OffsetInt32` 与 `pagination.NewList`。
+- 游标分页独立挂在 `/cursor`，参数为 `cursor` 和 `limit`。`baseservice.OwnedCursorScope` 将游标绑定到模块和用户；服务多取一条判断是否结束，从最后一条返回记录生成游标，响应为 `pagination.CursorPage[Item]`。详见[接口示例](examples/todo-module.md#游标分页)。
 
 ### 8.4 HTTP：Handler、Module 与装配
 
@@ -1172,9 +1174,9 @@ resp.OK(c, item)
 
 ### 8.5 OpenAPI、契约与测试门禁
 
-- `docs/api/openapi.yaml` 增加 `<Name>Item`、`<Name>ListData`、`Create<Name>Req`、`Update<Name>Req` 四个 schema 与列表/创建/详情/更新/删除操作；字段、`required`、`minLength/maxLength`、分页参数约束必须与 DTO 和 `pkg/pagination` 常量一致。
+- `docs/api/openapi.yaml` 增加 `<Name>Item`、`<Name>ListData`、`<Name>CursorData`、`Create<Name>Req`、`Update<Name>Req` 五个 schema 与页码列表/游标列表/创建/详情/更新/删除操作；字段、`required`、`minLength/maxLength`、分页参数约束必须与 DTO 和 `pkg/pagination` 常量一致。
 - `openapi_schema_test.go` 同步 schemaCase（请求/响应类型与样例）与查询参数约束用例；`make openapi-check` 会校验路由操作集与 schema 双向一致，漏同步会直接红。
-- 生成的测试覆盖：service 单测（成功/校验/内部错误分支）、handler 测试、conformance 套件（`make test-integration`）与 E2E happy path（`make test-e2e`）。
+- 生成的测试覆盖：仓储 SQL 断言、service 单测（成功/校验/内部错误分支）、handler 测试、conformance 套件（`make test-integration`）与 E2E happy path（`make test-e2e`）。
 - 提交前建议执行 `make lint`（默认与 integration 两种构建标签各扫一遍）、`make test`、`make openapi-check`；本地有数据库时再跑 `make migrate-up`（PG 与 `DB_DRIVER=mysql`）、`make schema-drift`。
 
 > 模板字段只是起点：改完领域字段后，请同步 repo/bunstore/service/handler、OpenAPI、契约测试与 conformance/E2E；不要用同一个 `NAME` 重跑脚本（预检会拒绝覆盖）。脚本的端到端行为由 `backend/internal/scaffold/scaffold_test.go` 在临时副本上执行 `make new-module NAME=order` 验证。

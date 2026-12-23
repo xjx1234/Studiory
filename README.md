@@ -195,7 +195,8 @@ MySQL 已知限制：
 - `GET /api/v1/admin/users/cursor`：管理员[游标分页与分批导出](docs/examples/admin-user-management.md#游标分页与分批导出)，原页码接口继续保留
 - `GET /api/v1/user/profile`：获取当前登录用户资料
 - `PATCH /api/v1/user/profile`：更新当前登录用户资料（PATCH 语义：省略字段保留原值，显式空串用于清空）
-- `GET /api/v1/user/todos?page=&page_size=`：待办列表（分页）
+- `GET /api/v1/user/todos?page=&page_size=`：待办页码列表，支持跳页并返回总数
+- `GET /api/v1/user/todos/cursor?limit=20`：[待办游标分页](docs/examples/todo-module.md#游标分页)，适合滚动加载；`make new-module` 也会生成这两种接口
 - `PATCH /api/v1/user/todos/:id`：部分更新待办（只改请求体中出现的字段，`done` 可显式置 `false`）
 - `POST /api/v1/auth/login`（`grant_type=oauth`）：第三方登录，见 [docs/oauth.md](docs/oauth.md)
 - `POST /api/v1/auth/reset-password`：凭一次性验证码重置密码（密码与吊销任务同事务提交，返回 `sessions_revoked` 表示吊销是否已完成）

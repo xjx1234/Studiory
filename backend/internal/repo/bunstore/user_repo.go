@@ -116,7 +116,7 @@ func (r *userRepo) List(ctx context.Context, p *repo.ListUsersParams) ([]*repo.U
 	q := r.idb.NewSelect().Model(&rows)
 	applyUserFilters(q, r.d, p.Keyword, p.Status)
 	if p.After != nil {
-		r.d.seekUsers(q, *p.After)
+		r.d.seekCreatedAtID(q, *p.After)
 	} else if p.Offset > 0 {
 		q.Offset(int64(p.Offset))
 	}

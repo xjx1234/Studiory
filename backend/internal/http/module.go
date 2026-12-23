@@ -100,6 +100,7 @@ func (m TodoModule) Register(v1 *gin.RouterGroup) error {
 	h := NewUserTodoHandler(m.Svc)
 	g := v1.Group("/user", m.Auth, m.RateLimit).Group("/todos")
 	g.GET("", h.List)
+	g.GET("/cursor", h.ListByCursor)
 	g.POST("", h.Create)
 	g.GET("/:id", h.Get)
 	g.PATCH("/:id", h.Update)

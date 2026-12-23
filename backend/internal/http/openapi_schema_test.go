@@ -170,6 +170,15 @@ func TestOpenAPISchemaMatchesHandlers(t *testing.T) {
 			responseType: reflect.TypeOf(pagination.List[todoservice.Item]{}),
 		},
 		{
+			name:         "cursor todos",
+			method:       http.MethodGet,
+			template:     "/api/v1/user/todos/cursor",
+			query:        "?cursor=example&limit=20",
+			queryParams:  []string{"cursor", "limit"},
+			headers:      authHeaders(repo.RoleUser),
+			responseType: reflect.TypeOf(pagination.CursorPage[todoservice.Item]{}),
+		},
+		{
 			name:         "create todo",
 			method:       http.MethodPost,
 			template:     "/api/v1/user/todos",
@@ -845,8 +854,16 @@ func pageQuerySpecs() []queryParamSpec {
 	}
 }
 
+func cursorQuerySpecs() []queryParamSpec {
+	num := func(v float64) *float64 { return &v }
+	return []queryParamSpec{
+		{name: "cursor", typ: "string"},
+		{name: "limit", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
+	}
+}
+
 // TestOpenAPIQueryParamConstraints 把列表接口的查询参数约束钉到代码常量：
-// page/page_size 的 minimum/maximum/default 必须与 pkg/pagination 常量一致，
+// page/page_size/limit 的 minimum/maximum/default 必须与 pkg/pagination 常量一致，
 // status 的 enum 必须与 repo 的状态常量一致；改常量而漏改文档会失败。
 func TestOpenAPIQueryParamConstraints(t *testing.T) {
 	doc, err := openapi.LoadDocument(openapiSpecPath(t))
@@ -859,6 +876,10 @@ func TestOpenAPIQueryParamConstraints(t *testing.T) {
 		params []queryParamSpec
 	}{
 		// scaffold:query-cases
+		{
+			key:    "GET /api/v1/user/todos/cursor",
+			params: cursorQuerySpecs(),
+		},
 		{
 			key:    "GET /api/v1/user/todos",
 			params: pageQuerySpecs(),
