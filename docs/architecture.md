@@ -32,7 +32,7 @@ Client
 | `/api/v1/user/*` | JWT | 面向终端用户 |
 | `/api/v1/admin/*` | JWT + `RequireRole("admin")` | 面向运营/管理 |
 
-管理端模块在 `Module.Register` 中把路由挂到 `/admin` 分组并带上 `middleware.RequireRole(repo.RoleAdmin)`（参考 `AdminModule` 与 `internal/http/module.go`）。
+管理端模块在 `Module.Register` 中把路由挂到 `/admin` 分组并带上 `middleware.RequireRoleDB`（参考 `AdminModule` 与 `internal/http/module.go`）。
 
 管理操作还有两条跨模块约束：
 
@@ -87,7 +87,7 @@ Client
 make new-module NAME=order
 ```
 
-脚本（`scripts/new-module.sh` → `scripts/new_module.py`）先校验名称：只接受单个小写字母数字单词（`^[a-z][a-z0-9]*$`），拒绝内置模块保留名（`auth`/`user`/`todo`/`admin`）、已存在的 service 目录与已存在的表名；冲突或锚点缺失时直接失败且不改动仓库。随后它按当前两套迁移目录的最大序号生成下一个版本，并同步追加声明式 schema 与以下竖切片：
+脚本（`scripts/new-module.sh` → `scripts/new_module.py`）先校验名称：只接受单个小写字母数字单词（`^[a-z][a-z0-9]*$`），拒绝内置模块保留名（`auth`/`user`/`todo`/`admin`）、已存在的 service 目录与已存在的表名；冲突或生成标记不唯一时直接失败且不改动仓库。随后它按当前两套迁移目录的最大序号生成下一个版本，并同步追加声明式 schema 与以下竖切片：
 
 - **迁移与声明式 schema**：`backend/migrations/<next>_<plural>.up.sql` / `.down.sql` 与 `backend/migrations/mysql/` 下的同名版本，并同步追加 `backend/schema/{postgres,mysql}.sql`；两引擎结构保持同构（dbparity 与 `make schema-drift` 可校验）。
 - **Repo**：`internal/repo/<name>_repo.go` 接口、`internal/repo/bunstore/<name>_repo.go` 实现与模型；并在 `repo.Storage`、`bunstore.Store` 暴露 `<Plural>()`，同步更新 `constraints_test.go` 的方法集冻结清单。
@@ -96,14 +96,22 @@ make new-module NAME=order
 - **契约与文档**：`docs/api/openapi.yaml` 增补 schema 与 paths；`openapi_schema_test.go` 同步 schemaCase 与查询参数约束用例。
 - **测试**：service 单测、handler 测试、`internal/repo/conformance` 套件、`e2e` happy path；conformance 的 `reset`、`Run<Plural>` 入口与 PG/MySQL 两个 harness、HTTP 测试 fake 装配都会自动接线。
 
-生成器不依赖 Todo 的构造、路由或测试调用。`// scaffold:` 是独立的插入标记，新增代码插在标记前，标记保留供下次生成使用。下游若只升级生成脚本，须在下列位置补齐对应整行注释。每个标记在指定文件中必须恰好出现一次；缺失、重复都会在写文件前报错。
+生成器只在独立的 `// scaffold:<名称>` 标记前插入 Go 代码；OpenAPI 使用 `# scaffold:<名称>`。不再按 Todo、Admin、Audit 的类型名、接口路径、清表 SQL 或用例描述定位。生成后保留标记，供后续模块复用。实体、行模型、fake 实现和数据库声明直接追加到文件末尾。
 
-| 文件（相对 `backend/internal`） | 标记与位置 |
+**升级旧副本时**，请同步下面的标记及 `http/openapi_schema_test.go` 中的 `pageQuerySpecs`、`repo/constraints_test.go` 中的 `sort.Strings(want)`。每个标记在指定文件内只能出现一次，需保留正确的作用域和缩进。缺失或重复会在任何文件写入前报错，不会回退到旧式文本匹配。
+
+| 文件（相对 `backend/internal`） | 标记名与位置 |
 |---|---|
-| `app/app.go` | `// scaffold:services` 在服务构造区末尾；`// scaffold:modules` 在 `Modules` 切片内 |
-| `repo/store.go` | `// scaffold:repositories` 在 `Storage` 接口内 |
-| `http/fakes_test.go` | `// scaffold:test-modules` 在 `newTestModulesWithRateLimits` 返回的模块切片内 |
-| `repo/conformance/{pgharness,mysqlharness}/conformance_test.go` | 各放一个 `// scaffold:conformance`，在 `runConformance` 内的套件调用区 |
+| `app/app.go` | `service-imports` 在 import 块内；`services` 在服务构造区；`modules` 在 `Modules` 切片内 |
+| `repo/store.go`、`repo/bunstore/store.go` | `repositories` 在 `Storage` 接口内；`repo-accessors` 在包级 |
+| `repo/constraints_test.go` | `storage-methods` 在冻结方法名列表内 |
+| `http/module.go` | `service-imports` 在 import 块内；`module-types` 在包级 |
+| `http/router_test.go` | `test-fields` 在测试结构体内；`test-services` 在初始化字面量内 |
+| `http/fakes_test.go` | `service-imports` 在 import 块内；`test-modules` 在测试模块切片内 |
+| `http/openapi_schema_test.go` | `service-imports` 在 import 块内；`schema-cases`、`query-cases` 分别位于两个契约用例切片内 |
+| `repo/conformance/env.go` | `conformance-reset` 在清表序列中、父表之前；`conformance-suites` 在包级 |
+| `repo/conformance/{pgharness,mysqlharness}/conformance_test.go` | 各放一个 `conformance`，在套件调用区 |
+| 仓库根目录下 `docs/api/openapi.yaml` | `# scaffold:schemas` 在 `components.schemas` 下；`# scaffold:paths` 在 `paths` 下 |
 
 生成后脚本会自检 `gofmt`、`go build ./...`、目标包 `go test` 与 `go vet -tags=integration`。模板字段当前是占位示例（`title` / `done`），按领域修改表结构、校验、文案与测试；修改表结构后再走 `backend/schema/README.md` 的声明与生成流程。
 
@@ -297,7 +305,8 @@ Modules: []internalhttp.Module{
 	internalhttp.AuthModule{Svc: authSvc, PublicRateLimit: publicRateLimit, AuthRateLimit: authRateLimit},
 	internalhttp.UserModule{Svc: userSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 	internalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},
-	internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit},
+	internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit, RoleLookup: adminSvc.Authorize},
+	// scaffold:modules
 },
 ```
 
@@ -325,6 +334,13 @@ make lint                     # 含 integration build tag 的第二遍扫描
 ```
 
 CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go mod tidy` 结果一致、**OpenAPI 契约**、运行测试并构建后端。带 `-tags=integration` 的集成/E2E 测试需本机 Docker（`make test-integration`、`make test-e2e`）。
+
+每次 push / PR 还会并行执行 `shellcheck`（所有 Git 跟踪的 `.sh`）与 `actionlint`（工作流及内联 shell），两者都不需要构建 Go 或启动容器。使用 ShellCheck 0.12.0 和 actionlint 1.7.12 在根目录复测：
+
+```bash
+git ls-files -z -- '*.sh' | xargs -0 shellcheck --format=gcc --
+actionlint -shellcheck "$(command -v shellcheck)"
+```
 
 修改文档后，在仓库根目录运行 `make docs-check`（Git、Python 3.9+，只用标准库）。它与 CI `lint` 作业使用同一入口，检查 Git 工作区内未被忽略的 Markdown 文件，包括本地新增文件。已跟踪文档若链接到未跟踪文件，检查会失败；请将链接目标一并加入 Git，避免 CI 干净检出时断链。支持行内链接、图片、引用定义、`#` 标题锚点和源码行号；代码示例中的链接不解析，但仍检查本机路径。外部网址不联网验证。错误按 `文件:行号` 输出。
 

@@ -2,6 +2,7 @@ package http
 
 import (
 	adminservice "backend/internal/service/admin"
+	"backend/pkg/errcode"
 	"backend/pkg/pagination"
 	"backend/pkg/request"
 	"backend/pkg/resp"
@@ -41,6 +42,21 @@ func (h *AdminUserHandler) List(c *gin.Context) {
 	list, e := h.svc.ListUsers(c.Request.Context(), in, page)
 	if e != nil {
 		failDomain(c, e)
+		return
+	}
+	resp.OK(c, list)
+}
+
+// ListByCursor GET /api/v1/admin/users/cursor。独立于需要 total 的页码列表。
+func (h *AdminUserHandler) ListByCursor(c *gin.Context) {
+	if _, exists := c.GetQuery("page"); exists {
+		resp.Fail(c, errcode.ErrBadRequest)
+		return
+	}
+	in := adminservice.ListInput{Keyword: c.Query("keyword"), Status: c.Query("status")}
+	list, err := h.svc.ListUsersByCursor(c.Request.Context(), in, c.Query("cursor"), pagination.ParseQuery(c).PageSize)
+	if err != nil {
+		failDomain(c, err)
 		return
 	}
 	resp.OK(c, list)

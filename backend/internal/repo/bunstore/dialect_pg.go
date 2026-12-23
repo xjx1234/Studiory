@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 
+	"backend/internal/repo"
+
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
 )
@@ -24,6 +26,10 @@ func (pgDialect) runTx(ctx context.Context, db *bun.DB, fn func(context.Context,
 }
 
 func (pgDialect) updatedAtExpr() string { return "CURRENT_TIMESTAMP" }
+
+func (pgDialect) seekUsers(q *bun.SelectQuery, after repo.UserListPosition) {
+	q.Where("(created_at, id) < (?, ?)", after.CreatedAt.UTC(), after.ID)
+}
 
 func (pgDialect) likeOp() string { return "ILIKE" }
 

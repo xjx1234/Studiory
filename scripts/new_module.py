@@ -2,7 +2,7 @@
 """scripts/new-module.sh 的实现：校验名称、预检冲突、生成竖切片并运行自检。
 
 设计约束：
-- 所有补丁都按「唯一锚点」文本替换；锚点缺失或匹配多次会直接失败，不静默漂移。
+- 插入位置使用独立 scaffold 标记，不匹配其他业务模块的实现文本。
 - 先完成全部读取、渲染与锚点校验，再落盘；名称/冲突校验失败时仓库保持原样。
 - 写盘后执行 gofmt / go build / 目标包 go test / integration tag go vet，失败即报错退出。
 """
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import textwrap
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9]*$")
 RESERVED = {"auth", "user", "todo", "admin"}
@@ -54,90 +55,6 @@ def render(template, tokens):
     for key, value in tokens.items():
         out = out.replace("@" + key + "@", value)
     return out
-
-
-def replace_once(text, old, new, file_label, what):
-    n = text.count(old)
-    if n != 1:
-        die(
-            "%s: %s 锚点匹配 %d 次（期望 1 次）。"
-            "请确认文件结构未被改动，或同步更新 scripts/new_module.py 中的锚点。"
-            % (file_label, what, n)
-        )
-    return text.replace(old, new, 1)
-
-
-def insert_project_import(text, import_line, module_path, file_label):
-    lines = text.splitlines(keepends=True)
-    start = None
-    for i, line in enumerate(lines):
-        if line.strip() == "import (":
-            start = i
-            break
-    if start is None:
-        die("%s: 找不到 import ( 块" % file_label)
-    end = None
-    for j in range(start + 1, len(lines)):
-        if lines[j].strip() == ")":
-            end = j
-            break
-    if end is None:
-        die("%s: import 块没有闭合" % file_label)
-    prefix = '"' + module_path + "/"
-    last = None
-    for k in range(start + 1, end):
-        if lines[k].strip() == import_line.strip():
-            die("%s: import 已存在: %s" % (file_label, import_line.strip()))
-        if prefix in lines[k]:
-            last = k
-    if last is None:
-        die("%s: import 块里找不到模块路径分组 %s" % (file_label, prefix))
-    lines.insert(last + 1, import_line)
-    return "".join(lines)
-
-
-def insert_struct_field(text, struct_name, field_line, file_label):
-    pat = re.compile(
-        r"(?ms)^type " + re.escape(struct_name) + r" struct \{\n(.*?)^\}\n"
-    )
-    matches = list(pat.finditer(text))
-    if len(matches) != 1:
-        die("%s: struct %s 锚点匹配 %d 次（期望 1 次）" % (file_label, struct_name, len(matches)))
-    m = matches[0]
-    body = m.group(1)
-    if field_line.strip() in body:
-        die("%s: struct %s 已包含字段 %s" % (file_label, struct_name, field_line.strip()))
-    new_block = "type " + struct_name + " struct {\n" + body + field_line + "\n}\n"
-    return text[: m.start()] + new_block + text[m.end() :]
-
-
-def insert_into_new_test_services(text, field_line, file_label):
-    pat = re.compile(
-        r"(?ms)^func newTestServices\(\) \*testServer \{\n\treturn &testServer\{\n(.*?)^\t\}\n^\}\n"
-    )
-    matches = list(pat.finditer(text))
-    if len(matches) != 1:
-        die("%s: newTestServices 锚点匹配 %d 次（期望 1 次）" % (file_label, len(matches)))
-    m = matches[0]
-    body = m.group(1)
-    new_block = (
-        "func newTestServices() *testServer {\n\treturn &testServer{\n"
-        + body
-        + field_line
-        + "\n\t}\n}\n"
-    )
-    return text[: m.start()] + new_block + text[m.end() :]
-
-
-def insert_before_schema_case(text, anchor_name, block, file_label):
-    pat = re.compile(
-        r'(?m)^\t\t\{\n\t\t\tname:\s+"' + re.escape(anchor_name) + r'",'
-    )
-    matches = list(pat.finditer(text))
-    if len(matches) != 1:
-        die("%s: schemaCase %r 锚点匹配 %d 次（期望 1 次）" % (file_label, anchor_name, len(matches)))
-    pos = matches[0].start()
-    return text[:pos] + block + text[pos:]
 
 
 def max_migration_number(directory, where):
@@ -1449,10 +1366,7 @@ OPENAPI_SCHEMA_CASES_TEMPLATE = r"""        {
 
 QUERY_CONSTRAINT_CASE_TEMPLATE = r"""        {
             key: "GET /api/v1/user/@plural@",
-            params: []queryParamSpec{
-                {name: "page", typ: "integer", min: num(1), max: num(float64(pagination.MaxPage)), def: num(float64(pagination.DefaultPage))},
-                {name: "page_size", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
-            },
+            params: pageQuerySpecs(),
         },
 """
 
@@ -1972,58 +1886,44 @@ def main():
     ]
     patched = {p: read(p) for p in files_to_patch}
 
-    def patch(rel_path, fn):
-        patched[rel_path] = fn(patched[rel_path])
-
-    def insert_at_marker(rel_path, key, line):
-        # 独立整行注释；保留标记，便于移除示例业务后继续追加任意多个模块。
-        marker = "// scaffold:" + key
+    def insert_at_marker(rel_path, key, block):
+        # 支持多行 Go / YAML，按标记所在层级缩进。只在内存中修改，所有预检成功后才写入。
+        prefix = "#" if rel_path.endswith(".yaml") else "//"
+        marker = f"{prefix} scaffold:{key}"
         text = patched[rel_path]
         matches = list(re.finditer(r"(?m)^([ \t]*)" + re.escape(marker) + r"[ \t]*$", text))
         if len(matches) != 1:
             die("%s: %s 匹配 %d 次（期望 1 次），请检查生成标记" % (rel_path, marker, len(matches)))
         match = matches[0]
-        pos = match.start()
-        patched[rel_path] = text[:pos] + match[1] + line + "\n" + text[pos:]
+        content = textwrap.indent(textwrap.dedent(block).rstrip(), match[1])
+        separator = "\n\n" if not match[1] or prefix == "#" else "\n"
+        patched[rel_path] = text[:match.start()] + content + separator + text[match.start():]
 
-    # module.go 冲突检查 + 模块注册块
     module_rel = "backend/internal/http/module.go"
+    app_rel = "backend/internal/app/app.go"
+    storage_rel = "backend/internal/repo/store.go"
+    fakes_rel = "backend/internal/http/fakes_test.go"
+    schema_test_rel = "backend/internal/http/openapi_schema_test.go"
+    router_rel = "backend/internal/http/router_test.go"
     if re.search(r"\b" + re.escape(Name) + r"Module\b", patched[module_rel]):
         die("%s 已存在 %sModule" % (module_rel, Name))
-    patch(
-        module_rel,
-        lambda t: insert_project_import(
-            t,
-            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
-            module_path,
-            module_rel,
-        ),
-    )
-    module_block = render_tpl(MODULE_BLOCK_TEMPLATE)
-    patch(
-        module_rel,
-        lambda t: replace_once(
-            t,
-            "\ntype adminPingData struct {\n",
-            "\n" + module_block + "\ntype adminPingData struct {\n",
-            module_rel,
-            "adminPingData",
-        ),
-    )
-
-    # app.go：import / service 构造 / Modules 列表
-    app_rel = "backend/internal/app/app.go"
     if (name + "Svc :=") in patched[app_rel]:
         die("%s 已存在 %sSvc" % (app_rel, name))
-    patch(
-        app_rel,
-        lambda t: insert_project_import(
-            t,
-            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
-            module_path,
-            app_rel,
-        ),
-    )
+    if re.search(r"\b" + re.escape(Plural) + r"\(\)", patched[storage_rel]):
+        die("%s 已存在方法 %s()" % (storage_rel, Plural))
+    service_import = f'"{module_path}/internal/service/{name}"'
+    for target in (module_rel, app_rel, fakes_rel, schema_test_rel):
+        if service_import in patched[target]:
+            die(f"{target}: import 已存在: {service_import}")
+        insert_at_marker(target, "service-imports", f"{name}service {service_import}")
+
+    # 下游移除两个示例列表后，原测试文件也可能已经没有分页包导入。
+    pagination_import = f'"{module_path}/pkg/pagination"'
+    for target in (fakes_rel, schema_test_rel):
+        if pagination_import not in patched[target]:
+            insert_at_marker(target, "service-imports", pagination_import)
+
+    insert_at_marker(module_rel, "module-types", render_tpl(MODULE_BLOCK_TEMPLATE))
     insert_at_marker(
         app_rel, "services",
         f"{name}Svc := {name}service.New(storage.{Plural}(), {name}service.WithLogger(logger))",
@@ -2032,28 +1932,11 @@ def main():
         app_rel, "modules",
         f"internalhttp.{Name}Module{{Svc: {name}Svc, Auth: authMiddleware, RateLimit: userRateLimit}},",
     )
-
-    # repo.Storage + constraints frozen list
-    storage_rel = "backend/internal/repo/store.go"
-    if re.search(r"\b" + re.escape(Plural) + r"\(\)", patched[storage_rel]):
-        die("%s 已存在方法 %s()" % (storage_rel, Plural))
     insert_at_marker(storage_rel, "repositories", f"{Plural}() {Name}Repo")
-
     frozen_rel = "backend/internal/repo/constraints_test.go"
-    m_want = re.search(r"(\twant := \[\]string\{)([^}]*)(\})", patched[frozen_rel])
-    if not m_want:
-        die("%s: 找不到 want := []string{...} 锚点" % frozen_rel)
-    frozen_vals = re.findall(r'"([^"]+)"', m_want.group(2))
-    if Plural in frozen_vals:
-        die("%s: 冻结方法集已包含 %s" % (frozen_rel, Plural))
-    frozen_vals.append(Plural)
-    frozen_vals.sort()
-    frozen_line = (
-        m_want.group(1) + ", ".join('"%s"' % v for v in frozen_vals) + m_want.group(3)
-    )
-    patched[frozen_rel] = (
-        patched[frozen_rel][: m_want.start()] + frozen_line + patched[frozen_rel][m_want.end() :]
-    )
+    if f'"{Plural}"' in patched[frozen_rel]:
+        die(f"{frozen_rel}: 冻结方法集已包含 {Plural}")
+    insert_at_marker(frozen_rel, "storage-methods", f'"{Plural}",')
 
     # repo/types.go 实体
     types_rel = "backend/internal/repo/types.go"
@@ -2069,51 +1952,14 @@ def main():
 
     # bunstore/store.go 访问器
     bun_store_rel = "backend/internal/repo/bunstore/store.go"
-    bun_accessor = (
-        "func (s *Store) "
-        + Plural
-        + "() repo."
-        + Name
-        + "Repo {\n    return &"
-        + name
-        + "Repo{idb: s.idb, d: s.d}\n}\n"
-    )
-    patch(
-        bun_store_rel,
-        lambda t: replace_once(
-            t,
-            "\nfunc (s *Store) WithUserOAuthTx(",
-            "\n" + bun_accessor + "\nfunc (s *Store) WithUserOAuthTx(",
-            bun_store_rel,
-            "WithUserOAuthTx",
-        ),
-    )
+    insert_at_marker(bun_store_rel, "repo-accessors", render_tpl("""\
+        func (s *Store) @Plural@() repo.@Name@Repo {
+            return &@name@Repo{idb: s.idb, d: s.d}
+        }
+    """))
 
-    # http 测试装配：testServer 字段、newTestServices 初始化、newTestModules 追加
-    router_rel = "backend/internal/http/router_test.go"
-    patch(
-        router_rel,
-        lambda t: insert_struct_field(
-            t, "testServer", "\t" + name + " *fake" + Name + "Service", router_rel
-        ),
-    )
-    patch(
-        router_rel,
-        lambda t: insert_into_new_test_services(
-            t, "\t\t" + name + ": &fake" + Name + "Service{},", router_rel
-        ),
-    )
-
-    fakes_rel = "backend/internal/http/fakes_test.go"
-    patch(
-        fakes_rel,
-        lambda t: insert_project_import(
-            t,
-            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
-            module_path,
-            fakes_rel,
-        ),
-    )
+    insert_at_marker(router_rel, "test-fields", f"{name} *fake{Name}Service")
+    insert_at_marker(router_rel, "test-services", f"{name}: &fake{Name}Service{{}},")
     insert_at_marker(
         fakes_rel, "test-modules",
         f"{Name}Module{{Svc: ts.{name}, Auth: auth, RateLimit: rateLimit}},",
@@ -2122,59 +1968,14 @@ def main():
         patched[fakes_rel].rstrip("\n") + "\n" + render_tpl(FAKE_TEMPLATE).rstrip("\n") + "\n"
     )
 
-    # openapi_schema_test.go：import、5 个 schemaCase、查询参数约束用例
-    schema_test_rel = "backend/internal/http/openapi_schema_test.go"
-    patch(
-        schema_test_rel,
-        lambda t: insert_project_import(
-            t,
-            '\t' + name + 'service "' + module_path + '/internal/service/' + name + '"\n',
-            module_path,
-            schema_test_rel,
-        ),
-    )
-    schema_cases = render_tpl(OPENAPI_SCHEMA_CASES_TEMPLATE)
-    patch(
-        schema_test_rel,
-        lambda t: insert_before_schema_case(t, "admin ping", schema_cases, schema_test_rel),
-    )
-    qp_case = render_tpl(QUERY_CONSTRAINT_CASE_TEMPLATE)
-    qp_anchor = re.compile(r'(?m)^\t\t\{\n\t\t\tkey:\s+"GET /api/v1/admin/users",')
-    matches = list(qp_anchor.finditer(patched[schema_test_rel]))
-    if len(matches) != 1:
-        die("%s: query 约束 admin users 锚点匹配 %d 次（期望 1 次）" % (schema_test_rel, len(matches)))
-    m_qp = matches[0]
-    patched[schema_test_rel] = (
-        patched[schema_test_rel][: m_qp.start()] + qp_case + patched[schema_test_rel][m_qp.start() :]
-    )
+    insert_at_marker(schema_test_rel, "schema-cases", render_tpl(OPENAPI_SCHEMA_CASES_TEMPLATE))
+    insert_at_marker(schema_test_rel, "query-cases", render_tpl(QUERY_CONSTRAINT_CASE_TEMPLATE))
 
-    # conformance：env reset / Run<Plural> / 两个 harness
     env_rel = "backend/internal/repo/conformance/env.go"
-    delete_users_anchor = "\t\t`DELETE FROM users`,\n"
-    patch(
-        env_rel,
-        lambda t: replace_once(
-            t,
-            delete_users_anchor,
-            "\t\t`DELETE FROM " + plural + "`,\n" + delete_users_anchor,
-            env_rel,
-            "DELETE FROM users",
-        ),
-    )
     if re.search(r"\bRun" + re.escape(Plural) + r"\(", patched[env_rel]):
         die("%s 已存在 Run%s" % (env_rel, Plural))
-    run_block = render_tpl(CONFORMANCE_RUN_TEMPLATE)
-    run_audit_anchor = "\n// RunAudit 执行 Audit 用例；ColumnText 必填。\n"
-    patch(
-        env_rel,
-        lambda t: replace_once(
-            t,
-            run_audit_anchor,
-            "\n" + run_block + "\n// RunAudit 执行 Audit 用例；ColumnText 必填。\n",
-            env_rel,
-            "RunAudit",
-        ),
-    )
+    insert_at_marker(env_rel, "conformance-reset", f"`DELETE FROM {plural}`,")
+    insert_at_marker(env_rel, "conformance-suites", render_tpl(CONFORMANCE_RUN_TEMPLATE))
     for harness_rel in (
         "backend/internal/repo/conformance/pgharness/conformance_test.go",
         "backend/internal/repo/conformance/mysqlharness/conformance_test.go",
@@ -2196,28 +1997,8 @@ def main():
         die("%s 已存在路径 /api/v1/user/%s" % (openapi_rel, plural))
     if ("    " + Name + "Item:") in patched[openapi_rel]:
         die("%s 已存在 schema %sItem" % (openapi_rel, Name))
-    schemas_block = render_tpl(OPENAPI_SCHEMAS_TEMPLATE)
-    paths_block = render_tpl(OPENAPI_PATHS_TEMPLATE)
-    patch(
-        openapi_rel,
-        lambda t: replace_once(
-            t,
-            "\npaths:\n",
-            "\n" + schemas_block.rstrip("\n") + "\n\npaths:\n",
-            openapi_rel,
-            "paths:",
-        ),
-    )
-    patch(
-        openapi_rel,
-        lambda t: replace_once(
-            t,
-            "\n  /api/v1/admin/ping:\n",
-            "\n" + paths_block.rstrip("\n") + "\n\n  /api/v1/admin/ping:\n",
-            openapi_rel,
-            "admin ping path",
-        ),
-    )
+    insert_at_marker(openapi_rel, "schemas", render_tpl(OPENAPI_SCHEMAS_TEMPLATE))
+    insert_at_marker(openapi_rel, "paths", render_tpl(OPENAPI_PATHS_TEMPLATE))
 
     # ── 落盘 ─────────────────────────────────────────────────────────────────
     for path, content in new_files:

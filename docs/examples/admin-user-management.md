@@ -22,6 +22,7 @@
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/v1/admin/users?page=&page_size=&keyword=&status=` | 用户列表（分页 + 过滤） |
+| GET | `/api/v1/admin/users/cursor?cursor=&page_size=&keyword=&status=` | 顺序翻页或分批导出（不计算总数） |
 | GET | `/api/v1/admin/users/:id` | 用户详情 |
 | PATCH | `/api/v1/admin/users/:id/role` | 修改角色 |
 | PATCH | `/api/v1/admin/users/:id/status` | 启用 / 禁用 |
@@ -57,27 +58,35 @@
 }
 ```
 
+### 游标分页与分批导出
+
+需要跳页或总数时继续用 `GET /api/v1/admin/users`。连续遍历或分批导出用 `GET /api/v1/admin/users/cursor`，同样需要管理员权限并受用户级限流。新接口返回 `data.items`、`data.next_cursor`，没有 `page` 和 `total`。服务端多读一条判断是否还有下一批，不执行 `COUNT(*)` 或深 `OFFSET`。
+
+- 首次省略 `cursor`，每次将 `next_cursor` 原样传回；空串表示结束，包括最后一页恰好满页的情况。`page_size` 默认 20、最大 100，可在翻页时调整。
+- `keyword`、`status` 规则与原接口相同，后续请求必须保持不变。换筛选条件时从第一页重新开始。无效游标、筛选条件不匹配、非法状态或传入 `page` 返回 HTTP 400（业务码 20001）。
+- 游标是位置而非授权凭据。它保留 UTC 微秒时间与 ID，并包含版本和筛选条件摘要；不依赖上一条记录仍然存在。不要用响应中秒级的 `created_at` 自行拼接游标。
+
+示例：用 Bash 和 jq 按批读取活跃用户的 ID，`ADMIN_TOKEN` 为当前管理员的访问令牌：
+
+```bash
+set -euo pipefail
+cursor=''
+while :; do
+  result=$(curl -fsSG 'http://localhost:8080/api/v1/admin/users/cursor' \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    --data-urlencode 'status=active' --data-urlencode 'page_size=100' \
+    --data-urlencode "cursor=$cursor")
+  jq -r '.data.items[].id' <<< "$result"
+  cursor=$(jq -er '.data.next_cursor' <<< "$result")
+  [[ -n $cursor ]] || break
+done
+```
+
 ### 规模边界与增长路径
 
-本示例的列表是**后台便捷查询**，不是通用搜索：`keyword` 是前后通配（`%kw%`），
-PG 的 `ILIKE` 与 MySQL ci 排序规则下的 `LIKE` 都无法用 B-tree 索引——每次请求对 `users`
-做一次顺序扫描，`COUNT(*)` 再扫一次；`page` 越大 OFFSET 越贵（`pkg/pagination` 把 `page`
-钳到 10000、`page_size` 钳到 100，最深 OFFSET ≈ `(10000-1)×100` 行——上限只防跑飞，
-不改变深翻页线性变慢的事实）。可接受规模取决于硬件与延迟预算，
-**接入前用 `EXPLAIN (ANALYZE)`（PG）/ `EXPLAIN ANALYZE`（MySQL）在目标数据量上实测**，
-不要拿本示例的默认实现直接对冲大表。
-
-表规模将超出时，按顺序取舍（前两步不需要换存储）：
-
-1. **收窄匹配**：keyword 改前缀匹配（`kw%`）。PG 的 `ILIKE` 不走普通 B-tree，需要表达式索引
-   （如 `lower(nickname) text_pattern_ops`，查询同步改为 `lower(col) LIKE ?`）；MySQL 在 ci
-   排序规则下 `LIKE 'kw%'` 可直接用普通索引。
-2. **换游标分页**：列表改 `(created_at, id)` keyset 翻页，两引擎建 `(created_at DESC, id)`
-   复合索引；同时去掉 `COUNT(*)`（游标分页一般不返回 total，或改为近似值）。这是接口契约
-   变更（响应不再有 `page` / `total`），需同步 OpenAPI 与调用方。
-3. **方言特有能力**：大规模任意位置搜索改用 PG `pg_trgm` GIN / MySQL `FULLTEXT`
-   （CJK 需 ngram parser）。属方言能力，按 [add-dialect.md](../add-dialect.md) 的边界
-   评估后单独引入，不进默认路径。
+- 两个接口按 `created_at DESC, id DESC` 排序。游标从上一批最后返回的键**严格向后**查。新增的更晚记录不会挤动已读边界，但这不是跨请求快照；删除、回填或状态变化仍会影响结果。需要固定时点的完整报表时，应单独建立快照导出任务。
+- PostgreSQL `000010`、MySQL `000007` 新增 `idx_users_cursor(created_at DESC, id DESC)`。部署前先执行迁移；大表建索引要预留时间、磁盘和锁等待预算。页码接口依然使用 OFFSET + COUNT。
+- 游标消除跳过前面记录的开销，不会把 `%keyword%` 变成索引等值查询。筛选选择性很低时仍可能扫描大量记录，请在业务数据量上检查执行计划。按需考虑前缀搜索、PG `pg_trgm` 或 MySQL `FULLTEXT`。
 
 ### 修改角色
 

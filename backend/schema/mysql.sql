@@ -16,6 +16,7 @@ CREATE TABLE `users` (
   PRIMARY KEY (`id`),
   UNIQUE INDEX `email` (`email`),
   INDEX `idx_users_created_at` (`created_at` DESC),
+  INDEX `idx_users_cursor` (`created_at` DESC, `id` DESC),
   INDEX `idx_users_role_status` (`role`, `status`),
   UNIQUE INDEX `phone` (`phone`),
   CONSTRAINT `chk_users_role` CHECK (`role` in (_utf8mb4'admin',_utf8mb4'user')),

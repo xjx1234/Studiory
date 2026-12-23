@@ -64,6 +64,7 @@ type ListInput struct {
 // 映射集中在 internal/http/errors.go（ADR 0004）。
 type Service interface {
 	ListUsers(ctx context.Context, in ListInput, page pagination.Query) (pagination.List[UserItem], error)
+	ListUsersByCursor(ctx context.Context, in ListInput, cursor string, size int) (CursorPage, error)
 	GetUser(ctx context.Context, userID string) (*UserItem, error)
 	UpdateRole(ctx context.Context, actingUserID, targetUserID, role string) (*UserItem, error)
 	SetStatus(ctx context.Context, actingUserID, targetUserID, status string) (*UserItem, error)

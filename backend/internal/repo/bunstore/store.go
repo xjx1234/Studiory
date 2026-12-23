@@ -108,3 +108,5 @@ func wrapErr(d Dialect, err error) error {
 	}
 	return err
 }
+
+// scaffold:repo-accessors

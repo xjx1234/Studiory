@@ -13,13 +13,14 @@
 
 ### 新增
 
+- 后台新增 [GET /api/v1/admin/users/cursor](docs/examples/admin-user-management.md#游标分页与分批导出)，按 `(created_at, id)` 续读，不查总数。页码接口不变。升级时先应用 PostgreSQL `000010` 或 MySQL `000007` 复合索引迁移，评估大表建索引开销。自定义后台服务需实现 `ListUsersByCursor`，自定义用户仓储需支持 `ListUsersParams.After`。
 - 新增 `POST /api/v1/auth/reset-password`，支持通过手机或邮箱验证码重置密码。改密及重置成功时，`sessions_revoked=false` 表示旧会话吊销待补偿，不需要再次提交密码。见 [API 契约](docs/api/openapi.yaml)。
 - 增加 [OpenTelemetry 追踪](docs/tracing.md)，可关联 HTTP、数据库、Redis 和 OAuth 外呼；默认关闭。
 - 新增 `make new-module NAME=order` 生成业务模块、迁移、契约与测试，见[新增业务模块](docs/architecture.md#新增业务模块标准步骤)。
 
 ### 行为变化与修复
 
-- 模块生成改用[独立装配标记](docs/architecture.md#新增业务模块标准步骤)，删除 Todo 示例代码后仍可连续生成新模块。升级旧副本时请同时同步标记，历史 SQL 保持不变。
+- 模块生成改用 [Go 和 OpenAPI 独立标记](docs/architecture.md#新增业务模块标准步骤)，不再按 Todo、Admin 或 Audit 的实现文本定位。旧副本需一并升级标记、分页契约辅助函数和仓储方法集测试。
 - `session_revocation_pending` 改为含退避的总积压；原有按批次统计的查询请改用 `session_revocation_batch_size`，另增到期数和快照时间。自定义 `PendingRevocationRepo` 需实现 `Counts`。见[补偿指标说明](docs/metrics.md#会话吊销补偿revocation)。
 - Redis 读写和 TLS 握手遵守请求截止时间，连接不回包时 `/ready` 仍按 2 秒预算报告 503。
 - HTTP 停机排空窗口改为 `max(10s, SERVER_WRITE_TIMEOUT)`（默认 30s）；超时会强制断开剩余连接并报告失败。升级部署时同步调整[停机宽限期](docs/deploy.md#优雅下线prestop--terminationgraceperiodseconds)（K8s 50s、Compose 45s）。
@@ -34,6 +35,7 @@
 
 ### 测试与维护
 
+- CI 新增独立的 ShellCheck 与 actionlint 任务，对每次 push 和 PR 检查脚本、工作流及内联 shell。
 - `make rename` 改用 Go 解析器定位 import，不再误改以 `backend/` 开头的磁盘路径、注释和普通字符串。分层测试按当前包路径检查依赖。
 - 迁移不可变检查覆盖每个可达的发布标签，PR 和默认分支推送还检查已合入但未打标签的 SQL。旧库升级回放仍从最早可达基线开始。见[迁移不可变闸门](docs/deploy.md#迁移不可变闸门github-侧)。
 - 新增 `make scaffold-smoke`，在临时副本验收新项目改名、初始化、注册登录及生成模块后的迁移与 CRUD。修复改名遗漏迁移包和 lint 规则、`order` 示例与自测同名的问题。`make setup` 改为等待 Compose 健康检查通过后再迁移。

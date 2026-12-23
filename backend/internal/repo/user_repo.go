@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -16,6 +17,12 @@ type CreateUserParams struct {
 	Role         string
 }
 
+// UserListPosition 是最后一条已返回记录的完整排序键，时间保留数据库微秒精度。
+type UserListPosition struct {
+	CreatedAt time.Time
+	ID        uuid.UUID
+}
+
 // ListUsersParams 后台用户列表查询入参。
 // Keyword 为空时不做模糊匹配；Status 为空时不做状态过滤。
 type ListUsersParams struct {
@@ -23,6 +30,7 @@ type ListUsersParams struct {
 	Status  string
 	Limit   int32
 	Offset  int32
+	After   *UserListPosition // 非 nil 时只取严格排在此键之后的记录，不使用 Offset
 }
 
 // UserChange 是 UpdateRole/UpdateStatus 在同一事务内观察到的前后镜像。

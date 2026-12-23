@@ -12,6 +12,7 @@ import (
 	"backend/pkg/resp"
 
 	"github.com/gin-gonic/gin"
+	// scaffold:service-imports
 )
 
 // Module 是可独立注册的路由模块。
@@ -137,6 +138,7 @@ func (m AdminModule) Register(v1 *gin.RouterGroup) error {
 	})
 	users := rg.Group("/users")
 	users.GET("", h.List)
+	users.GET("/cursor", h.ListByCursor)
 	users.GET("/:id", h.Get)
 	users.PATCH("/:id/role", h.UpdateRole)
 	users.PATCH("/:id/status", h.SetStatus)
@@ -153,3 +155,5 @@ func requireAuthedDeps(name string, svc any, auth, rateLimit gin.HandlerFunc) er
 	}
 	return nil
 }
+
+// scaffold:module-types

@@ -191,6 +191,7 @@ MySQL 已知限制：
 
 ## 常用业务 API
 
+- `GET /api/v1/admin/users/cursor`：管理员[游标分页与分批导出](docs/examples/admin-user-management.md#游标分页与分批导出)，原页码接口继续保留
 - `GET /api/v1/user/profile`：获取当前登录用户资料
 - `PATCH /api/v1/user/profile`：更新当前登录用户资料（PATCH 语义：省略字段保留原值，显式空串用于清空）
 - `GET /api/v1/user/todos?page=&page_size=`：待办列表（分页）
@@ -219,7 +220,7 @@ MySQL 已知限制：
 
 以下文档保留评审、迁移与选型过程，**不代表现行开发规范**，引用前先对照现行文档：
 
-- [发布前质量复核（FINAL-03）](docs/final-03-review.md)：基线 `bf204bb` 的深度质量复核与已知边界（含 2 项 P1 与 6 项 P2/P3 改进建议）。
+- [发布前质量复核（FINAL-03）](docs/final-03-review.md)：`d997f51` 最终评分 94/100（初评 86），8 项验收通过；含发布前核对清单与初评复现记录。
 - [历史代码评审](docs/archive/CODE_REVIEW.md)：2026-11 的评审依据与处理结论，不作为当前待办。
 - [迁移记录](docs/archive/db-migration-todos.md)：PG/MySQL 双引擎迁移的完成记录、门禁与 CI 证据。
 - [数据访问层选型调研](docs/archive/db-abstraction-research.md)、[选型短评](docs/archive/db-layer-selection-brief.md)、[多数据库支持方案](docs/archive/db-strategy-proposal.md)：选型与方案讨论的历史快照。

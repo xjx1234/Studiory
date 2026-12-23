@@ -25,6 +25,7 @@ import (
 	"backend/pkg/resp"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	// scaffold:service-imports
 )
 
 const contractUUID = "11111111-1111-4111-8111-111111111111"
@@ -61,6 +62,7 @@ func TestOpenAPISchemaMatchesHandlers(t *testing.T) {
 	r, _ := newTestServer(t)
 
 	cases := []schemaCase{
+		// scaffold:schema-cases
 		{
 			name:         "health",
 			method:       http.MethodGet,
@@ -214,6 +216,15 @@ func TestOpenAPISchemaMatchesHandlers(t *testing.T) {
 			queryParams:  []string{"page", "page_size", "keyword", "status"},
 			headers:      authHeaders(repo.RoleAdmin),
 			responseType: reflect.TypeOf(pagination.List[adminservice.UserItem]{}),
+		},
+		{
+			name:         "admin cursor users",
+			method:       http.MethodGet,
+			template:     "/api/v1/admin/users/cursor",
+			query:        "?page_size=20&keyword=tester&status=active&cursor=example",
+			queryParams:  []string{"cursor", "page_size", "keyword", "status"},
+			headers:      authHeaders(repo.RoleAdmin),
+			responseType: reflect.TypeOf(adminservice.CursorPage{}),
 		},
 		{
 			name:         "admin get user",
@@ -825,6 +836,15 @@ type queryParamSpec struct {
 	def  *float64
 }
 
+// pageQuerySpecs 供页码列表与生成模块共用，不依赖示例模块是否保留。
+func pageQuerySpecs() []queryParamSpec {
+	num := func(v float64) *float64 { return &v }
+	return []queryParamSpec{
+		{name: "page", typ: "integer", min: num(1), max: num(float64(pagination.MaxPage)), def: num(float64(pagination.DefaultPage))},
+		{name: "page_size", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
+	}
+}
+
 // TestOpenAPIQueryParamConstraints 把列表接口的查询参数约束钉到代码常量：
 // page/page_size 的 minimum/maximum/default 必须与 pkg/pagination 常量一致，
 // status 的 enum 必须与 repo 的状态常量一致；改常量而漏改文档会失败。
@@ -834,27 +854,29 @@ func TestOpenAPIQueryParamConstraints(t *testing.T) {
 		t.Fatalf("LoadDocument() error = %v", err)
 	}
 
-	num := func(v float64) *float64 { return &v }
-
 	cases := []struct {
 		key    string
 		params []queryParamSpec
 	}{
+		// scaffold:query-cases
 		{
-			key: "GET /api/v1/user/todos",
-			params: []queryParamSpec{
-				{name: "page", typ: "integer", min: num(1), max: num(float64(pagination.MaxPage)), def: num(float64(pagination.DefaultPage))},
-				{name: "page_size", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
-			},
+			key:    "GET /api/v1/user/todos",
+			params: pageQuerySpecs(),
+		},
+		{
+			key: "GET /api/v1/admin/users/cursor",
+			params: append(pageQuerySpecs()[1:],
+				queryParamSpec{name: "cursor", typ: "string"},
+				queryParamSpec{name: "keyword", typ: "string"},
+				queryParamSpec{name: "status", typ: "string", enum: []string{repo.StatusActive, repo.StatusDisabled}},
+			),
 		},
 		{
 			key: "GET /api/v1/admin/users",
-			params: []queryParamSpec{
-				{name: "page", typ: "integer", min: num(1), max: num(float64(pagination.MaxPage)), def: num(float64(pagination.DefaultPage))},
-				{name: "page_size", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
-				{name: "keyword", typ: "string"},
-				{name: "status", typ: "string", enum: []string{repo.StatusActive, repo.StatusDisabled}},
-			},
+			params: append(pageQuerySpecs(),
+				queryParamSpec{name: "keyword", typ: "string"},
+				queryParamSpec{name: "status", typ: "string", enum: []string{repo.StatusActive, repo.StatusDisabled}},
+			),
 		},
 	}
 

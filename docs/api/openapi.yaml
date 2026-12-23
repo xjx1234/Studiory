@@ -184,6 +184,18 @@ components:
             后台补偿器会持续重试并在恢复后完成，进程重启不丢；调用方无需重试，
             但不应把 false 理解为「权限尚未收回」——敏感路由以数据库角色为准。
 
+    AdminUserCursorData:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+        next_cursor:
+          type: string
+          description: 下一页游标；空串表示遍历结束。不要从展示时间重建游标。
+
     AdminUserListData:
       type: object
       required: [items, page, page_size, total]
@@ -437,7 +449,11 @@ components:
           type: boolean
           description: 显式传 false 会把 done 置为未完成；省略则保持原值
 
+    # scaffold:schemas
+
 paths:
+  # scaffold:paths
+
   /health:
     get:
       tags: [system]
@@ -982,6 +998,61 @@ paths:
                         $ref: '#/components/schemas/AdminUserListData'
         '403':
           description: 非 admin 角色（code 10007 err_forbidden）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+
+  /api/v1/admin/users/cursor:
+    get:
+      tags: [admin]
+      summary: 管理员按游标连续读取用户列表
+      description: >-
+        按 created_at DESC、id DESC 顺序读取，不查询 total。首次不传 cursor，
+        后续原样传入 next_cursor 并保持 keyword 和 status 不变。不可与 page 混用。
+        非快照导出，翻页时数据及筛选结果可能变化。
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: cursor
+          schema: {type: string, maxLength: 160}
+        - in: query
+          name: page_size
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - in: query
+          name: keyword
+          description: 对 phone / email / nickname 模糊匹配
+          schema: {type: string}
+        - in: query
+          name: status
+          schema: {type: string, enum: [active, disabled]}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/UnifiedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminUserCursorData'
+        '400':
+          description: 游标格式或筛选条件不匹配、状态无效或混用 page（code 20001）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnifiedResponse'
+        '403':
+          description: 非 admin 角色（code 10007）
           content:
             application/json:
               schema:

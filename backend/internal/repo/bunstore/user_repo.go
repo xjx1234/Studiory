@@ -115,10 +115,12 @@ func (r *userRepo) List(ctx context.Context, p *repo.ListUsersParams) ([]*repo.U
 	rows := make([]*userRow, 0)
 	q := r.idb.NewSelect().Model(&rows)
 	applyUserFilters(q, r.d, p.Keyword, p.Status)
-	err := q.Order("created_at DESC", "id DESC").
-		Limit(int64(p.Limit)).
-		Offset(int64(p.Offset)).
-		Scan(ctx)
+	if p.After != nil {
+		r.d.seekUsers(q, *p.After)
+	} else if p.Offset > 0 {
+		q.Offset(int64(p.Offset))
+	}
+	err := q.Order("created_at DESC", "id DESC").Limit(int64(p.Limit)).Scan(ctx)
 	if err != nil {
 		return nil, wrapErr(r.d, err)
 	}

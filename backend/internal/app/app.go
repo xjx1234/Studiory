@@ -33,6 +33,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
+	// scaffold:service-imports
 )
 
 // compensatorShutdownWait 是 Close 等待补偿循环退出的上限。

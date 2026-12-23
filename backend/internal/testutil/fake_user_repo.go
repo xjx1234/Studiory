@@ -149,6 +149,10 @@ func (r *FakeUserRepo) List(_ context.Context, params *repo.ListUsersParams) ([]
 	}
 	var filtered []*repo.User
 	for _, u := range r.Users {
+		if after := params.After; after != nil && (u.CreatedAt.After(after.CreatedAt) ||
+			(u.CreatedAt.Equal(after.CreatedAt) && u.ID.String() >= after.ID.String())) {
+			continue
+		}
 		if r.matches(u, params.Keyword, params.Status) {
 			filtered = append(filtered, u)
 		}
@@ -162,6 +166,9 @@ func (r *FakeUserRepo) List(_ context.Context, params *repo.ListUsersParams) ([]
 	})
 
 	offset := int(params.Offset)
+	if params.After != nil {
+		offset = 0
+	}
 	if offset >= len(filtered) {
 		return []*repo.User{}, nil
 	}

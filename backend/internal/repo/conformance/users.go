@@ -244,6 +244,29 @@ func testUserListAndCount(t *testing.T, env Env) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("pagination order = %v, want %v (created_at DESC, id DESC)", got, want)
 	}
+
+	// 同刻数据跨页，过滤条件和游标必须一起生效。每页多取一条作为 has-more 判断。
+	var after *repo.UserListPosition
+	got = nil
+	for i := 0; i < 3; i++ {
+		rows, err := users.List(ctx, &repo.ListUsersParams{Keyword: marker, Status: repo.StatusActive, Limit: 3, After: after})
+		if err != nil || len(rows) != min(3, 5-2*i) {
+			t.Fatalf("cursor page %d: len=%d err=%v", i, len(rows), err)
+		}
+		rows = rows[:min(2, len(rows))]
+		for _, u := range rows {
+			got = append(got, u.ID)
+		}
+		last := rows[len(rows)-1]
+		after = &repo.UserListPosition{ID: last.ID, CreatedAt: last.CreatedAt}
+	}
+	if !slices.Equal(got, tied) {
+		t.Fatalf("cursor order = %v, want %v", got, tied)
+	}
+	tail, err := users.List(ctx, &repo.ListUsersParams{Limit: 2, After: after})
+	if err != nil || len(tail) != 0 {
+		t.Fatalf("cursor past end: %v err=%v", tail, err)
+	}
 }
 
 func testUserListKeywordCaseInsensitive(t *testing.T, env Env) {

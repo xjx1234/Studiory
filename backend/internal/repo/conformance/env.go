@@ -143,6 +143,7 @@ func runCases(t *testing.T, env Env, cases []suiteCase) {
 
 func reset(ctx context.Context, env Env) error {
 	for _, q := range []string{
+		// scaffold:conformance-reset
 		`DELETE FROM admin_audit_logs`,
 		`DELETE FROM todos`,
 		`DELETE FROM user_oauth`,
@@ -230,3 +231,5 @@ func drainResults(results <-chan error, want int) {
 		}
 	}
 }
+
+// scaffold:conformance-suites

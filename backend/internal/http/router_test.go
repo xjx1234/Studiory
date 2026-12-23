@@ -44,6 +44,7 @@ type apiResponse struct {
 
 // testServer 持有可在每个用例中覆写的 fake service。
 type testServer struct {
+	// scaffold:test-fields
 	auth  *fakeAuthService
 	user  *fakeUserService
 	todo  *fakeTodoService
@@ -54,6 +55,7 @@ type testServer struct {
 // 路由用例通过 newTestModules 自动带上，不必逐个改写构造点。
 func newTestServices() *testServer {
 	return &testServer{
+		// scaffold:test-services
 		auth:  &fakeAuthService{},
 		user:  &fakeUserService{},
 		todo:  &fakeTodoService{},
@@ -476,6 +478,29 @@ func TestAdminPing_Unauthorized(t *testing.T) {
 }
 
 // ── 管理员用户管理 ─────────────────────────────────────────────────────────────
+
+func TestAdminCursorParameters(t *testing.T) {
+	r, ts := newTestServer(t)
+	const route = "/api/v1/admin/users/cursor"
+	called := false
+	ts.admin.cursorFn = func(_ context.Context, in adminservice.ListInput, cursor string, size int) (adminservice.CursorPage, error) {
+		called = true
+		if cursor != "next" || size != 100 || in.Status != "active" || in.Keyword != "needle" {
+			t.Fatalf("unexpected params: %+v %q %d", in, cursor, size)
+		}
+		return adminservice.CursorPage{Items: []adminservice.UserItem{}}, nil
+	}
+	w, body := doJSON(t, r, http.MethodGet, route+"?page=2", nil, authHeaders(repo.RoleAdmin)...)
+	assertStatusCode(t, w, body, http.StatusBadRequest, errcode.ErrBadRequest.Code)
+	if called {
+		t.Fatal("mixed pagination reached service")
+	}
+	w, body = doJSON(t, r, http.MethodGet, route+"?cursor=next&status=active&keyword=needle&page_size=500", nil, authHeaders(repo.RoleAdmin)...)
+	assertStatusCode(t, w, body, http.StatusOK, 0)
+	if !called {
+		t.Fatal("cursor route was not used")
+	}
+}
 
 func TestAdminListUsers_AsAdmin(t *testing.T) {
 	r, _ := newTestServer(t)

@@ -11,6 +11,7 @@ import (
 	"backend/pkg/pagination"
 
 	"github.com/gin-gonic/gin"
+	// scaffold:service-imports
 )
 
 // newTestModules 用 ts 中的假 service 组装与生产一致的路由模块列表。
@@ -146,6 +147,7 @@ func (f *fakeUserService) ChangePassword(ctx context.Context, userID string, in 
 // ── fakeAdminService ──────────────────────────────────────────────────────────
 
 type fakeAdminService struct {
+	cursorFn     func(context.Context, adminservice.ListInput, string, int) (adminservice.CursorPage, error)
 	listFn       func(ctx context.Context, in adminservice.ListInput, page pagination.Query) (pagination.List[adminservice.UserItem], error)
 	getFn        func(ctx context.Context, userID string) (*adminservice.UserItem, error)
 	updateRoleFn func(ctx context.Context, actingUserID, targetUserID, role string) (*adminservice.UserItem, error)
@@ -160,6 +162,13 @@ func (f *fakeAdminService) ListUsers(ctx context.Context, in adminservice.ListIn
 		return f.listFn(ctx, in, page)
 	}
 	return pagination.List[adminservice.UserItem]{Items: []adminservice.UserItem{}, Total: 0}, nil
+}
+
+func (f *fakeAdminService) ListUsersByCursor(ctx context.Context, in adminservice.ListInput, cursor string, size int) (adminservice.CursorPage, error) {
+	if f.cursorFn != nil {
+		return f.cursorFn(ctx, in, cursor, size)
+	}
+	return adminservice.CursorPage{Items: []adminservice.UserItem{}}, nil
 }
 
 func (f *fakeAdminService) GetUser(ctx context.Context, userID string) (*adminservice.UserItem, error) {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"backend/internal/repo"
+
 	"github.com/go-sql-driver/mysql"
 	"github.com/uptrace/bun"
 )
@@ -43,6 +45,12 @@ func (mysqlDialect) runTx(ctx context.Context, db *bun.DB, fn func(context.Conte
 }
 
 func (mysqlDialect) updatedAtExpr() string { return "CURRENT_TIMESTAMP(6)" }
+
+func (mysqlDialect) seekUsers(q *bun.SelectQuery, after repo.UserListPosition) {
+	// 展开行比较，便于 MySQL 对联合索引的两列执行范围扫描。
+	at := after.CreatedAt.UTC()
+	q.Where("(created_at < ? OR (created_at = ? AND id < ?))", at, at, after.ID)
+}
 
 func (mysqlDialect) likeOp() string { return "LIKE" }
 

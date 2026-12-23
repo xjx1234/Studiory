@@ -833,6 +833,8 @@ func TestLogin_AccountLocked(t *testing.T) {
 
 ```yaml
 jobs:
+  shellcheck:    # 所有跟踪的 .sh 脚本
+  actionlint:    # 工作流与内联 ShellCheck
   lint:          # make docs-check + golangci-lint v2.15.0（含 depguard 分层规则；需随 go1.26 构建）
   vuln:          # govulncheck 依赖漏洞扫描
   integration:   # PG/MySQL conformance、repo factory、dbparity、app 启动链、E2E(PG)
@@ -841,7 +843,7 @@ jobs:
   e2e-mysql:     # 同一套 e2e 二进制经 E2E_DB_DRIVER=mysql 切到 MySQL 容器
 ```
 
-六个 Job 互不依赖，**并行执行**，任何一个失败即整体失败。另有 `Migrations` workflow 按路径触发，负责迁移回放、升级路径与声明式 schema 漂移检查（见 §8.1）。
+八个 Job 互不依赖，**并行执行**，任何一个失败即整体失败。另有 `Migrations` workflow 按路径触发，负责迁移回放、升级路径与声明式 schema 漂移检查（见 §8.1）。
 
 使用 Setup Go 的 Job 都会在它之后跑一次 `.github/scripts/check-go-toolchain.sh`：
 `actions/setup-go` v6 起会无条件 `export GOTOOLCHAIN=local`（只跑 runner 装的那份 Go），
@@ -1109,7 +1111,7 @@ s.LogInternal(ctx, "ChangePassword update password", err,
 make new-module NAME=order
 ```
 
-脚本（`scripts/new-module.sh` → `scripts/new_module.py`，需要 `python3`、`gofmt` 与 Go 工具链）先校验名称并做冲突预检：只接受小写字母数字单词，Go 关键字、保留名（`auth`/`user`/`todo`/`admin`）、已存在的表名（含把模块名写成复数的笔误）、service 目录或补丁锚点不唯一都会直接失败且不改动仓库。校验通过后按「模板渲染 → 唯一锚点补丁 → gofmt → `go build ./...` → 目标包 `go test` → `go vet -tags=integration`」流程落盘并自检。
+脚本（`scripts/new-module.sh` → `scripts/new_module.py`，需要 `python3`、`gofmt` 与 Go 工具链）先校验名称并做冲突预检：只接受小写字母数字单词，Go 关键字、保留名（`auth`/`user`/`todo`/`admin`）、已存在的表名（含把模块名写成复数的笔误）、service 目录或生成标记不唯一都会直接失败且不改动仓库。校验通过后按「模板渲染 → 按独立 scaffold 标记插入 → gofmt → `go build ./...` → 目标包 `go test` → `go vet -tags=integration`」流程落盘并自检。
 
 模板字段当前是占位示例（`title` / `done`）；按领域修改结构、校验、文案与测试即可。生成的竖切片如下（`<name>` = `order`，`<plural>` = `orders`）：
 
@@ -1162,7 +1164,7 @@ if e != nil {
 resp.OK(c, item)
 ```
 
-- 模块在 `internal/http/module.go` 实现 `Module`（`Name()` + `Register(v1)`），持有自己的 service 与路由级中间件并用 `requireAuthedDeps` 校验依赖；生成的用户态路由是 `/api/v1/user/<plural>`（`Auth` + 用户级 `RateLimit`）。管理端模块挂 `/admin` 分组并加 `middleware.RequireRole(repo.RoleAdmin)`。
+- 模块在 `internal/http/module.go` 实现 `Module`（`Name()` + `Register(v1)`），持有自己的 service 与路由级中间件并用 `requireAuthedDeps` 校验依赖；生成的用户态路由是 `/api/v1/user/<plural>`（`Auth` + 用户级 `RateLimit`）。管理端模块挂 `/admin` 分组并加 `middleware.RequireRoleDB`。
 - `internal/app/app.go` 构造 `<name>service.New(storage.<Plural>(), ...)` 并在 `Deps.Modules` 追加 `<Name>Module`；`router.go` 与 `Deps` 保持与模块数量无关。
 - 测试装配：`testServer`/`newTestServices`/`newTestModules`（`router_test.go`、`fakes_test.go`）与 `fake<Name>Service` 同步接线，handler 测试直接复用。
 

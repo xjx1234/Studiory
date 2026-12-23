@@ -84,26 +84,45 @@ func TestNewModuleScaffold(t *testing.T) {
 		})
 	}
 
-	// 最后一个装配标记出错时，之前在内存里渲染的所有改动也不得落盘。
-	harness := filepath.Join(dst, "backend/internal/repo/conformance/mysqlharness/conformance_test.go")
-	original, err := os.ReadFile(harness)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const marker = "// scaffold:conformance"
-	for _, count := range []int{0, 2} {
-		broken := []byte(strings.Replace(string(original), marker, strings.Repeat(marker+"\n", count), 1))
-		if err := os.WriteFile(harness, broken, 0o644); err != nil {
+	// 服务、测试装配和 OpenAPI 的标记均须唯一；验证最后一步失败时也没写盘。
+	for _, tc := range []struct{ file, marker string }{
+		{"backend/internal/app/app.go", "// scaffold:services"},
+		{"backend/internal/repo/conformance/env.go", "// scaffold:conformance-suites"},
+		{"backend/internal/repo/conformance/mysqlharness/conformance_test.go", "// scaffold:conformance"},
+		{"docs/api/openapi.yaml", "# scaffold:paths"},
+	} {
+		path := filepath.Join(dst, tc.file)
+		original, err := os.ReadFile(path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		before := snapshotTree(t, dst)
-		out, err := runMake(t, "new-module", "NAME=scaffoldprobe")
-		if err == nil || !strings.Contains(out, marker) || !reflect.DeepEqual(snapshotTree(t, dst), before) {
-			t.Fatalf("marker count %d: expected preflight failure without writes: %v\n%s", count, err, out)
+		for _, count := range []int{0, 2} {
+			broken := strings.Replace(string(original), tc.marker, strings.Repeat(tc.marker+"\n", count), 1)
+			if err := os.WriteFile(path, []byte(broken), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotTree(t, dst)
+			out, err := runMake(t, "new-module", "NAME=scaffoldprobe")
+			if err == nil || !strings.Contains(out, tc.marker) || !reflect.DeepEqual(snapshotTree(t, dst), before) {
+				t.Fatalf("%s count %d: expected preflight failure without writes: %v\n%s", tc.marker, count, err, out)
+			}
+		}
+		if err := os.WriteFile(path, original, 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(harness, original, 0o644); err != nil {
-		t.Fatal(err)
+
+	// 下游允许重命名示例类型、调整用例名称和注释；不能再靠这些文本定位。
+	for _, rel := range []string{"http/module.go", "http/openapi_schema_test.go", "repo/conformance/env.go"} {
+		path := filepath.Join(dst, "backend", "internal", rel)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renamed := strings.NewReplacer("adminPingData", "customPingData", "admin ping", "custom ping", "// RunAudit 执行", "// RunAudit 运行", "DELETE FROM users", "delete from users").Replace(string(data))
+		if err := os.WriteFile(path, []byte(renamed), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	out, err := runMake(t, "new-module", "NAME=scaffoldprobe")

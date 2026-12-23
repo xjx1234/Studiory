@@ -284,6 +284,34 @@ func TestAdminUsersFlow(t *testing.T) {
 		t.Fatalf("expected at least admin + user, total=%d", list.Total)
 	}
 
+	// 与原列表前两条对照；验证真实路由、鉴权、微秒时间和连续翻页。
+	const cursorPath = "/api/v1/admin/users/cursor?page_size=1"
+	w, _ = doJSON(t, http.MethodGet, cursorPath, nil, bearer(userLogin.Tokens.AccessToken)...)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin cursor: HTTP %d", w.Code)
+	}
+	w, _ = doJSON(t, http.MethodGet, cursorPath+"&cursor=bad", nil, bearer(adminToken)...)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cursor: HTTP %d", w.Code)
+	}
+	if len(list.Items) < 2 {
+		t.Fatal("need at least two users")
+	}
+	next := ""
+	for i := 0; i < 2; i++ {
+		w, body = doJSON(t, http.MethodGet, cursorPath+"&cursor="+next, nil, bearer(adminToken)...)
+		var page struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+			Next string `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(body.Data, &page); err != nil || w.Code != http.StatusOK || body.Code != 0 || len(page.Items) != 1 || page.Items[0].ID != list.Items[i].ID || (i == 0 && page.Next == "") {
+			t.Fatalf("cursor page %d: HTTP %d/%d decode=%v items=%d", i, w.Code, body.Code, err, len(page.Items))
+		}
+		next = page.Next
+	}
+
 	w, body = doJSON(t, http.MethodGet, "/api/v1/admin/users/"+userLogin.User.ID, nil, bearer(adminToken)...)
 	if w.Code != http.StatusOK || body.Code != 0 {
 		t.Fatalf("admin get user: http=%d code=%d body=%s", w.Code, body.Code, w.Body.String())

@@ -25,6 +25,8 @@ CREATE TABLE "public"."users" (
 );
 -- Create index "idx_users_created_at" to table: "users"
 CREATE INDEX "idx_users_created_at" ON "public"."users" ("created_at" DESC);
+-- Create index "idx_users_cursor" to table: "users"
+CREATE INDEX "idx_users_cursor" ON "public"."users" ("created_at" DESC, "id" DESC);
 -- Create index "idx_users_role_status" to table: "users"
 CREATE INDEX "idx_users_role_status" ON "public"."users" ("role", "status");
 -- Create index "users_email_lower_key" to table: "users"
