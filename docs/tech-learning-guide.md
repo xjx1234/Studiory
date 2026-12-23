@@ -1134,7 +1134,7 @@ make new-module NAME=order
 
 - 接口放在 `internal/repo/<name>_repo.go`，实体放在 `internal/repo/types.go`；只暴露与驱动无关的领域结构。
 - 生产实现放 `internal/repo/bunstore/`：bun 只允许出现在 `internal/repo` 层（`constraints_test.go` 强制），迁移仍由 golang-migrate 执行。
-- 写路径约定（ADR 0002 决策 3）：Create 由客户端生成 UUID、显式列出写入列、`Exec` 后按 `(id, user_id)` 回查（不用 `RETURNING`）；Update 是 PATCH 语义——入参用 `*string` / `*bool`，只把非 nil 字段放进 SET，未提供的字段保持原值，并始终用方言 `updatedAtExpr()` 推进 `updated_at`；Update/Delete 不存在目标时经 `wrapErr` 映射 `repo.ErrNotFound`；List 按 `created_at DESC` 排序且空集返回空切片。
+- 写路径约定（ADR 0002 决策 3）：Create 由客户端生成 UUID、显式列出写入列、`Exec` 后按 `(id, user_id)` 回查（不用 `RETURNING`）；Update 是 PATCH 语义——入参用 `*string` / `*bool`，只把非 nil 字段放进 SET，未提供的字段保持原值，并始终用方言 `updatedAtExpr()` 推进 `updated_at`；Update/Delete 不存在目标时经 `wrapErr` 映射 `repo.ErrNotFound`；List 按 `created_at DESC, id DESC` 排序且空集返回空切片。
 - 生成的 conformance 套件覆盖 Create/Get、Update、Delete、跨用户隔离与分页顺序；两套 harness（PG/MySQL）会跑同一组断言，`make test-integration` 需要本机 Docker。
 
 ### 8.3 Service：领域错误与日志

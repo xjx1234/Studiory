@@ -317,7 +317,7 @@ make lint                     # 含 integration build tag 的第二遍扫描
 
 CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go mod tidy` 结果一致、**OpenAPI 契约**、运行测试并构建后端。带 `-tags=integration` 的集成/E2E 测试需本机 Docker（`make test-integration`、`make test-e2e`）。
 
-修改文档后，在仓库根目录运行 `make docs-check`（Git、Python 3.9+，只用标准库）。它与 CI `lint` 作业使用同一入口，检查 Git 工作区内未被忽略的 Markdown 文件，包括本地新增文件。支持行内链接、图片、引用定义、`#` 标题锚点和源码行号；代码示例中的链接不解析，但仍检查本机路径。外部网址不联网验证。错误按 `文件:行号` 输出。
+修改文档后，在仓库根目录运行 `make docs-check`（Git、Python 3.9+，只用标准库）。它与 CI `lint` 作业使用同一入口，检查 Git 工作区内未被忽略的 Markdown 文件，包括本地新增文件。已跟踪文档若链接到未跟踪文件，检查会失败；请将链接目标一并加入 Git，避免 CI 干净检出时断链。支持行内链接、图片、引用定义、`#` 标题锚点和源码行号；代码示例中的链接不解析，但仍检查本机路径。外部网址不联网验证。错误按 `文件:行号` 输出。
 
 影响用户、部署或兼容性的改动应同步写入 [CHANGELOG.md](../CHANGELOG.md) 的「未发布」部分。接口字段和环境变量的对应关系仍由 OpenAPI 契约测试和 `TestEnvVarsDocumented` 检查。
 

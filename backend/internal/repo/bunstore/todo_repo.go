@@ -26,14 +26,13 @@ func (r *todoRepo) CountByUserID(ctx context.Context, userID uuid.UUID) (int64, 
 		Count(ctx)
 }
 
-// ListByUserIDPaginated 的排序键仅 created_at（与 legacy 一致，不额外加 id
-// tiebreaker）；空集返回空切片而非 ErrNotFound，错误不包装。
+// ListByUserIDPaginated 用唯一 ID 打破创建时间并列，保持静态数据跨页顺序稳定。
 func (r *todoRepo) ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]repo.Todo, error) {
 	rows := make([]*todoRow, 0)
 	err := r.idb.NewSelect().
 		Model(&rows).
 		Where("user_id = ?", userID).
-		Order("created_at DESC").
+		Order("created_at DESC", "id DESC").
 		Limit(int64(limit)).
 		Offset(int64(offset)).
 		Scan(ctx)

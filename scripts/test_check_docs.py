@@ -75,6 +75,15 @@ class DocsCheckTest(unittest.TestCase):
         cmd = [sys.executable, str(script)]
         result = subprocess.run(cmd, cwd=scripts, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        # README 已加入 Git，目标仅在本地存在：干净检出会断链。
+        subprocess.run(["git", "add", "README.md"], cwd=self.root, check=True)
+        result = subprocess.run(cmd, cwd=scripts, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("README.md:1:", result.stderr)
+        self.assertIn("未跟踪文件", result.stderr)
+        subprocess.run(["git", "add", "docs/guide.md"], cwd=self.root, check=True)
+        result = subprocess.run(cmd, cwd=scripts, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
         readme.write_text("[guide](docs/guide.md)\n[missing](ignored.md)\n")
         result = subprocess.run(cmd, cwd=scripts, capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)

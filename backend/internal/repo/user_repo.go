@@ -44,9 +44,10 @@ type UserRepo interface {
 	// 用于登录成功后的 bcrypt 升级（CAS）：并发的改密若已换掉 hash，这里必须放弃，
 	// 否则会把旧密码的 hash 写回去，等于撤销用户刚做的改密。
 	UpdatePasswordIfUnchanged(ctx context.Context, id uuid.UUID, expectedHash, newHash string) (bool, error)
-	UpdateProfile(ctx context.Context, id uuid.UUID, nickname, avatar string) (*User, error)
+	// UpdateProfile 只更新非 nil 字段；指向空串表示清空，两个 nil 只读取当前资料。
+	UpdateProfile(ctx context.Context, id uuid.UUID, nickname, avatar *string) (*User, error)
 
-	// 后台管理
+	// 后台管理：列表按 created_at DESC, id DESC 排序。
 	List(ctx context.Context, params *ListUsersParams) ([]*User, error)
 	Count(ctx context.Context, keyword, status string) (int64, error)
 	// UpdateRole 修改角色。若目标当前是最后一个 active admin，而 role 又不再是 admin，

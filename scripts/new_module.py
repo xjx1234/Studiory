@@ -243,13 +243,13 @@ func (r *@name@Repo) CountByUserID(ctx context.Context, userID uuid.UUID) (int64
         Count(ctx)
 }
 
-// ListByUserIDPaginated 按 created_at DESC 排序；空集返回空切片而非 ErrNotFound。
+// ListByUserIDPaginated 按 created_at DESC, id DESC 排序；空集返回空切片而非 ErrNotFound。
 func (r *@name@Repo) ListByUserIDPaginated(ctx context.Context, userID uuid.UUID, limit, offset int32) ([]repo.@Name@, error) {
     rows := make([]*@name@Row, 0)
     err := r.idb.NewSelect().
         Model(&rows).
         Where("user_id = ?", userID).
-        Order("created_at DESC").
+        Order("created_at DESC", "id DESC").
         Limit(int64(limit)).
         Offset(int64(offset)).
         Scan(ctx)
@@ -1660,8 +1660,7 @@ func test@Name@CrossUserIsolation(t *testing.T, env Env) {
     }
 }
 
-// test@Name@PaginationOrder 固定分页契约：ORDER BY created_at DESC（新→旧），
-// LIMIT/OFFSET 页间不重不漏。行间刻意间隔 2ms 写入：created_at 是唯一排序键。
+// test@Name@PaginationOrder 验证并列的创建时间横跨页边界时仍按 ID 倒序，不重不漏。
 func test@Name@PaginationOrder(t *testing.T, env Env) {
     ctx := context.Background()
     u := createUser(t, env, repo.RoleUser)
@@ -1672,7 +1671,10 @@ func test@Name@PaginationOrder(t *testing.T, env Env) {
     for i := 0; i < total; i++ {
         item := mustCreate@Name@(t, env, u.ID, fmt.Sprintf("page-%d", i))
         ids = append(ids, item.ID)
-        time.Sleep(2 * time.Millisecond)
+    }
+    // page-0 较新，其余三行同刻，跨越第 1、2 页。
+    if _, err := env.DB.ExecContext(ctx, `UPDATE @plural@ SET created_at = '2020-01-01 00:00:00' WHERE title <> 'page-0'`); err != nil {
+        t.Fatal(err)
     }
 
     if n, err := items.CountByUserID(ctx, u.ID); err != nil || n != total {
@@ -1691,11 +1693,12 @@ func test@Name@PaginationOrder(t *testing.T, env Env) {
         t.Fatalf("page sizes = %d/%d, want 3/1", len(page1), len(page2))
     }
 
-    want := []uuid.UUID{ids[3], ids[2], ids[1], ids[0]}
+    sortIDsDesc(ids[1:])
+    want := ids
     got := []uuid.UUID{page1[0].ID, page1[1].ID, page1[2].ID, page2[0].ID}
     for i := range want {
         if got[i] != want[i] {
-            t.Fatalf("pagination order = %v, want %v (created_at DESC)", got, want)
+            t.Fatalf("pagination order = %v, want %v (created_at DESC, id DESC)", got, want)
         }
     }
 

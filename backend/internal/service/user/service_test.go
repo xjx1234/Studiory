@@ -160,14 +160,17 @@ func TestUpdateProfile_UserNotFound(t *testing.T) {
 	}
 }
 
-func TestUpdateProfile_LookupInternalError(t *testing.T) {
+func TestUpdateProfile_NicknameOnlyDoesNotPreRead(t *testing.T) {
+	id := uuid.New()
 	fakeRepo := testutil.NewFakeUserRepo()
-	fakeRepo.GetByIDErr = errors.New("db down")
-	svc := New(fakeRepo)
-
-	_, e := svc.UpdateProfile(context.Background(), uuid.New().String(), &UpdateProfileInput{Nickname: strPtr("x")})
-	if !domainerr.IsCode(e, domainerr.CodeInternal) {
-		t.Fatalf("expected internal, got %+v", e)
+	fakeRepo.Users[id] = &repo.User{ID: id, Nickname: "old", Avatar: "https://example.com/current.png"}
+	fakeRepo.GetByIDErr = errors.New("PATCH must not merge a stale profile snapshot")
+	profile, err := New(fakeRepo).UpdateProfile(t.Context(), id.String(), &UpdateProfileInput{Nickname: strPtr("")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile.Nickname != "" || profile.Avatar != "https://example.com/current.png" {
+		t.Fatalf("unexpected profile after clearing nickname: %+v", profile)
 	}
 }
 

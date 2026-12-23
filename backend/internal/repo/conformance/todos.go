@@ -206,9 +206,7 @@ func testTodoCrossUserIsolation(t *testing.T, env Env) {
 	}
 }
 
-// testTodoPaginationOrder 固定分页契约：ORDER BY created_at DESC（新→旧），
-// LIMIT/OFFSET 页间不重不漏。行间刻意间隔 2ms 写入：created_at 是唯一排序键，
-// 并列时间戳会让页边界依赖引擎的并列排序策略，而不是 repo 契约。
+// testTodoPaginationOrder 验证并列的创建时间横跨页边界时仍按 ID 倒序，不重不漏。
 func testTodoPaginationOrder(t *testing.T, env Env) {
 	ctx := context.Background()
 	u := createUser(t, env, repo.RoleUser)
@@ -219,7 +217,10 @@ func testTodoPaginationOrder(t *testing.T, env Env) {
 	for i := 0; i < total; i++ {
 		todo := mustCreateTodo(t, env, u.ID, fmt.Sprintf("page-%d", i))
 		ids = append(ids, todo.ID)
-		time.Sleep(2 * time.Millisecond)
+	}
+	// page-0 较新，其余三行同刻，跨越第 1、2 页。
+	if _, err := env.DB.ExecContext(ctx, `UPDATE todos SET created_at = '2020-01-01 00:00:00' WHERE title <> 'page-0'`); err != nil {
+		t.Fatal(err)
 	}
 
 	if n, err := todos.CountByUserID(ctx, u.ID); err != nil || n != total {
@@ -238,11 +239,12 @@ func testTodoPaginationOrder(t *testing.T, env Env) {
 		t.Fatalf("page sizes = %d/%d, want 3/1", len(page1), len(page2))
 	}
 
-	want := []uuid.UUID{ids[3], ids[2], ids[1], ids[0]}
+	sortIDsDesc(ids[1:])
+	want := ids
 	got := []uuid.UUID{page1[0].ID, page1[1].ID, page1[2].ID, page2[0].ID}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Fatalf("pagination order = %v, want %v (created_at DESC)", got, want)
+			t.Fatalf("pagination order = %v, want %v (created_at DESC, id DESC)", got, want)
 		}
 	}
 

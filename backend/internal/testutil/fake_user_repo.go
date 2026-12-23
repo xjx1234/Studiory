@@ -109,7 +109,7 @@ func (r *FakeUserRepo) UpdatePasswordIfUnchanged(_ context.Context, id uuid.UUID
 	return true, nil
 }
 
-func (r *FakeUserRepo) UpdateProfile(_ context.Context, id uuid.UUID, nickname, avatar string) (*repo.User, error) {
+func (r *FakeUserRepo) UpdateProfile(_ context.Context, id uuid.UUID, nickname, avatar *string) (*repo.User, error) {
 	if r.UpdateProfileErr != nil {
 		return nil, r.UpdateProfileErr
 	}
@@ -117,8 +117,12 @@ func (r *FakeUserRepo) UpdateProfile(_ context.Context, id uuid.UUID, nickname, 
 	if !ok {
 		return nil, repo.ErrNotFound
 	}
-	u.Nickname = nickname
-	u.Avatar = avatar
+	if nickname != nil {
+		u.Nickname = *nickname
+	}
+	if avatar != nil {
+		u.Avatar = *avatar
+	}
 	return u, nil
 }
 

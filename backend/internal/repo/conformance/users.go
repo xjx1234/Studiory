@@ -5,6 +5,7 @@ package conformance
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,7 @@ func testUserNotFoundMapping(t *testing.T, env Env) {
 	ctx := context.Background()
 	users := env.Storage.Users()
 	missing := uuid.New()
+	nickname := "nick"
 
 	checks := []struct {
 		name string
@@ -66,7 +68,7 @@ func testUserNotFoundMapping(t *testing.T, env Env) {
 			return err
 		}()},
 		{"UpdatePassword", func() error { _, err := users.UpdatePassword(ctx, missing, "hash"); return err }()},
-		{"UpdateProfile", func() error { _, err := users.UpdateProfile(ctx, missing, "nick", ""); return err }()},
+		{"UpdateProfile", func() error { _, err := users.UpdateProfile(ctx, missing, &nickname, nil); return err }()},
 		{"UpdateRole", func() error { _, err := users.UpdateRole(ctx, missing, repo.RoleAdmin); return err }()},
 		{"UpdateStatus", func() error { _, err := users.UpdateStatus(ctx, missing, repo.StatusActive); return err }()},
 	}
@@ -176,20 +178,21 @@ func testUserUpdateRoleAndStatus(t *testing.T, env Env) {
 	}
 }
 
-// testUserListAndCount 覆盖模糊关键字、状态过滤和第一页之后的分页。行之间隔 2ms
-// 写入，因为 created_at 是唯一排序键；打平会让分页断言依赖引擎的并列排序策略，
-// 而不是 repo 契约。
+// testUserListAndCount 覆盖模糊关键字、状态过滤以及相同创建时间跨页的稳定排序。
 func testUserListAndCount(t *testing.T, env Env) {
 	ctx := context.Background()
 	users := env.Storage.Users()
 
 	marker := "konf" + uuid.NewString()[0:8]
 	nick := "list-" + marker
+	tied := make([]uuid.UUID, 0, 5)
 	for i := 0; i < 5; i++ {
 		in := newUserParams(repo.RoleUser)
 		in.Nickname = nick
-		mustCreateUser(t, env, in)
-		time.Sleep(2 * time.Millisecond)
+		tied = append(tied, mustCreateUser(t, env, in).ID)
+	}
+	if _, err := env.DB.ExecContext(ctx, `UPDATE users SET created_at = '2020-01-01 00:00:00'`); err != nil {
+		t.Fatal(err)
 	}
 
 	disabledIn := newUserParams(repo.RoleUser)
@@ -225,33 +228,21 @@ func testUserListAndCount(t *testing.T, env Env) {
 		t.Errorf("List(keyword,disabled) = %+v, want only %v", disabledList, disabled.ID)
 	}
 
-	seen := make(map[uuid.UUID]struct{}, 6)
-	for _, page := range []struct {
-		limit  int32
-		offset int32
-	}{
-		{limit: 2, offset: 0},
-		{limit: 2, offset: 2},
-		{limit: 2, offset: 4},
-	} {
-		list, err := users.List(ctx, &repo.ListUsersParams{
-			Keyword: marker, Limit: page.limit, Offset: page.offset,
-		})
-		if err != nil {
-			t.Fatalf("List(offset=%d): %v", page.offset, err)
-		}
-		if len(list) != 2 {
-			t.Fatalf("List(offset=%d) len = %d, want 2", page.offset, len(list))
+	// disabled 创建较晚，应在排好序的五个同刻用户之前。
+	sortIDsDesc(tied)
+	want := append([]uuid.UUID{disabled.ID}, tied...)
+	var got []uuid.UUID
+	for _, offset := range []int32{0, 2, 4} {
+		list, err := users.List(ctx, &repo.ListUsersParams{Keyword: marker, Limit: 2, Offset: offset})
+		if err != nil || len(list) != 2 {
+			t.Fatalf("List(offset=%d) len=%d, err=%v; want 2", offset, len(list), err)
 		}
 		for _, u := range list {
-			if _, dup := seen[u.ID]; dup {
-				t.Errorf("user %v appears on multiple pages", u.ID)
-			}
-			seen[u.ID] = struct{}{}
+			got = append(got, u.ID)
 		}
 	}
-	if len(seen) != 6 {
-		t.Errorf("pagination covered %d users, want 6", len(seen))
+	if !slices.Equal(got, want) {
+		t.Fatalf("pagination order = %v, want %v (created_at DESC, id DESC)", got, want)
 	}
 }
 
@@ -296,12 +287,57 @@ func testUserUpdatePasswordAndProfile(t *testing.T, env Env) {
 		t.Errorf("password not updated: %+v", updated.PasswordHash)
 	}
 
-	profile, err := users.UpdateProfile(ctx, u.ID, "bob", "http://avatar")
-	if err != nil {
-		t.Fatalf("UpdateProfile: %v", err)
+	nick, avatar := "bob", "https://example.com/avatar.png"
+	profile, err := users.UpdateProfile(ctx, u.ID, &nick, &avatar)
+	if err != nil || profile.Nickname != nick || profile.Avatar != avatar {
+		t.Fatalf("update both fields: profile=%+v err=%v", profile, err)
 	}
-	if profile.Nickname != "bob" || profile.Avatar != "http://avatar" {
-		t.Errorf("profile not updated: %+v", profile)
+	empty := ""
+	profile, err = users.UpdateProfile(ctx, u.ID, nil, &empty)
+	if err != nil || profile.Nickname != nick || profile.Avatar != "" {
+		t.Fatalf("clear only avatar: profile=%+v err=%v", profile, err)
+	}
+	unchanged, err := users.UpdateProfile(ctx, u.ID, nil, nil)
+	if err != nil || unchanged.Nickname != nick || unchanged.Avatar != "" || !unchanged.UpdatedAt.Equal(profile.UpdatedAt) {
+		t.Fatalf("empty patch changed profile: profile=%+v err=%v", unchanged, err)
+	}
+}
+
+// 两个更新都在同一行锁上排队后才释放，最终结果不应取决于谁先写入。
+func testUserProfileConcurrentPatch(t *testing.T, env Env) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	u := createUser(t, env, repo.RoleUser)
+	users := env.Storage.Users()
+	// 两套 harness 的锁夹具都接收两个 ID；同一个 ID 只锁一行。
+	release, err := env.BlockUsers(ctx, u.ID, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nick, avatar := "changed", "https://example.com/new.png"
+	results := make(chan error, 2)
+	patch := func(n, a *string) {
+		_, err := users.UpdateProfile(ctx, u.ID, n, a)
+		results <- err
+	}
+	go patch(&nick, nil)
+	go patch(nil, &avatar)
+	if err := env.WaitForLockWaiters(ctx, 2); err != nil {
+		_ = release()
+		drainResults(results, 2)
+		t.Fatalf("wait for both profile updates: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatalf("release profile lock: %v", err)
+	}
+	for _, err := range collectResults(t, ctx, results, 2) {
+		if err != nil {
+			t.Fatalf("patch profile: %v", err)
+		}
+	}
+	got, err := users.GetByID(ctx, u.ID)
+	if err != nil || got.Nickname != nick || got.Avatar != avatar {
+		t.Fatalf("concurrent patches lost data: profile=%+v err=%v", got, err)
 	}
 }
 

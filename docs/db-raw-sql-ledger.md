@@ -45,8 +45,8 @@ grep -RnE 'CURRENT_TIMESTAMP|ILIKE|lower\(' backend/internal/repo/bunstore/diale
 | `user_repo.go` `GetByPhone` | `phone = ?` | 等值 |
 | `user_repo.go` `UpdatePassword`（经 `updateUser`） | `password_hash = ?` | 等值赋值 |
 | `user_repo.go` `UpdatePasswordIfUnchanged` | `password_hash = ?` / `updated_at = ...`（方言表达式） / `id = ?` / `password_hash = ?` | CAS 更新；`updated_at` 由 `dialect.updatedAtExpr()` 提供（见方言表） |
-| `user_repo.go` `UpdateProfile`（经 `updateUserOn`） | `nickname = ?, avatar = ?` | 等值赋值 |
-| `user_repo.go` `List` | `created_at DESC` | 排序 |
+| `user_repo.go` `UpdateProfile`（经 `updateUserOn`） | `nickname = ?` / `avatar = ?` / `nickname = ?, avatar = ?` | 按 PATCH 实际提供的字段选择固定 SET 片段，不预读再整行回写；两者均省略时只读 |
+| `user_repo.go` `List` | `created_at DESC, id DESC` | 同一创建时间按唯一 ID 降序，固定页边界 |
 | `user_repo.go` `applyUserFilters` | `status = ?` | 等值过滤（List/Count 共用） |
 | `user_repo.go` `UpdateRole`（经 `updateUserOn`） | `role = ?` | 等值赋值 |
 | `user_repo.go` `UpdateStatus`（经 `updateUserOn`） | `status = ?` | 等值赋值 |
@@ -108,7 +108,7 @@ T3-2 已实现 `factory.Open` MySQL 分支的 `verifyMySQLSessionMode`（DB 往�
 | 位置 | 片段 | 说明 |
 |------|------|------|
 | `todo_repo.go` `CountByUserID` | `user_id = ?` | `COUNT(*)` 经 bun `Count`；去掉了 legacy PG 的 `::bigint`（`database/sql` 两引擎都扫描 int64）；无 not-found 语义，错误不包装 |
-| `todo_repo.go` `ListByUserIDPaginated` | `user_id = ?` / `created_at DESC` / `LIMIT ? OFFSET ?` | 排序键仅 `created_at`（不加 id tiebreaker，与 legacy 契约一致）；空集返回空切片；错误不包装 |
+| `todo_repo.go` `ListByUserIDPaginated` | `user_id = ?` / `created_at DESC, id DESC` / `LIMIT ? OFFSET ?` | 创建时间并列时按唯一 ID 降序；空集返回空切片；错误不包装 |
 | `todo_repo.go` `GetByIDAndUserID` | `id = ?` / `user_id = ?` / `LIMIT 1` | 经 `wrapErr` → `ErrNotFound` |
 | `todo_repo.go` `Create` | 显式列 `id, user_id, title` | 客户端 UUID；`created_at`/`updated_at` 不进 INSERT（库默认）；Exec 后按 `id + user_id` 回查（带租户守卫，镜像 legacy MySQL） |
 | `todo_repo.go` `Update` | `title = ?` / `done = ?`（按非 nil 动态拼接）/ `updated_at = ...`（方言表达式） / `id = ?` / `user_id = ?` | PATCH 语义：只 SET 请求体中提供的列，两列都未提供时仅推进 `updated_at`；Exec 后回查；no-op 更新返回行，不用 `RowsAffected` 判存在 |

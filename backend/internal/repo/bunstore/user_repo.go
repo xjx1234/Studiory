@@ -91,8 +91,17 @@ func (r *userRepo) UpdatePasswordIfUnchanged(ctx context.Context, id uuid.UUID, 
 	return n > 0, nil
 }
 
-func (r *userRepo) UpdateProfile(ctx context.Context, id uuid.UUID, nickname, avatar string) (*repo.User, error) {
-	return updateUserOn(ctx, r.idb, r.d, id, "nickname = ?, avatar = ?", nickname, avatar)
+func (r *userRepo) UpdateProfile(ctx context.Context, id uuid.UUID, nickname, avatar *string) (*repo.User, error) {
+	switch {
+	case nickname != nil && avatar != nil:
+		return r.updateUser(ctx, id, "nickname = ?, avatar = ?", *nickname, *avatar)
+	case nickname != nil:
+		return r.updateUser(ctx, id, "nickname = ?", *nickname)
+	case avatar != nil:
+		return r.updateUser(ctx, id, "avatar = ?", *avatar)
+	default:
+		return r.GetByID(ctx, id)
+	}
 }
 
 func (r *userRepo) List(ctx context.Context, p *repo.ListUsersParams) ([]*repo.User, error) {
@@ -106,7 +115,7 @@ func (r *userRepo) List(ctx context.Context, p *repo.ListUsersParams) ([]*repo.U
 	rows := make([]*userRow, 0)
 	q := r.idb.NewSelect().Model(&rows)
 	applyUserFilters(q, r.d, p.Keyword, p.Status)
-	err := q.Order("created_at DESC").
+	err := q.Order("created_at DESC", "id DESC").
 		Limit(int64(p.Limit)).
 		Offset(int64(p.Offset)).
 		Scan(ctx)

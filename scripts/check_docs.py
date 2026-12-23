@@ -59,7 +59,7 @@ def headings(lines):
     return anchors
 
 
-def check(root, files):
+def check(root, files, untracked=frozenset()):
     # 用 Git 路径集合做大小写敏感匹配，避免 macOS 本机通过、Linux CI 失败。
     paths = set(files)
     dirs = {parent.as_posix() for name in paths for parent in Path(name).parents}
@@ -101,6 +101,8 @@ def check(root, files):
                     issue = "链接必须在仓库内使用相对路径"
                 elif target not in paths and target not in dirs:
                     issue = "目标不存在或大小写不匹配"
+                elif name not in untracked and target in untracked:
+                    issue = "已跟踪文档引用了未跟踪文件，请将目标一并加入 Git"
                 elif fragment and target in anchors and fragment not in anchors[target]:
                     issue = "标题锚点不存在"
                 elif fragment and target in paths and target not in anchors and fragment.startswith("L"):
@@ -117,13 +119,19 @@ def check(root, files):
 
 def main():
     listing = subprocess.check_output(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT
+        ["git", "ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"], cwd=ROOT
     )
-    files = {
-        p for p in listing.decode().split("\0")
-        if p and not (ROOT / p).is_symlink() and (ROOT / p).is_file()
-    }
-    errors = check(ROOT, files)
+    # -t 用 “? ” 标记未跟踪文件：本地仍检查草稿，但不能让它掩盖提交中的断链。
+    files, untracked = set(), set()
+    for entry in listing.decode().split("\0"):
+        if not entry:
+            continue
+        tag, path = entry.split(" ", 1)
+        if not (ROOT / path).is_symlink() and (ROOT / path).is_file():
+            files.add(path)
+            if tag == "?":
+                untracked.add(path)
+    errors = check(ROOT, files, untracked)
     for name, line, message in errors:
         print(f"{name}:{line}: {message}", file=sys.stderr)
     print(f"文档检查：{sum(map(markdown, files))} 份 Markdown，{len(errors)} 个问题")

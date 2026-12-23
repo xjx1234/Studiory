@@ -10,10 +10,12 @@
 package conformance
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -71,6 +73,7 @@ func RunUsers(t *testing.T, env Env) {
 		{"UserListAndCount", testUserListAndCount},
 		{"UserListKeywordCaseInsensitive", testUserListKeywordCaseInsensitive},
 		{"UserUpdatePasswordAndProfile", testUserUpdatePasswordAndProfile},
+		{"UserProfileConcurrentPatch", testUserProfileConcurrentPatch},
 		{"UserPasswordCAS", testUserPasswordCAS},
 		{"UserPasswordCASConcurrent", testUserPasswordCASConcurrent},
 		{"UserLastAdminGuard", testUserLastAdminGuard},
@@ -150,6 +153,11 @@ func reset(ctx context.Context, env Env) error {
 		}
 	}
 	return nil
+}
+
+// sortIDsDesc 给创建时间相同的记录计算期望顺序，不依赖数据库返回顺序。
+func sortIDsDesc(ids []uuid.UUID) {
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(b[:], a[:]) })
 }
 
 func newUserParams(role string) *repo.CreateUserParams {

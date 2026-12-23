@@ -109,25 +109,8 @@ func (s *userServiceImpl) UpdateProfile(ctx context.Context, userID string, in *
 		return nil, domainerr.New(domainerr.CodeValidation, "invalid avatar url")
 	}
 
-	user, err := s.users.GetByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, repo.ErrNotFound) {
-			return nil, domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)
-		}
-		s.LogInternal(ctx, "UpdateProfile lookup user", err, baseservice.UserIDField(userID))
-		return nil, domainerr.Wrap(domainerr.CodeInternal, "update profile: lookup user", err)
-	}
-
-	nickname := user.Nickname
-	if in.Nickname != nil {
-		nickname = *in.Nickname
-	}
-	avatar := user.Avatar
-	if in.Avatar != nil {
-		avatar = *in.Avatar
-	}
-
-	updated, err := s.users.UpdateProfile(ctx, id, nickname, avatar)
+	// 保留 nil，避免用预读的旧值覆盖另一个 PATCH 已提交的字段。
+	updated, err := s.users.UpdateProfile(ctx, id, in.Nickname, in.Avatar)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
 			return nil, domainerr.Wrap(domainerr.CodeNotFound, "user not found", err)

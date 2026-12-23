@@ -105,12 +105,15 @@ func TestSIGTERMDrainsLogin(t *testing.T) {
 		if errors.Is(err, syscall.ECONNREFUSED) {
 			break
 		}
-		if err != nil {
+		// 关闭监听可能与探测握手重叠，产生短暂的 ECONNRESET。
+		// 重置本身不能证明端口已关闭，仍须在原期限内等到 ECONNREFUSED。
+		if err == nil {
+			_ = probe.Close()
+		} else if !errors.Is(err, syscall.ECONNRESET) {
 			t.Fatal(err)
 		}
-		_ = probe.Close()
 		if time.Now().After(deadline) {
-			t.Fatal("API still accepting connections after SIGTERM")
+			t.Fatalf("API listener did not refuse connections after SIGTERM (last probe: %v)", err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
