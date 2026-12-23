@@ -8,7 +8,7 @@
 不得为方言改接口或业务层（ADR 0002）；业务侧永远看不到驱动名。
 
 参考实现：MySQL 的完整落地过程（T3-1…T3-7，含方言 spike、并发与 JSON 语义差异的实测结论、超时边界）
-记录在 [db-migration-todos.md](db-migration-todos.md)；架构约束见 [ADR 0002](adr/0002-bun-step3-4-boundaries.md)。
+记录在[迁移记录（已归档）](archive/db-migration-todos.md)；架构约束见 [ADR 0002](adr/0002-bun-step3-4-boundaries.md)。
 
 ## 1. 运行时
 
@@ -53,8 +53,8 @@
 ## 4. 文档收口
 
 - README 能力矩阵与限制项；`docs/env-vars.md`（DSN、超时映射与边界）；`docs/db-raw-sql-ledger.md`
-  方言表与差异动作；`docs/deploy.md`（DSN、账号权限、迁移 CLI、dirty 处置）；
-  `docs/db-migration-todos.md` 登记阶段、验收记录与 CI 证据。
+  方言表与差异动作；`docs/deploy.md`（DSN、账号权限、迁移 CLI、dirty 处置）；在 `docs/` 新建方言
+  记录（参照[迁移记录](archive/db-migration-todos.md)的格式）登记阶段、验收记录与 CI 证据。
 
 ## 成本提示
 

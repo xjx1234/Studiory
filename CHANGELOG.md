@@ -33,5 +33,6 @@
 - 增加 [kind 部署验收](docs/deploy.md#kind-部署验收)及 [k6 性能基线](docs/performance.md)。正式部署与临时集群共用 `scripts/k8s-release.sh`，仅在本次迁移成功后更新 API。
 - 双数据库 E2E 增加多副本吊销补偿、JWT 滚动轮换、Seed CLI 和 Unix 下的 SIGTERM 优雅停机验收。
 - 新增 `make docs-check`，在 CI 中离线检查 Markdown 仓库内链接、标题锚点、源码行号和本机路径。
+- 新增[从零启动手册](docs/getting-started.md)：干净机器上的工具准备、纯手动起 PostgreSQL/Redis、脚本与 Docker 全栈三条路径、验收清单与排错表。历史选型与迁移文档移入 `docs/archive/` 并标注状态，README 文档索引同步分层（现行 / 归档）。
 
 <!-- 发布时将上述条目移至新的「## 版本号 - YYYY-MM-DD」下，保留未发布区。新版本在前，使用实际发布日。 -->

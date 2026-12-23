@@ -1,6 +1,8 @@
 # 部署与启动
 
 本项目提供两种启动方式：**Docker 一键全栈**（推荐用于快速体验/演示）和**本地开发**（推荐用于日常编码）。
+新机器从零准备环境（装工具、起本机 PostgreSQL/Redis、迁移、验收与排错）见[从零启动手册](getting-started.md)，
+本文只讲部署形态与生产要点。
 
 ## 一、Docker 一键全栈
 
@@ -81,7 +83,7 @@ make migrate-up
 make run
 ```
 
-默认 Compose 开发库可直接用 `make setup` 合并前三步。自备数据库时跳过第二步；迁移命令不读取 `backend/.env`，请显式传入与应用匹配的 `MIGRATE_DATABASE_URL`。见[快速开始](../README.md#快速开始)。
+默认 Compose 开发库可直接用 `make setup` 合并前三步。自备数据库时跳过第二步；迁移命令不读取 `backend/.env`，请显式传入与应用匹配的 `MIGRATE_DATABASE_URL`。完全不用 Docker 的手动步骤与失败处置见[从零启动手册](getting-started.md)。
 
 ## 三、生产部署要点
 

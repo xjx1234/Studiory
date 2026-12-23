@@ -4,12 +4,12 @@
 >
 > 评估日期：2026-12-02。仓库事实以当前代码为准；社区数据取各仓库 GitHub API 与 pkg.go.dev（2026-12-01/02 读取）。
 >
-> 实施状态：2026-12-03 起按 [ADR 0001](adr/0001-bun-step2-slice.md) 执行；PG 装配已演进为
-> bun 主池 + legacy 小池。本文“现状基线”保留评估时点，不再代表当前代码。
+> 实施状态：2026-12-03 起按 [ADR 0001](../adr/0001-bun-step2-slice.md) 执行，bun 双引擎单实现已按
+> [ADR 0002](../adr/0002-bun-step3-4-boundaries.md) 落地。
 >
-> 现状基线已过期（2026-12-22）：文中 `repo/mysql`、`repo/sqlc`、`backend/sqlc.yaml` 已随 bun
-> 迁移删除，相关链接改为纯路径记录；当前实现见 [bunstore](../backend/internal/repo/bunstore) 与
-> [ADR 0002](adr/0002-bun-step3-4-boundaries.md)。
+> **状态：已归档（历史文档，2026-12-23）**。本文的「现状基线」是 2026-12-02 的评估时点快照，
+> 文中 `repo/mysql`、`repo/sqlc`、`backend/sqlc.yaml` 等路径已随迁移删除，链接仅作历史记录；
+> 当前实现见 [bunstore](../../backend/internal/repo/bunstore)，迁移证据见[迁移记录](db-migration-todos.md)。
 
 ## 0. 结论
 
@@ -34,10 +34,10 @@
 
 - sqlc 仅为 PostgreSQL 生成，`sql_package: pgx/v5`（`backend/sqlc.yaml`，迁移后已删除）。
 - 生成的 `DBTX` 是 pgx 原生签名：`Exec(...) (pgconn.CommandTag, error)`、`Query(...) (pgx.Rows, error)`、`QueryRow(...) pgx.Row`（`repo/sqlc/gen/db.go`，迁移后已删除）。
-- 装配层按 `cfg.DBDriver` 二选一：PG 走 `pgxpool`，MySQL 走 `*sql.DB`（[app.go](../backend/internal/app/app.go#L60-L90)）。
-- 配置校验目前只允许 `postgres`、`mysql`（[config.go](../backend/internal/config/config.go#L265-L272)）。
-- MySQL 仓储已是 `database/sql` + 手写 `?` 占位符（`repo/mysql/store.go`，迁移后已删除）；Redis 使用 go-redis v9（[redis.go](../backend/internal/store/redis.go#L19-L52)）。
-- 应用层契约 `repo.Storage` 不依赖具体驱动（[store.go](../backend/internal/repo/store.go#L5-L13)、[tx.go](../backend/internal/repo/tx.go#L5-L9)），这是低改造量的基础。
+- 装配层按 `cfg.DBDriver` 二选一：PG 走 `pgxpool`，MySQL 走 `*sql.DB`（[app.go](../../backend/internal/app/app.go#L60-L90)）。
+- 配置校验目前只允许 `postgres`、`mysql`（[config.go](../../backend/internal/config/config.go#L265-L272)）。
+- MySQL 仓储已是 `database/sql` + 手写 `?` 占位符（`repo/mysql/store.go`，迁移后已删除）；Redis 使用 go-redis v9（[redis.go](../../backend/internal/store/redis.go#L19-L52)）。
+- 应用层契约 `repo.Storage` 不依赖具体驱动（[store.go](../../backend/internal/repo/store.go#L5-L13)、[tx.go](../../backend/internal/repo/tx.go#L5-L9)），这是低改造量的基础。
 
 ## 2. 关系型：bun vs upper/db
 
@@ -97,7 +97,7 @@ QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 ### 3.2 gokv 的具体缺口
 
 - **接口无 context、无 TTL。** `Store` 只有 `Set(k, v)`、`Get(k, v) (found, err)`、`Delete(k)`、`Close()`；Redis 实现内部固定用 `context.Background()` + 默认 2s 超时，`Set` 的过期时间固定为 0。对 session、验证码、限流这类必须带 TTL 和请求 ctx 的场景不适用。
-- **不能注入已有 Redis 客户端。** `redis.NewClient(Options)` 自己创建 `*redis.Client`，`Options` 只有 Address/Password/DB/Timeout/Codec；没有 TLS、连接池、读写超时、key prefix，也不能传入现有的 `redis.UniversalClient`。脚手架已经有一套 Redis 配置（[redis.go](../backend/internal/store/redis.go#L11-L52)），接 gokv 会变成第二套连接与配置。
+- **不能注入已有 Redis 客户端。** `redis.NewClient(Options)` 自己创建 `*redis.Client`，`Options` 只有 Address/Password/DB/Timeout/Codec；没有 TLS、连接池、读写超时、key prefix，也不能传入现有的 `redis.UniversalClient`。脚手架已经有一套 Redis 配置（[redis.go](../../backend/internal/store/redis.go#L11-L52)），接 gokv 会变成第二套连接与配置。
 - **LevelDB 只有 Path/WriteSync/Codec。** 没有 TTL 语义；如果脚手架接口承诺 TTL，LevelDB 实现只能拒绝或自行加过期元数据，gokv 不解决这个问题。
 - **错误直接透传。** README 明确不为统一错误码做映射；不同后端的错误类型不一致。
 - **API 稳定性。** README 的 Project status 明确「API is not stable yet… v0.x.y 可能包含 breaking changes」。
@@ -192,7 +192,7 @@ config
 - upper/db：[GitHub](https://github.com/upper/db) · [pkg.go.dev v4.10.0](https://pkg.go.dev/github.com/upper/db/v4) · `Session`/`Driver()` 源码（`internal/sqladapter/session.go`）
 - gokv：[GitHub](https://github.com/philippgille/gokv) · [pkg.go.dev](https://pkg.go.dev/github.com/philippgille/gokv) · [v0.7.0 Release](https://github.com/philippgille/gokv/releases/tag/release/v0.7.0) · Redis/LevelDB 实现源码
 - goleveldb：[GitHub](https://github.com/syndtr/goleveldb)
-- 仓库现状：[app.go](../backend/internal/app/app.go) · [config.go](../backend/internal/config/config.go) · [store/redis.go](../backend/internal/store/redis.go)（评估时点的 `sqlc.yaml`、`sqlcgen/db.go`、`mysql/store.go` 已随迁移删除）
+- 仓库现状：[app.go](../../backend/internal/app/app.go) · [config.go](../../backend/internal/config/config.go) · [store/redis.go](../../backend/internal/store/redis.go)（评估时点的 `sqlc.yaml`、`sqlcgen/db.go`、`mysql/store.go` 已随迁移删除）
 - 相关长文：[db-abstraction-research.md](./db-abstraction-research.md)
 
 > 社区数据为 2026-12-01/02 读取的仓库元数据；stars、issue 数会随时间变化，选型结论主要依据维护趋势与接口能力，而非单点数字。

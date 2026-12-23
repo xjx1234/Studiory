@@ -4,7 +4,7 @@
 
 ## 归档时的处理结果
 
-- PostgreSQL 和 MySQL 均已采用 bun，sqlc 已移除。两套迁移按各自版本演进，见[数据库迁移记录](../db-migration-todos.md)。
+- PostgreSQL 和 MySQL 均已采用 bun，sqlc 已移除。两套迁移按各自版本演进，见[数据库迁移记录](db-migration-todos.md)。
 - 会话采用绝对有效期，改密、重置密码和管理员变更的吊销失败可持久化补偿，见[会话说明](../session.md)和 [ADR 0006](../adr/0006-session-revocation-outbox.md)。
 - 管理员审计与用户变更同事务、领域错误解耦、分布式追踪均已落地，见 [ADR 0003](../adr/0003-n8-audit-same-tx.md)、[ADR 0004](../adr/0004-domain-error-migration.md)、[ADR 0005](../adr/0005-otel-tracing.md)。后台列表分页仍按示例规模设计，见[适用边界](../examples/admin-user-management.md)。
 - 后续的 Redis 限流严格启动、JWT 密钥轮换、OAuth 校验与 Kubernetes 迁移发布以[环境变量](../env-vars.md)、[OAuth](../oauth.md)和[部署手册](../deploy.md)为准。
@@ -403,7 +403,7 @@
 
 **已落地证据**：MySQL 迁移已覆盖手机号/邮箱清洗、`(role,status)` 索引、身份列 collation 与 provider 预检；升级回放测试与 `dbparity` 结构/行为对比已进 CI；`DB_DRIVER` 已进 `docs/env-vars.md`、`backend/.env.example` 与 `docs/deploy.md`。
 
-**剩余治理项**：已全部收口——README 已新增「选择数据库（`DB_DRIVER`）」章节并写明 MySQL 正式支持；MySQL 语句超时由 T3-6 实现并加集成断言；sqlc 与 `repo/pg` 于 T2-6 删除（见 `docs/db-migration-todos.md`）。
+**剩余治理项**：已全部收口——README 已新增「选择数据库（`DB_DRIVER`）」章节并写明 MySQL 正式支持；MySQL 语句超时由 T3-6 实现并加集成断言；sqlc 与 `repo/pg` 于 T2-6 删除（见 `docs/archive/db-migration-todos.md`）。
 
 #### P1-2 手机号归一化三份口径已收口（2026-12-11）
 
@@ -440,7 +440,7 @@
 
 ### 7.6 历史处理顺序与结果
 
-1. **P1-1 已完成**：保留 MySQL，采用压缩快照模型；bun 迁移与 sqlc 清理已完成，见[迁移记录](../db-migration-todos.md)。
+1. **P1-1 已完成**：保留 MySQL，采用压缩快照模型；bun 迁移与 sqlc 清理已完成，见[迁移记录](db-migration-todos.md)。
 2. **P1-2 口径黄金表已收口（2026-12-11）**：三端共用黄金表（Go/PG/MySQL，email 侧补 PG 回放 5c/5d）；预检脚本与 000007 因迁移不可变改为常驻文本对照（`backend/migrations/phone_precheck_parity_test.go`），CI run `48726291243` 六 job 全绿。
 3. **N-7 已完成**（故障语义与可观测性，改动局部）。
 4. **N-8 已完成**：T4-3 过渡指标 + ADR 0003（2026-12-10）方案均已落地；同事务 fail-closed 本体于 N8-1（2026-12-11）实施并经双引擎验证（CI run 48723270790），CODE_REVIEW 转「已修复」。

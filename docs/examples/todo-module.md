@@ -89,11 +89,13 @@ curl -s -X POST http://localhost:8080/api/v1/user/todos \
 
 ## 如何删除示例
 
-> 本项目已决定保留并迁移本示例（[迁移待办](../db-migration-todos.md) T0-3）；以下步骤仅适用于复制脚手架的下游项目。
+> 本项目已决定保留并迁移本示例（[迁移记录](../archive/db-migration-todos.md) T0-3）；以下步骤仅适用于复制脚手架的下游项目。
+>
+> **注意**：当前 `make new-module` 脚手架依赖 Todo 示例与历史迁移作为模板与接线锚点，删除后将无法再直接运行 `make new-module`（见 [final-03-review.md](../final-03-review.md) F03-06）。若后续仍计划用脚手架生成新模块，请先完成全部 `make new-module` 生成或保留 Todo 示例，再决定是否下线示例接口。
 
 若不需要 Todo 演示：
 
-1. 在只应用到早期版本的全新库上按版本回滚（已有后续迁移时不要直接 `migrate down 1`，改用手写补偿迁移删表）
+1. 在只应用到早期版本的全新库上按版本回滚（已有后续迁移时不要直接 `migrate down 1`，改用手写补偿迁移删表；`000002_*` 属于已发布历史迁移，复用 `Migrations` 不可变闸门时保留迁移文件本身，改用新增删表迁移）
 2. 删除上表所列 Todo 相关源码、`000002_*` 迁移与对应声明式 schema 条目
 3. 清理 `internal/app/app.go` 中的 Todo 注入、`internal/http/module.go` 的 `TodoModule`、HTTP 测试 fake/router 装配、conformance 入口/两套 harness、E2E 用例，以及 `docs/api/openapi.yaml` 中的 Todo 路径与 schema（`openapi_schema_test.go` 的 schemaCase 也要同步删）
 

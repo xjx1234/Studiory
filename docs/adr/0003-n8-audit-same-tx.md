@@ -2,7 +2,7 @@
 
 - 状态：Accepted（2026-12-10）
 - 日期：2026-12-10
-- 相关：[ADR 0002](0002-bun-step3-4-boundaries.md)、[多数据库迁移待办](../db-migration-todos.md)、[CODE_REVIEW](../archive/CODE_REVIEW.md)、[指标](../metrics.md)、[admin 示例](../examples/admin-user-management.md)
+- 相关：[ADR 0002](0002-bun-step3-4-boundaries.md)、[多数据库迁移记录](../archive/db-migration-todos.md)、[CODE_REVIEW](../archive/CODE_REVIEW.md)、[指标](../metrics.md)、[admin 示例](../examples/admin-user-management.md)
 
 ## 背景
 
@@ -66,7 +66,7 @@ T2-8 重估结论（记于 ADR 0002 修订）：bunstore 侧机制成本低—�
    - [指标](../metrics.md)：`reason` 语义更新——`create_failed`=变更已回滚、`invalid_actor`=操作被拒绝。
    - [admin 示例](../examples/admin-user-management.md)：安全约束「审计与变更不在同一事务」反转为同事务 fail-closed 语义。
    - OpenAPI：管理 PATCH 端点如未覆盖，补审计失败 500 的响应说明。
-   - [CODE_REVIEW](../archive/CODE_REVIEW.md) N-8 → 已修复；本 ADR 的落地勾选同步到[迁移待办](../db-migration-todos.md) N8-1。
+   - [CODE_REVIEW](../archive/CODE_REVIEW.md) N-8 → 已修复；本 ADR 的落地勾选同步到[迁移记录](../archive/db-migration-todos.md) N8-1。
 
 ## 后果
 

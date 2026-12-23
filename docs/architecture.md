@@ -301,7 +301,7 @@ Modules: []internalhttp.Module{
 
 ## 工程化命令
 
-根目录提供 `Makefile`：
+根目录提供 `Makefile`（从零启动的完整路径与排错见[从零启动手册](getting-started.md)）：
 
 ```bash
 make compose-up
@@ -339,7 +339,7 @@ CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go
 - 对照阅读完整竖切片（新模块骨架请用 `make new-module NAME=<name>` 生成）
 - 验证迁移、repo 访问、登录鉴权是否正常
 
-接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。复制脚手架的下游项目上线前可整段删除该示例的代码与迁移（见示例文档的删除说明）；本项目已决定保留并迁移示例（[迁移待办](db-migration-todos.md) T0-3）。
+接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。复制脚手架的下游项目上线前可整段删除该示例的代码与迁移（见示例文档的删除说明）；本项目已决定保留并迁移示例（[迁移记录](archive/db-migration-todos.md) T0-3）。
 
 ## 与具体项目的关系
 

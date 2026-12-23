@@ -60,6 +60,9 @@
 
 ## 快速开始
 
+从一台干净机器开始的完整流程（工具安装、纯手动起 PostgreSQL/Redis、Docker 全栈、MySQL 变体、验收清单与排错）
+见[从零启动手册](docs/getting-started.md)。下面是三条最短路径：
+
 复制为新项目时，先在副本根目录运行 `make rename MODULE=github.com/acme/myapp`（替换成自己的 Go module 路径）。仅体验脚手架可跳过改名。
 
 ### 方式一：Docker 一键全栈（推荐快速体验）
@@ -102,7 +105,7 @@ make migrate-up
 make run
 ```
 
-`make migrate-up` 不读取 `backend/.env`。默认连接 Compose 的本地开发库；自备 PostgreSQL 时，请把同一连接串写到 `backend/.env` 的 `DATABASE_URL`，并在迁移时显式传入 `make migrate-up MIGRATE_DATABASE_URL="$DATABASE_URL"`（先在终端设置该变量）。MySQL 的应用和迁移连接串格式不同，见 [MySQL 部署](docs/deploy.md#mysql-部署db_drivermysql)。
+`make migrate-up` 不读取 `backend/.env`。默认连接 Compose 的本地开发库；自备 PostgreSQL 时，请把同一连接串写到 `backend/.env` 的 `DATABASE_URL`，并在迁移时显式传入 `make migrate-up MIGRATE_DATABASE_URL="$DATABASE_URL"`（先在终端设置该变量）。MySQL 的应用和迁移连接串格式不同，见 [MySQL 部署](docs/deploy.md#mysql-部署db_drivermysql)。完全不用 Docker 的手动路径见[从零启动手册](docs/getting-started.md)。
 
 ### 首次启动验证
 
@@ -160,7 +163,7 @@ E2E 套件包含[多副本吊销补偿](docs/adr/0006-session-revocation-outbox.
 
 ### 选择数据库（`DB_DRIVER`）
 
-`DB_DRIVER=postgres`（默认）或 `mysql`，由 `internal/repo/factory` 装配。两种引擎共用同一份生产代码路径（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝），没有运行时双实现。MySQL 已正式支持（以 8.4 为准；CI 只覆盖 8.4，MySQL 8.0/MariaDB 未经 CI 验证）：共享 conformance（Users/OAuth/Todos/Audit）、app 启动链与 HTTP e2e 在 CI 双引擎运行，语句超时映射与断言齐备——证据见 [docs/db-migration-todos.md](docs/db-migration-todos.md)，DSN/迁移/账号权限见 [docs/deploy.md](docs/deploy.md)「MySQL 部署」。
+`DB_DRIVER=postgres`（默认）或 `mysql`，由 `internal/repo/factory` 装配。两种引擎共用同一份生产代码路径（`internal/repo/bunstore`，bun 查询构建器 + `Dialect` 方言策略接缝），没有运行时双实现。MySQL 已正式支持（以 8.4 为准；CI 只覆盖 8.4，MySQL 8.0/MariaDB 未经 CI 验证）：共享 conformance（Users/OAuth/Todos/Audit）、app 启动链与 HTTP e2e 在 CI 双引擎运行，语句超时映射与断言齐备——证据见[迁移记录（已归档）](docs/archive/db-migration-todos.md)，DSN/迁移/账号权限见 [docs/deploy.md](docs/deploy.md)「MySQL 部署」。
 
 能力矩阵：
 
@@ -199,6 +202,7 @@ MySQL 已知限制：
 
 `docs/examples/` 存放脚手架自带示例模块的说明（如 Todo CRUD）。
 
+- [从零启动手册](docs/getting-started.md)：干净机器上的完整启动路径（手动 / 脚本 / Docker）与排错表
 - 示例模块：[docs/examples/todo-module.md](docs/examples/todo-module.md)、[docs/examples/admin-user-management.md](docs/examples/admin-user-management.md)
 - OAuth 登录：[docs/oauth.md](docs/oauth.md)
 - 多/单设备 Session：[docs/session.md](docs/session.md)
@@ -210,7 +214,15 @@ MySQL 已知限制：
 - 错误码：`docs/api/errcode.md`
 - 环境变量参考：[docs/env-vars.md](docs/env-vars.md)
 - 新增 SQL 方言：[docs/add-dialect.md](docs/add-dialect.md)
-- [历史代码评审（已归档）](docs/archive/CODE_REVIEW.md)：保留评审依据与决策过程，不作为当前待办清单。
+
+### 归档文档与复核记录
+
+以下文档保留评审、迁移与选型过程，**不代表现行开发规范**，引用前先对照现行文档：
+
+- [发布前质量复核（FINAL-03）](docs/final-03-review.md)：基线 `bf204bb` 的深度质量复核与已知边界（含 2 项 P1 与 6 项 P2/P3 改进建议）。
+- [历史代码评审](docs/archive/CODE_REVIEW.md)：2026-11 的评审依据与处理结论，不作为当前待办。
+- [迁移记录](docs/archive/db-migration-todos.md)：PG/MySQL 双引擎迁移的完成记录、门禁与 CI 证据。
+- [数据访问层选型调研](docs/archive/db-abstraction-research.md)、[选型短评](docs/archive/db-layer-selection-brief.md)、[多数据库支持方案](docs/archive/db-strategy-proposal.md)：选型与方案讨论的历史快照。
 
 ## 新项目 checklist
 

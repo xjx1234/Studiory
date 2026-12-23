@@ -1,5 +1,5 @@
 -- T3-1 MySQL 方言探针（可回放）：验证 bunstore/mysqldialect 依赖的服务端语义。
--- 结论与证据登记于 docs/db-migration-todos.md（T3-1）与 docs/db-raw-sql-ledger.md（方言相关表）。
+-- 结论与证据登记于 docs/archive/db-migration-todos.md（T3-1）与 docs/db-raw-sql-ledger.md（方言相关表）。
 --
 -- 用法（任意 MySQL 8.x，只需普通 DML 权限；库名 spike_mysql 自建自删，不触碰其他 schema）：
 --   mysql --default-character-set=utf8mb4 -h127.0.0.1 -u root < scripts/spike-mysql.sql

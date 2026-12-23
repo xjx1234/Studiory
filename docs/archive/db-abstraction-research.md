@@ -1,6 +1,9 @@
 # Go 数据访问层选型调研：配置化切换数据库
 
-> 现状基线已过期（2026-12-10）：本文是 2026-12-01 的选型调研快照；其中的 `repo/mysql`、`repo/sqlc`、`sqlc.yaml` 等路径随后续迁移已删除，当前实现见 [bunstore](../backend/internal/repo/bunstore) 与 [ADR 0002](adr/0002-bun-step3-4-boundaries.md)。保留原文仅作决策历史，引用前先对照当前代码。
+> **状态：已归档（历史文档，2026-12-23）**。本文是 2026-12-01 的选型调研快照，结论已由 bun 单实现落地；
+> 其中的 `repo/mysql`、`repo/sqlc`、`sqlc.yaml` 等路径已随迁移删除，链接仅作历史记录，不代表当前代码。
+> 现行实现见 [bunstore](../../backend/internal/repo/bunstore) 与 [ADR 0002](../adr/0002-bun-step3-4-boundaries.md)；
+> 迁移过程与验收证据见 [迁移记录](db-migration-todos.md)。
 >
 > 目标：使用者只改配置就能选 PostgreSQL / MySQL（理想再加 SQLite），**不需要为驱动差异写适配代码**；业务模块自己声明字段与查询条件。
 >
@@ -86,7 +89,7 @@
 
 **ent 的 upsert 也自动翻译**（`OnConflict` 生成 `ON CONFLICT` 或 `ON DUPLICATE KEY`）。来源：[ent CRUD](https://entgo.io/docs/crud/)、[ent Upsert API](https://entgo.io/blog/2021/08/05/announcing-upsert-api/)。
 
-> 对本仓库的直接含义：现有 `Create` 采用"INSERT 后按 ID 回查"的写法（当时实现 `repo/mysql/store.go`，已随迁移删除；现行 [bunstore](../backend/internal/repo/bunstore/user_repo.go) 同样如此），这本身就是跨库最稳的模式——不依赖 RETURNING。迁移到 bun/GORM 时应保留该模式，而不是改用 `Returning`。
+> 对本仓库的直接含义：现有 `Create` 采用"INSERT 后按 ID 回查"的写法（当时实现 `repo/mysql/store.go`，已随迁移删除；现行 [bunstore](../../backend/internal/repo/bunstore/user_repo.go) 同样如此），这本身就是跨库最稳的模式——不依赖 RETURNING。迁移到 bun/GORM 时应保留该模式，而不是改用 `Returning`。
 
 ### 4.3 错误归一
 
@@ -131,7 +134,7 @@
 
 依据：[go-zero `sqlc.CachedConn`](https://pkg.go.dev/github.com/zeromicro/go-zero/core/stores/sqlc)。
 
-> 对本仓库：`internal/app/app.go` 已经在装配层创建 `storage` 与 `rdb` 两个对象（[app.go](../backend/internal/app/app.go#L60-L102)），"按名注入"最自然的落点就在这一层，不需要框架介入。
+> 对本仓库：`internal/app/app.go` 已经在装配层创建 `storage` 与 `rdb` 两个对象（[app.go](../../backend/internal/app/app.go#L60-L102)），"按名注入"最自然的落点就在这一层，不需要框架介入。
 
 ### 4.6 成熟度
 
@@ -238,13 +241,13 @@ Stars 与许可取自各仓库 GitHub API（2026-12-01 读取）；go-cloud 的�
 
 | 项 | 事实 |
 |---|---|
-| 仓储入口 | `repo.Storage` 接口已存在，含 `Users/OAuth/Todos/Audit/Ping/Close` + `WithUserOAuthTx`（[store.go](../backend/internal/repo/store.go)、[tx.go](../backend/internal/repo/tx.go)） |
+| 仓储入口 | `repo.Storage` 接口已存在，含 `Users/OAuth/Todos/Audit/Ping/Close` + `WithUserOAuthTx`（[store.go](../../backend/internal/repo/store.go)、[tx.go](../../backend/internal/repo/tx.go)） |
 | PG 实现 | 约 520 行（`pg/` 目录），依赖 `sqlcgen.Queries`（`repo/pg/store.go`，迁移后已删除） |
 | MySQL 实现 | 300 行单文件，手写 `?` 占位符、`CURRENT_TIMESTAMP(6)`、派生表绕 MySQL 1093、1062 错误映射（`repo/mysql/store.go`，迁移后已删除） |
 | sqlc 资产 | 4 个查询文件（157 行）、6 个生成文件（754 行）、`sqlc.yaml` 列了 7 个 schema 文件 |
 | 迁移 | PG 7 个版本；MySQL 3 个版本（压缩快照起点，对齐 PG 终态） |
-| 错误 | 仅 `ErrNotFound` / `ErrAlreadyExists` / `ErrLastAdmin`（[errors.go](../backend/internal/repo/errors.go)） |
-| 装配 | `app.go` 按 `cfg.DBDriver` 二选一（[app.go](../backend/internal/app/app.go#L66-L87)） |
+| 错误 | 仅 `ErrNotFound` / `ErrAlreadyExists` / `ErrLastAdmin`（[errors.go](../../backend/internal/repo/errors.go)） |
+| 装配 | `app.go` 按 `cfg.DBDriver` 二选一（[app.go](../../backend/internal/app/app.go#L66-L87)） |
 | Redis | 独立 `internal/store/redis.go`，与 SQL 无耦合 |
 
 各方案接入成本（改动面，按影响模块计）：

@@ -1,7 +1,7 @@
 # raw SQL 台账（bunstore users/OAuth/Audit/Todos + test-only upsert）
 
-- 状态：随 Step 3/4 维护；T2-0 起方言片段由 `dialect_*.go` 提供，T2-1/T2-2 起 bun 承载 Audit/Todos；T2-6 删除 sqlc 与 `repo/pg`，T3-7 删除手写 `repo/mysql`——本台账现为 bunstore 生产片段 + test-only upsert 探针，MySQL 方言接入点见方言表
-- 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[ADR 0002](adr/0002-bun-step3-4-boundaries.md)、[多数据库支持方案](db-strategy-proposal.md)
+- 状态：现行维护（双引擎迁移已于 2026-12-10 收口）；方言片段由 `dialect_*.go` 提供，bun 承载 users/OAuth/Audit/Todos；sqlc、`repo/pg` 与手写 `repo/mysql` 均已删除——本台账为 bunstore 生产片段 + test-only upsert 探针，新增方言时同步扩展方言表
+- 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[ADR 0002](adr/0002-bun-step3-4-boundaries.md)、[多数据库支持方案](archive/db-strategy-proposal.md)
 
 ## 口径
 

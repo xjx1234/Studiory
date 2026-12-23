@@ -2,14 +2,14 @@
 
 - 状态：Accepted（2026-12-03）
 - 日期：2026-12-03
-- 相关：[多数据库支持方案](../db-strategy-proposal.md)、[数据库能力层选型短评](../db-layer-selection-brief.md)
+- 相关：[多数据库支持方案](../archive/db-strategy-proposal.md)、[数据库能力层选型短评](../archive/db-layer-selection-brief.md)
 
 ## 背景
 
 Step 1 已把驱动选择收口到 `internal/repo/factory`，`repo.Storage` 与 service/http 未变。Step 2 原计划只切 `users` 基础 CRUD，但以下事实使「只切几个查询方法」不成立：
 
 - `WithUserOAuthTx` 的回调同时返回 `UserRepo` 和 `OAuthRepo`（[tx.go](../../backend/internal/repo/tx.go)），auth 建号路径在单事务内写 users 与 user_oauth（[login.go](../../backend/internal/service/auth/login.go)）。
-- 现有 PG 事务是 `pgx.Tx`，MySQL 事务是 `*sql.Tx`，bun 走自己的 `database/sql` 事务包装；把 bun 语句塞进旧事务没有现成接口（[选型短评](../db-layer-selection-brief.md)已记录 sqlc `pgx/v5` 生成物与 bun 不能共用事务）。组合 Storage 可以让 `WithUserOAuthTx` 完全委托 legacy，但这样事务路径仍是 legacy、同一模块两套实现并存，Step 2 的核心风险没有被验证。
+- 现有 PG 事务是 `pgx.Tx`，MySQL 事务是 `*sql.Tx`，bun 走自己的 `database/sql` 事务包装；把 bun 语句塞进旧事务没有现成接口（[选型短评](../archive/db-layer-selection-brief.md)已记录 sqlc `pgx/v5` 生成物与 bun 不能共用事务）。组合 Storage 可以让 `WithUserOAuthTx` 完全委托 legacy，但这样事务路径仍是 legacy、同一模块两套实现并存，Step 2 的核心风险没有被验证。
 - 若 users 切 bun、OAuth 留 legacy，同一模块会并存两套实现，且事务路径无法双跑，错误归一和返回值也可能分叉。
 
 ## 决策
@@ -29,7 +29,7 @@ Step 1 已把驱动选择收口到 `internal/repo/factory`，`repo.Storage` 与 
 
 ## 后果
 
-- Step 2 比原 Phase B 的「基础 CRUD + 探针」大，oauth 不再单独成步，后续顺序为 audit → todos；Step 2 后的审计与待办见 [多数据库迁移待办](../db-migration-todos.md)。
+- Step 2 比原 Phase B 的「基础 CRUD + 探针」大，oauth 不再单独成步，后续顺序为 audit → todos；Step 2 后的审计与待办见 [多数据库迁移记录](../archive/db-migration-todos.md)。
 - PG 过渡期连接预算不隐式翻倍：bun 主池 + legacy 小池（仅 Todos/Audit）的份额显式切分，总和不超原 `DB_MAX_CONNS`。legacy 份额取 `min(⌊DB_MAX_CONNS/4⌋, 4)` 且至少 1（4 作为 Todos/Audit 的固定上限），其余给 bun 主池；实际值在启动日志/指标中暴露。`DB_MAX_CONNS < 2` 时两个池无法各得至少 1，PG 启动直接失败。
 - 两个池的 Prometheus collector 使用不同 namespace 或 `impl=legacy|bun` label，避免同名指标重复或不可区分；`Ping`/关闭路径同时覆盖实际句柄。
 - 现有 `pg`/`mysql` 包测试保留到对应模块删除；共享 conformance 需要从驱动特有断言中抽离。
