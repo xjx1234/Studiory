@@ -13,7 +13,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X backend/internal/buildinfo.Version=$(VERSION) -X backend/internal/buildinfo.Commit=$(COMMIT) -X backend/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
-.PHONY: help init-env setup up down logs run build test cover test-integration test-e2e scaffold-smoke kind-smoke perf-baseline lint vuln docs-check openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
+.PHONY: help init-env setup up down logs run build test cover coverage-check test-integration test-e2e scaffold-smoke kind-smoke perf-baseline lint vuln docs-check openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
 
 help:
 	@echo "Available targets:"
@@ -34,7 +34,8 @@ help:
 	@echo "  make run           Run backend"
 	@echo "  make build         Build backend"
 	@echo "  make test          Run Go tests"
-	@echo "  make cover         Run tests with coverage summary"
+	@echo "  make cover         Run race tests and enforce coverage thresholds"
+	@echo "  make coverage-check    Check existing backend/coverage.out (Python 3.9+)"
 	@echo "  make test-integration  Run repo/app integration tests (needs Docker)"
 	@echo "  make test-e2e          Run HTTP E2E tests (needs Docker)"
 	@echo "  make scaffold-smoke    Verify new project onboarding with isolated PostgreSQL and Redis"
@@ -109,7 +110,12 @@ test:
 	cd $(BACKEND_DIR) && go test ./...
 
 cover:
-	cd $(BACKEND_DIR) && go test -race -covermode=atomic -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -1
+	cd $(BACKEND_DIR) && go test -race -covermode=atomic -coverprofile=coverage.out ./...
+	$(MAKE) coverage-check
+
+coverage-check:
+	python3 -B -m unittest discover -s scripts -p 'test_check_coverage.py'
+	python3 -B scripts/check_coverage.py
 
 test-integration:
 	cd $(BACKEND_DIR) && go test -tags=integration -count=1 ./internal/repo/conformance/pgharness/... ./internal/repo/conformance/mysqlharness/... ./internal/repo/factory/... ./internal/app/... ./internal/dbparity/...

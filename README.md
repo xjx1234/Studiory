@@ -146,6 +146,7 @@ curl http://localhost:8080/api/v1/user/profile \
 
 ```bash
 make test        # go test ./...
+make cover       # -race 单测及覆盖率检查（整体 ≥70%，另查 8 个核心包，无需 Docker）
 make docs-check  # 离线检查 Markdown 链接、锚点和本机路径（Git + Python 3.9+）
 make test-e2e    # HTTP、吊销补偿与进程验收（需 Docker：PostgreSQL + Redis）
 E2E_DB_DRIVER=mysql make test-e2e  # 同一套用例切换到 MySQL + Redis

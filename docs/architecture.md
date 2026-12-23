@@ -326,6 +326,8 @@ make compose-up
 make migrate-up
 make run
 make test
+make cover                    # -race 单测，生成覆盖率文件并检查门槛
+make coverage-check           # 只复查现有 backend/coverage.out，不重新运行 Go 测试
 make docs-check               # 检查 Markdown 仓库内引用和本机路径
 make build
 make new-module NAME=<name>   # 生成新业务模块竖切片
@@ -334,6 +336,18 @@ make lint                     # 含 integration build tag 的第二遍扫描
 ```
 
 CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go mod tidy` 结果一致、**OpenAPI 契约**、运行测试并构建后端。带 `-tags=integration` 的集成/E2E 测试需本机 Docker（`make test-integration`、`make test-e2e`）。
+
+`make cover` 和 CI 的 `backend` 作业对同一份 `go test -race -covermode=atomic` 报告执行 `make coverage-check`。按语句数加权，未四舍五入的实际值必须达到以下下限；任一核心包缺失或没有可计数的语句也会失败。数据库集成和 E2E 不合并计入。
+
+| 范围（包名相对 Go module，不含子包） | 覆盖率下限 |
+| --- | ---: |
+| 全部 Go 包合计 | 70% |
+| `internal/auth`、`internal/oauth`、`internal/metrics` | 各 85% |
+| `internal/session`、`internal/revocation`、`internal/service/admin` | 各 80% |
+| `internal/service/auth` | 75% |
+| `internal/repo/bunstore` | 40% |
+
+下限集中在 `scripts/check_coverage.py` 的 `MINIMUM`。`make rename` 后自动识别新模块名；若主动裁剪核心包，请同步调整清单。`bunstore` 的门槛为连续生成两个模块留出余量。新模块的仓储代码也计入分母，扩展时应同步补充无容器测试。
 
 每次 push / PR 还会并行执行 `shellcheck`（所有 Git 跟踪的 `.sh`）与 `actionlint`（工作流及内联 shell），两者都不需要构建 Go 或启动容器。使用 ShellCheck 0.12.0 和 actionlint 1.7.12 在根目录复测：
 

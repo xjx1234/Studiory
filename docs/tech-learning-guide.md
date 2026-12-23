@@ -845,6 +845,8 @@ jobs:
 
 八个 Job 互不依赖，**并行执行**，任何一个失败即整体失败。另有 `Migrations` workflow 按路径触发，负责迁移回放、升级路径与声明式 schema 漂移检查（见 §8.1）。
 
+`backend` 作业复用单测生成的 `coverage.out`，按[整体与核心包门槛](architecture.md#工程化命令)分别检查。运行 `make cover` 即可在本地复现。`bunstore` 无容器测试通过 `database/sql` 测试驱动记录 Bun 实际生成的 PostgreSQL / MySQL 语句，并用预设结果验证扫描、错误映射和受影响行数处理；真实 SQL 执行、事务和行锁仍由双库集成测试验证。
+
 使用 Setup Go 的 Job 都会在它之后跑一次 `.github/scripts/check-go-toolchain.sh`：
 `actions/setup-go` v6 起会无条件 `export GOTOOLCHAIN=local`（只跑 runner 装的那份 Go），
 这会让 workflow 级 `GOTOOLCHAIN=go<补丁>+auto` 的「不低于该补丁版」保证失效——而且实测

@@ -35,6 +35,7 @@
 
 ### 测试与维护
 
+- 新增 `bunstore` 双方言无容器单测，覆盖 PATCH、搜索转义、游标边界、吊销补偿和错误映射。`make cover` 与 CI 共用[覆盖率检查](docs/architecture.md#工程化命令)，整体下限从 55% 提到 70%，另对 8 个核心包独立设限。
 - CI 新增独立的 ShellCheck 与 actionlint 任务，对每次 push 和 PR 检查脚本、工作流及内联 shell。
 - `make rename` 改用 Go 解析器定位 import，不再误改以 `backend/` 开头的磁盘路径、注释和普通字符串。分层测试按当前包路径检查依赖。
 - 迁移不可变检查覆盖每个可达的发布标签，PR 和默认分支推送还检查已合入但未打标签的 SQL。旧库升级回放仍从最早可达基线开始。见[迁移不可变闸门](docs/deploy.md#迁移不可变闸门github-侧)。
