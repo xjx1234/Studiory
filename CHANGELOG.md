@@ -30,6 +30,7 @@
 
 ### 测试与维护
 
+- 迁移不可变检查覆盖每个可达的发布标签，PR 和默认分支推送还检查已合入但未打标签的 SQL。旧库升级回放仍从最早可达基线开始。见[迁移不可变闸门](docs/deploy.md#迁移不可变闸门github-侧)。
 - 新增 `make scaffold-smoke`，在临时副本验收新项目改名、初始化、注册登录及生成模块后的迁移与 CRUD。修复改名遗漏迁移包和 lint 规则、`order` 示例与自测同名的问题。`make setup` 改为等待 Compose 健康检查通过后再迁移。
 - 增加 [kind 部署验收](docs/deploy.md#kind-部署验收)及 [k6 性能基线](docs/performance.md)。正式部署与临时集群共用 `scripts/k8s-release.sh`，仅在本次迁移成功后更新 API。
 - 双数据库 E2E 增加多副本吊销补偿、JWT 滚动轮换、Seed CLI 和 Unix 下的 SIGTERM 优雅停机验收。

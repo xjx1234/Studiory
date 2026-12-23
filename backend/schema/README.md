@@ -44,13 +44,15 @@ url 解析直接报 invalid port（v1.4.0 实测），CI 里两种形式分别�
 ## 工具与版本
 
 - Atlas 版本以 [`.github/workflows/migrations.yml`](../../.github/workflows/migrations.yml)
-  的 `ATLAS_VERSION` 为单一来源（CI 同时校验分发源 sha256）；本地安装同版本即可。
+  的 `ATLAS_VERSION` 为单一来源（CI 同时校验分发源 sha256）。建议使用和 CI 相同的官方发行版。
+  若本机 `atlas version` 显示 `community version`，即使版本号相同，也可能对 PostgreSQL
+  的 CHECK 表达式给出不同结果。先用 CI 同款发行版复核，不要直接改写历史迁移。
   两个本地脚本会对比本地 `atlas version` 并在不一致时警告——漂移判定依赖固定输出文案，
   版本漂移可能造成误报/漏报。
 - `make schema-gen` 拒绝覆盖已存在的目标文件（序号算错/并发时保护已发布迁移）。
 - 不引入 `atlas.sum`：Atlas 对 golang-migrate 目录的回放会按分号拆分语句，含临时存储过程的
   MySQL 迁移会被拆坏（v1.4.0 实测），故漂移检查以真实执行引擎（golang-migrate）的回放结果
   为准。迁移不可变性仍由 [`scripts/check_migrations_immutable.sh`](../../scripts/check_migrations_immutable.sh)
-  的基线 tag 闸门保证，语义强于 `atlas.sum`（后者无法发现「改历史文件后重新 hash」）。
+  逐一核对可达发布快照，并对 PR / 默认分支推送额外核对事件基准，见[部署手册](../../docs/deploy.md#迁移不可变闸门github-侧)。
 - 与 dbparity 的关系：dbparity 是引擎 vs 引擎的结构断言；本目录是「期望结构 vs 实际迁移链」，
   两者互补，互不替代。

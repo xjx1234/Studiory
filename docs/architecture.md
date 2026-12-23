@@ -99,8 +99,8 @@ make new-module NAME=order
 生成后脚本会自检 `gofmt`、`go build ./...`、目标包 `go test` 与 `go vet -tags=integration`。模板字段当前是占位示例（`title` / `done`），按领域修改表结构、校验、文案与测试；修改表结构后再走 `backend/schema/README.md` 的声明与生成流程。
 
 > **迁移不可变**：已发布的迁移文件不得修改或删除，只允许新增版本。
-> CI 的 `Migrations` workflow 以 `migrations-baseline-*` tag 为基线校验（`scripts/check_migrations_immutable.sh`），
-> 并在真实 PostgreSQL 上跑存量库升级路径（`scripts/migration_upgrade_test.sh`）。
+> CI 的 `Migrations` workflow 比对每个可达的发布快照及 PR / 默认分支推送的事件基准，
+> 另从最早可达快照在真实 PostgreSQL 上跑升级回放。详见[迁移不可变闸门](deploy.md#迁移不可变闸门github-侧)。
 
 不依赖脚本时的手动顺序与上述竖切片一致：迁移 + 声明式 schema → repo 接口/实现与 `Storage` 方法 → service → handler 与 `Module`（追加到 `app.New` 的 `Modules`）→ OpenAPI 与契约测试。手写迁移的规则见 [backend/schema/README.md](../backend/schema/README.md)。
 

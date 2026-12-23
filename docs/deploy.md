@@ -366,22 +366,27 @@ docker compose --profile mysql up -d --build   # MySQL + migrate-mysql + api-mys
 
 ### 迁移不可变闸门（GitHub 侧）
 
-CI 的 `Migrations` workflow 会以**最早可达**的 `migrations-baseline-*` tag 为基线，对比 HEAD 检查
-`backend/migrations/**` 是否只新增文件（脚本：[scripts/check_migrations_immutable.sh](../scripts/check_migrations_immutable.sh)）。
-无 tag → 失败；有 tag 但都不在当前历史里（分支未 rebase）→ 失败并提示 rebase；首次接入用
-`MIGRATIONS_BASELINE_BOOTSTRAP=1` 显式放行一次，打完基线 tag 后必须删除该变量。
+[Migrations 工作流](../.github/workflows/migrations.yml) 将历史升级和不可变检查分开：
 
-仓库侧还必须加一道设置，否则有写权限的人可以在自己提交上自打一个基线 tag 绕过检查：
+- **升级回放**：[升级测试](../scripts/migration_upgrade_test.sh)默认从当前历史中创建时间最早的 `migrations-baseline-*` 标签建库，保留旧库升级到 HEAD 的覆盖。只在手动复测时用 `UPGRADE_BASELINE_TAG` 指定起点。
+- **不可变检查**：[保护脚本](../scripts/check_migrations_immutable.sh)逐一比较 HEAD 与每个可达的 `migrations-baseline-*` 快照。已有 `backend/migrations/` 下的 SQL（包括各方言子目录、up 和 down）不允许修改、删除或重命名；允许新增迁移。嵌入代码和 Go 测试不属于 SQL 快照。
+- **未打标签的已合入迁移**：PR 还对比目标分支的事件 SHA 与合并结果；向已存在的默认分支推送时还对比整次推送前的 SHA。新建分支没有前一提交，普通开发分支的 push 只比对发布快照。直接推送的 CI 在推送后才执行；需要合并前强制拦截时，应保护默认分支并要求通过 PR 检查。
 
-> **GitHub → Settings → Rules → Rulesets → New tag ruleset**
-> - Target tags：`migrations-baseline-*`
-> - 勾选 **Restrict creations** 与 **Restrict deletions**，Bypass list 只保留管理员/组织 owner。
+本地检查只读 Git 提交，不读暂存区或工作区。先取回完整历史和标签，再按需提供额外的比较起点（必须是 HEAD 的祖先）：
 
-注意：`git push origin <tag>` 默认不受分支保护限制，没有这条规则时任何有写权限的账号都能推送 tag。
-设置后，正常发版打基线需要管理员操作，绕过闸门也就无法做到“无痕”。
+```bash
+bash scripts/check_migrations_immutable.sh
+# 在已同步目标分支的开发分支上，额外检查主分支合入后尚未打标签的迁移
+MIGRATIONS_BASE_SHA="$(git rev-parse origin/main)" bash scripts/check_migrations_immutable.sh
+# 用一次性 Git 仓库验证多版本、增删改名和失败分支，不需要数据库
+bash scripts/test_migrations_immutable.sh
+```
 
-**覆盖范围**：基线 tag `migrations-baseline-20261126` 打在恢复提交 `54038cd` 上，闸门只覆盖它
-**之后**的提交。`2540e9b` 曾原地修改 `000005`，到 `54038cd` 才恢复为已发布内容，这段窗口不在闸门
+浅克隆、仅存在不可达标签、指定的事件基准无效或不可达均会失败。仅当仓库还没有基线标签时，首次接入可用 `MIGRATIONS_BASELINE_BOOTSTRAP=1` 临时跳过标签检查；该开关不跳过事件基准检查或升级回放。复制脚手架时请保留历史升级起点，不能用最新库快照代替旧库。
+
+每次发布在已验收的提交上建立并推送新的 `migrations-baseline-*` 标签，保留旧标签。用仓库规则限制这些标签的创建、移动和删除，避免保护范围被意外改变。
+
+**历史边界**：初始标签 `migrations-baseline-20261126` 指向恢复提交 `54038cd`。`2540e9b` 曾原地修改 `000005`，到 `54038cd` 才恢复为已发布内容，这段窗口不在闸门
 可审计范围内（`schema_migrations` 也不记录 checksum，无从事后核对）。恢复靠的是人工比对，存量数据里
 已存在的重复邮箱/手机号由 `000007` 的清洗兜底——**升级经过该窗口的环境仍须按上一节先跑前置检查**。
 人工核对锚点：`backend/migrations/000005_identity_canonical.up.sql` 的 sha256 应为

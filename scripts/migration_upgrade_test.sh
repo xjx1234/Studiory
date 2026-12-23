@@ -16,7 +16,7 @@
 #
 # 环境变量：
 #   PGHOST / PGPORT / PGUSER / PGPASSWORD  数据库连接（默认 localhost:5432 postgres/postgres）
-#   UPGRADE_BASELINE_TAG                   升级起点 tag（默认取最早的 migrations-baseline-*）
+#   UPGRADE_BASELINE_TAG                   升级起点 tag（默认取最早可达的 migrations-baseline-*）
 #   FORCE_VERSION                          幂等复跑时 force 到的版本（默认 6，即 000007 前一版）
 set -euo pipefail
 
@@ -43,9 +43,9 @@ PSQL=(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -v ON_ERROR_STOP=1 -tAq)
 # 才能持续覆盖「老库补跑 000007」这条路径。
 UPGRADE_BASELINE_TAG=${UPGRADE_BASELINE_TAG:-}
 if [ -z "$UPGRADE_BASELINE_TAG" ]; then
-  UPGRADE_BASELINE_TAG=$(git for-each-ref --sort=creatordate --format='%(refname:short)' 'refs/tags/migrations-baseline-*' | head -1)
+  UPGRADE_BASELINE_TAG=$(git for-each-ref --merged=HEAD --sort=creatordate --count=1 --format='%(refname)' 'refs/tags/migrations-baseline-*')
 fi
-[ -n "$UPGRADE_BASELINE_TAG" ] || fail "未找到 migrations-baseline-* tag；请先打基线 tag 或设置 UPGRADE_BASELINE_TAG"
+[ -n "$UPGRADE_BASELINE_TAG" ] || fail "未找到可达的 migrations-baseline-* tag；请先打基线 tag 或设置 UPGRADE_BASELINE_TAG"
 
 HEAD_MIGRATIONS="backend/migrations"
 DB_UPGRADE="app_upgrade_test_$$"
@@ -65,7 +65,7 @@ url() {
   echo "postgres://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$1?sslmode=disable"
 }
 
-echo "== 1. 准备基线迁移（$UPGRADE_BASELINE_TAG = $(git rev-parse --short "$UPGRADE_BASELINE_TAG")）"
+echo "== 1. 准备基线迁移（$UPGRADE_BASELINE_TAG = $(git rev-parse --short "${UPGRADE_BASELINE_TAG}^{commit}")）"
 git archive "$UPGRADE_BASELINE_TAG" backend/migrations | tar -x -C "$TMP_BASE"
 BASE_MIGRATIONS="$TMP_BASE/backend/migrations"
 [ -f "$BASE_MIGRATIONS/000005_identity_canonical.up.sql" ] || fail "基线里缺少 000005"
@@ -311,15 +311,15 @@ INSERT INTO users (id, phone) VALUES
 
 COLLISIONS=$("${PSQL[@]}" -d "$DB_COLLISION" -f scripts/check_phone_collisions.sql)
 echo "$COLLISIONS"
-echo "$COLLISIONS" | grep -q '13800138000' || fail "check_phone_collisions.sql 没有报出 13800138000"
-echo "$COLLISIONS" | grep -q "$C1" || fail "check_phone_collisions.sql 输出缺少冲突 id $C1"
-echo "$COLLISIONS" | grep -q "$C2" || fail "check_phone_collisions.sql 输出缺少冲突 id $C2"
+grep -Fq '13800138000' <<< "$COLLISIONS" || fail "check_phone_collisions.sql 没有报出 13800138000"
+grep -Fq "$C1" <<< "$COLLISIONS" || fail "check_phone_collisions.sql 输出缺少冲突 id $C1"
+grep -Fq "$C2" <<< "$COLLISIONS" || fail "check_phone_collisions.sql 输出缺少冲突 id $C2"
 
 migrate -path "$HEAD_MIGRATIONS" -database "$(url "$DB_COLLISION")" force "$FORCE_VERSION" >/dev/null
 if MIGRATE_OUT=$(migrate -path "$HEAD_MIGRATIONS" -database "$(url "$DB_COLLISION")" up 2>&1); then
   fail "存在撞号时 000007 仍然执行成功"
 fi
-echo "$MIGRATE_OUT" | grep -q 'phone collision after normalization' \
+grep -Fq 'phone collision after normalization' <<< "$MIGRATE_OUT" \
   || fail "000007 中止信息不含预期文案：$MIGRATE_OUT"
 
 echo "ALL MIGRATION UPGRADE CHECKS PASSED"

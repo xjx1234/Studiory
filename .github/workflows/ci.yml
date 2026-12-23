@@ -277,7 +277,7 @@ jobs:
           code=$?
           set -e
           echo "$out"
-          if [ "$code" -ne 1 ] || ! printf '%s' "$out" | grep -q "配置错误"; then
+          if [ "$code" -ne 1 ] || ! grep -Fq "配置错误" <<< "$out"; then
             echo "::error::image smoke test failed (exit=$code)"
             exit 1
           fi

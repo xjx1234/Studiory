@@ -45,7 +45,7 @@ check() {
     printf '%s\n' "$out" >&2
     exit 1
   fi
-  if printf '%s' "$out" | grep -q 'no changes to be made'; then
+  if grep -Fq 'no changes to be made' <<< "$out"; then
     echo "OK: [$name] 迁移链与声明式 schema 同步"
     return 0
   fi

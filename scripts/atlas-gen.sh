@@ -50,17 +50,23 @@ if [ -n "$ci_atlas_version" ] && [ -n "$local_atlas_version" ] && [ "$local_atla
   echo "WARN: 本地 atlas ${local_atlas_version} 与 CI ATLAS_VERSION ${ci_atlas_version} 不一致，生成结果请在评审时留意。" >&2
 fi
 
-latest=$(ls "$DIR" | grep -oE '^[0-9]+' | sort -n | tail -1 || true)
-next=$(printf '%06d' $((10#${latest:-0} + 1)))
+# 分方言只扫描本层迁移，按十进制比较序号（含前导零），不解析 ls 输出。
+latest=0
+for file in "$DIR"/*.sql; do
+  [[ -f $file && ${file##*/} =~ ^([0-9]+)_ ]] || continue
+  version=$((10#${BASH_REMATCH[1]}))
+  if (( version > latest )); then latest=$version; fi
+done
+next=$(printf '%06d' "$((latest + 1))")
 
 up=$(atlas schema diff --from "$URL" --to "file://$PWD/$SCHEMA" --dev-url "$DEV_URL" --exclude "$EXCLUDE")
 down=$(atlas schema diff --from "file://$PWD/$SCHEMA" --to "$URL" --dev-url "$DEV_URL" --exclude "$EXCLUDE")
 
-if printf '%s' "$up" | grep -q 'no changes to be made'; then
+if grep -Fq 'no changes to be made' <<< "$up"; then
   echo "无结构变化：声明式 schema 与迁移链已同步，未生成文件。" >&2
   exit 1
 fi
-if printf '%s' "$down" | grep -q 'no changes to be made'; then
+if grep -Fq 'no changes to be made' <<< "$down"; then
   echo "ERROR: up 有变化但 down 为空，无法自动生成可回滚迁移；请检查声明差异后手写 down。" >&2
   exit 1
 fi

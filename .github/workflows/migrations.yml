@@ -17,6 +17,7 @@ on:
       - 'scripts/check_phone_collisions.sql'
       - 'scripts/check_email_collisions.sql'
       - 'scripts/check_migrations_immutable.sh'
+      - 'scripts/test_migrations_immutable.sh'
       - 'scripts/atlas-drift.sh'
       - 'scripts/atlas-gen.sh'
       - 'scripts/migration_upgrade_test.sh'
@@ -34,6 +35,7 @@ on:
       - 'scripts/check_phone_collisions.sql'
       - 'scripts/check_email_collisions.sql'
       - 'scripts/check_migrations_immutable.sh'
+      - 'scripts/test_migrations_immutable.sh'
       - 'scripts/atlas-drift.sh'
       - 'scripts/atlas-gen.sh'
       - 'scripts/migration_upgrade_test.sh'
@@ -50,7 +52,14 @@ jobs:
           # 闸门要读 migrations-baseline-* tag，必须完整历史 + tag
           fetch-depth: 0
 
+      - name: Test migration history checks in a disposable repository
+        run: bash scripts/test_migrations_immutable.sh
+
       - name: Check migrations are append-only
+        env:
+          # PR 检出合并结果，基准为目标分支 SHA。默认分支推送用整次 push 之前的提交。
+          # 新建分支没有前一快照，普通开发分支允许整理尚未合入的新增迁移。
+          MIGRATIONS_BASE_SHA: ${{ github.event.pull_request.base.sha || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !github.event.created && github.event.before) || '' }}
         run: bash scripts/check_migrations_immutable.sh
 
   # 声明式 schema 漂移检查：先用 golang-migrate 把迁移链真实回放到两个引擎，
