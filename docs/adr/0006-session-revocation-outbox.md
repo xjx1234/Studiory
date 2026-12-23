@@ -6,6 +6,7 @@
 - 修订：2026-12-22，补偿器增加单轮超时（默认 30s）与停机等待：`Run` 退出时关闭 `Done()`，
   `App.Close` 先等待在途轮次（5s 兜底）再关闭 DB/Redis；新增 `Observer` 输出
   `session_revocation_pending` 与 `session_revocation_reconcile_total{result}`。
+- 修订：F03-07 将本实例的批次大小与共享 outbox 的总量、到期数分开。启用指标时每轮在处理前做一次有超时的聚合查询，失败沿用旧快照，不改变补偿结果。见[指标说明](../metrics.md#会话吊销补偿revocation)。
 - 相关：[ADR 0003](0003-n8-audit-same-tx.md)、[会话](../session.md)、[架构](../architecture.md)、[Redis 键](../redis-keys.md)、[OpenAPI](../api/openapi.yaml)
 
 ## 背景

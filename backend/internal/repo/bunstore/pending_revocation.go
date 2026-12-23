@@ -89,6 +89,15 @@ func (r *pendingRevocationRepo) List(ctx context.Context, due time.Time, limit i
 	return out, nil
 }
 
+// 在一条语句中统计，避免并发清理时两次 COUNT 观察到不同状态。空表两项都为 0。
+func (r *pendingRevocationRepo) Counts(ctx context.Context, due time.Time) (total, dueCount int64, err error) {
+	err = r.idb.NewSelect().
+		Model((*pendingRevocationRow)(nil)).
+		ColumnExpr("COUNT(*), COUNT(CASE WHEN next_attempt_at <= ? THEN 1 END)", due.UTC()).
+		Scan(ctx, &total, &dueCount)
+	return total, dueCount, err
+}
+
 // Delete 只删除「本次处理的任务」。request_id 不匹配说明用户又发生了新的权限变更，
 // 那条更新的请求必须留给补偿器，不能被旧任务收尾时顺手删掉。
 func (r *pendingRevocationRepo) Delete(ctx context.Context, userID, requestID uuid.UUID) error {

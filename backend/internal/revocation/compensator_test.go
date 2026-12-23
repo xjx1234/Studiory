@@ -364,11 +364,16 @@ func TestCompensator_RoundTimeoutBoundsOneRound(t *testing.T) {
 
 // recordingObserver 记录补偿器上报的积压量与处置结果。
 type recordingObserver struct {
-	pending int
-	results []string
+	pending, due int64
+	batch        int
+	sampledAt    time.Time
+	results      []string
 }
 
-func (o *recordingObserver) ObservePendingRevocations(pending int) { o.pending = pending }
+func (o *recordingObserver) ObserveRevocationBatchSize(size int) { o.batch = size }
+func (o *recordingObserver) ObserveRevocationBacklog(total, due int64, at time.Time) {
+	o.pending, o.due, o.sampledAt = total, due, at
+}
 
 func (o *recordingObserver) ObserveRevocationReconcile(result string) {
 	o.results = append(o.results, result)
@@ -411,5 +416,64 @@ func TestCompensator_ObserverReportsPendingAndResults(t *testing.T) {
 	}
 	if len(obs.results) != 1 || obs.results[0] != "clear_failed" {
 		t.Fatalf("results = %v, want [clear_failed]", obs.results)
+	}
+}
+
+func TestCompensatorBacklogIncludesDeferredAndBeyondBatch(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	pending := testutil.NewFakePendingRevocationRepo()
+	for i := 0; i < 170; i++ {
+		boundary := now
+		if i >= 150 {
+			boundary = now.Add(time.Minute)
+		}
+		if _, err := pending.Upsert(ctx, uuid.New(), boundary); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs := &recordingObserver{}
+	c := NewCompensator(pending, hookRevoker{fn: func(context.Context, string, time.Time) error { return nil }}, WithObserver(obs))
+	c.now = func() time.Time { return now }
+	for _, want := range []struct {
+		total, due int64
+		batch      int
+	}{{170, 150, 100}, {70, 50, 50}, {20, 0, 0}, {20, 20, 20}, {0, 0, 0}} {
+		stats := c.ReconcileOnce(ctx)
+		if stats.Err != nil || stats.Revoked != want.batch || obs.pending != want.total || obs.due != want.due || obs.batch != want.batch || !obs.sampledAt.Equal(now) {
+			t.Fatalf("want %+v, got stats=%+v obs=%+v", want, stats, obs)
+		}
+		if want.total == 20 && want.due == 0 {
+			now = now.Add(time.Minute) // 退避结束后，下一轮再清空。
+		}
+	}
+}
+
+type failingCountsRepo struct {
+	*testutil.FakePendingRevocationRepo
+	calls int
+}
+
+func (p *failingCountsRepo) Counts(context.Context, time.Time) (int64, int64, error) {
+	p.calls++
+	return 0, 0, errors.New("counts unavailable")
+}
+
+func TestCompensatorCountsFailureDoesNotBlockRevocation(t *testing.T) {
+	p := &failingCountsRepo{FakePendingRevocationRepo: testutil.NewFakePendingRevocationRepo()}
+	c := NewCompensator(p, hookRevoker{fn: func(context.Context, string, time.Time) error { return nil }})
+	c.ReconcileOnce(t.Context())
+	if p.calls != 0 {
+		t.Fatal("metrics disabled: unexpected counts query")
+	}
+	old := time.Unix(123, 0)
+	obs := &recordingObserver{pending: 42, due: 23, sampledAt: old}
+	c.observer = obs
+	if _, err := p.Upsert(t.Context(), uuid.New(), old); err != nil {
+		t.Fatal(err)
+	}
+	stats := c.ReconcileOnce(t.Context())
+	if stats.Err != nil || stats.Revoked != 1 || p.calls != 1 || obs.batch != 1 || obs.pending != 42 || obs.due != 23 || !obs.sampledAt.Equal(old) {
+		t.Fatalf("counts failure must not block work or reset gauges: stats=%+v obs=%+v", stats, obs)
 	}
 }

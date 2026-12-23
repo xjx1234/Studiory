@@ -225,6 +225,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 		adminservice.WithPendingRevocations(storage.PendingRevocations()),
 	)
 	todoSvc := todoservice.New(storage.Todos(), todoservice.WithLogger(logger))
+	// scaffold:services
 
 	authMiddleware := middleware.Auth(tokenIssuer, sessionStore, cfg.AuthRedisFailOpen, logger)
 	publicRateLimit, userRateLimit, authRateLimit, err := buildRateLimitMiddlewares(cfg, rdb, rateLimitOpts...)
@@ -251,6 +252,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (_ *App, e
 			internalhttp.UserModule{Svc: userSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 			internalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},
 			internalhttp.AdminModule{Svc: adminSvc, Auth: authMiddleware, RateLimit: userRateLimit, RoleLookup: adminSvc.Authorize},
+			// scaffold:modules
 		},
 	}
 

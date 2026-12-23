@@ -39,8 +39,11 @@ type Metrics struct {
 
 	refreshReplayTotal *prometheus.CounterVec
 
-	revocationPending   prometheus.Gauge
-	revocationReconcile *prometheus.CounterVec
+	revocationPending      prometheus.Gauge
+	revocationDue          prometheus.Gauge
+	revocationBatchSize    prometheus.Gauge
+	revocationSnapshotTime prometheus.Gauge
+	revocationReconcile    *prometheus.CounterVec
 }
 
 // New 创建 Metrics，注册 Go runtime / process 默认采集器与 HTTP 指标。
@@ -94,14 +97,27 @@ func New() *Metrics {
 
 		revocationPending: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "session_revocation_pending",
-			Help: "最近一轮补偿读到的到期吊销任务数（outbox 积压量）。持续非 0 表示权限变更的 Redis 吊销未收敛。",
+			Help: "最近成功采样的共享 outbox 全部吊销任务数，包含退避中的任务。",
+		}),
+		revocationDue: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "session_revocation_due",
+			Help: "共享 outbox 中到期的吊销任务数，不受批次上限影响。",
+		}),
+		revocationBatchSize: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "session_revocation_batch_size",
+			Help: "本实例最近一次成功读取的补偿批次行数，默认最多 100。",
+		}),
+		revocationSnapshotTime: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "session_revocation_snapshot_timestamp_seconds",
+			Help: "最近一次成功统计积压的轮次起点（Unix 秒），尚未成功时为 0。",
 		}),
 		revocationReconcile: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "session_revocation_reconcile_total",
 			Help: "会话吊销补偿的单条任务处置结果。result 取值：revoked（成功）/ failed（吊销失败，已退避）/ clear_failed（吊销成功但 outbox 清理失败，已退避）。",
 		}, []string{"result"}),
 	}
-	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal, m.auditWriteFailedTotal, m.refreshReplayTotal, m.revocationPending, m.revocationReconcile)
+	reg.MustRegister(m.reqTotal, m.reqDuration, m.inFlight, m.codeSendTotal, m.cleanupTotal, m.rateLimitFallbackTotal, m.auditWriteFailedTotal, m.refreshReplayTotal)
+	reg.MustRegister(m.revocationPending, m.revocationDue, m.revocationBatchSize, m.revocationSnapshotTime, m.revocationReconcile)
 	return m
 }
 
@@ -131,10 +147,16 @@ func (m *Metrics) ObserveRefreshReplay(result string) {
 	m.refreshReplayTotal.WithLabelValues(result).Inc()
 }
 
-// ObservePendingRevocations 记录一轮补偿读到的到期积压量
-// （实现 revocation.Observer）。
-func (m *Metrics) ObservePendingRevocations(pending int) {
-	m.revocationPending.Set(float64(pending))
+// ObserveRevocationBatchSize 仅表示 List 实际提取量，不等于本轮处理成功数。
+func (m *Metrics) ObserveRevocationBatchSize(size int) {
+	m.revocationBatchSize.Set(float64(size))
+}
+
+// ObserveRevocationBacklog 只接收成功的数据库快照；失败时保留上次读数和时间。
+func (m *Metrics) ObserveRevocationBacklog(total, due int64, sampledAt time.Time) {
+	m.revocationPending.Set(float64(total))
+	m.revocationDue.Set(float64(due))
+	m.revocationSnapshotTime.Set(float64(sampledAt.Unix()))
 }
 
 // ObserveRevocationReconcile 记录一条补偿任务的处置结果

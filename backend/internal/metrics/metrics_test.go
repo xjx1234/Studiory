@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -177,6 +178,24 @@ func TestRedisCollector(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing redis metric %q in body:\n%s", want, body)
+		}
+	}
+}
+
+func TestRevocationGauges(t *testing.T) {
+	m := New()
+	r := newTestRouter(m)
+	m.ObserveRevocationBatchSize(100)
+	m.ObserveRevocationBacklog(170, 150, time.Unix(123, 0))
+	body := scrape(t, r)
+	for _, want := range []string{
+		"session_revocation_pending 170",
+		"session_revocation_due 150",
+		"session_revocation_batch_size 100",
+		"session_revocation_snapshot_timestamp_seconds 123",
+	} {
+		if !strings.Contains(body, "\n"+want+"\n") {
+			t.Errorf("missing gauge: %s", want)
 		}
 	}
 }

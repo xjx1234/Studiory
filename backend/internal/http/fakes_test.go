@@ -32,6 +32,7 @@ func newTestModulesWithRateLimits(
 		UserModule{Svc: ts.user, Auth: auth, RateLimit: rateLimit},
 		TodoModule{Svc: ts.todo, Auth: auth, RateLimit: rateLimit},
 		AdminModule{Svc: ts.admin, Auth: auth, RateLimit: rateLimit, RoleLookup: ts.admin.Authorize},
+		// scaffold:test-modules
 	}
 }
 

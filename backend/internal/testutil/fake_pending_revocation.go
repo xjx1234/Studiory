@@ -86,6 +86,18 @@ func (f *FakePendingRevocationRepo) List(_ context.Context, due time.Time, limit
 	return out, nil
 }
 
+func (f *FakePendingRevocationRepo) Counts(_ context.Context, due time.Time) (total, dueCount int64, err error) {
+	if f.Err != nil {
+		return 0, 0, f.Err
+	}
+	for _, row := range f.Rows {
+		if !row.NextAttemptAt.After(due) {
+			dueCount++
+		}
+	}
+	return int64(len(f.Rows)), dueCount, nil
+}
+
 func (f *FakePendingRevocationRepo) Delete(_ context.Context, userID, requestID uuid.UUID) error {
 	if f.OnDelete != nil {
 		f.OnDelete(userID, requestID)

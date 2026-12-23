@@ -84,6 +84,28 @@ func TestNewModuleScaffold(t *testing.T) {
 		})
 	}
 
+	// 最后一个装配标记出错时，之前在内存里渲染的所有改动也不得落盘。
+	harness := filepath.Join(dst, "backend/internal/repo/conformance/mysqlharness/conformance_test.go")
+	original, err := os.ReadFile(harness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "// scaffold:conformance"
+	for _, count := range []int{0, 2} {
+		broken := []byte(strings.Replace(string(original), marker, strings.Repeat(marker+"\n", count), 1))
+		if err := os.WriteFile(harness, broken, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotTree(t, dst)
+		out, err := runMake(t, "new-module", "NAME=scaffoldprobe")
+		if err == nil || !strings.Contains(out, marker) || !reflect.DeepEqual(snapshotTree(t, dst), before) {
+			t.Fatalf("marker count %d: expected preflight failure without writes: %v\n%s", count, err, out)
+		}
+	}
+	if err := os.WriteFile(harness, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	out, err := runMake(t, "new-module", "NAME=scaffoldprobe")
 	if err != nil {
 		t.Fatalf("make new-module NAME=scaffoldprobe failed: %v\n%s", err, out)
@@ -163,6 +185,11 @@ func TestNewModuleScaffold(t *testing.T) {
 	}
 	if afterSecond := snapshotTree(t, dst); !reflect.DeepEqual(afterSecond, afterFirst) {
 		t.Fatal("failed second generation modified the repository copy")
+	}
+
+	// 首次插入和 gofmt 后标记仍应可用；第二个模块必须与第一个同时编译并通过契约测试。
+	if out, err := runMake(t, "new-module", "NAME=scaffoldextra"); err != nil {
+		t.Fatalf("generate another module: %v\n%s", err, out)
 	}
 }
 

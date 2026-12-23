@@ -1916,7 +1916,7 @@ def main():
     if name in existing_tables:
         die(
             "NAME=%r 与现有表名 %s 相同：表 %s 已存在，多半是把模块名写成了复数；"
-            "请用单数名（如 todo 而非 todos）" % (name, name, name)
+            "请用单数名（如 order 而非 orders）" % (name, name, name)
         )
 
     service_dir = backend / "internal/service" / name
@@ -1975,6 +1975,17 @@ def main():
     def patch(rel_path, fn):
         patched[rel_path] = fn(patched[rel_path])
 
+    def insert_at_marker(rel_path, key, line):
+        # 独立整行注释；保留标记，便于移除示例业务后继续追加任意多个模块。
+        marker = "// scaffold:" + key
+        text = patched[rel_path]
+        matches = list(re.finditer(r"(?m)^([ \t]*)" + re.escape(marker) + r"[ \t]*$", text))
+        if len(matches) != 1:
+            die("%s: %s 匹配 %d 次（期望 1 次），请检查生成标记" % (rel_path, marker, len(matches)))
+        match = matches[0]
+        pos = match.start()
+        patched[rel_path] = text[:pos] + match[1] + line + "\n" + text[pos:]
+
     # module.go 冲突检查 + 模块注册块
     module_rel = "backend/internal/http/module.go"
     if re.search(r"\b" + re.escape(Name) + r"Module\b", patched[module_rel]):
@@ -2013,38 +2024,20 @@ def main():
             app_rel,
         ),
     )
-    todo_svc_anchor = "\ttodoSvc := todoservice.New(storage.Todos(), todoservice.WithLogger(logger))\n"
-    svc_line = "\t" + name + "Svc := " + name + "service.New(storage." + Plural + "(), " + name + "service.WithLogger(logger))\n"
-    patch(
-        app_rel,
-        lambda t: replace_once(
-            t, todo_svc_anchor, todo_svc_anchor + svc_line, app_rel, "todoSvc 构造"
-        ),
+    insert_at_marker(
+        app_rel, "services",
+        f"{name}Svc := {name}service.New(storage.{Plural}(), {name}service.WithLogger(logger))",
     )
-    todo_mod_anchor = "\t\t\tinternalhttp.TodoModule{Svc: todoSvc, Auth: authMiddleware, RateLimit: userRateLimit},\n"
-    mod_line = (
-        "\t\t\tinternalhttp." + Name + "Module{Svc: " + name + "Svc, "
-        "Auth: authMiddleware, RateLimit: userRateLimit},\n"
-    )
-    patch(
-        app_rel,
-        lambda t: replace_once(
-            t, todo_mod_anchor, todo_mod_anchor + mod_line, app_rel, "TodoModule 注册项"
-        ),
+    insert_at_marker(
+        app_rel, "modules",
+        f"internalhttp.{Name}Module{{Svc: {name}Svc, Auth: authMiddleware, RateLimit: userRateLimit}},",
     )
 
     # repo.Storage + constraints frozen list
     storage_rel = "backend/internal/repo/store.go"
     if re.search(r"\b" + re.escape(Plural) + r"\(\)", patched[storage_rel]):
         die("%s 已存在方法 %s()" % (storage_rel, Plural))
-    store_iface_anchor = "\tTodos() TodoRepo\n"
-    patch(
-        storage_rel,
-        lambda t: replace_once(
-            t, store_iface_anchor, store_iface_anchor + "\t" + Plural + "() " + Name + "Repo\n",
-            storage_rel, "Todos()",
-        ),
-    )
+    insert_at_marker(storage_rel, "repositories", f"{Plural}() {Name}Repo")
 
     frozen_rel = "backend/internal/repo/constraints_test.go"
     m_want = re.search(r"(\twant := \[\]string\{)([^}]*)(\})", patched[frozen_rel])
@@ -2121,19 +2114,9 @@ def main():
             fakes_rel,
         ),
     )
-    todo_mod_test_anchor = "\t\tTodoModule{Svc: ts.todo, Auth: auth, RateLimit: rateLimit},\n"
-    new_mod_test_line = (
-        "\t\t" + Name + "Module{Svc: ts." + name + ", Auth: auth, RateLimit: rateLimit},\n"
-    )
-    patch(
-        fakes_rel,
-        lambda t: replace_once(
-            t,
-            todo_mod_test_anchor,
-            todo_mod_test_anchor + new_mod_test_line,
-            fakes_rel,
-            "newTestModules TodoModule",
-        ),
+    insert_at_marker(
+        fakes_rel, "test-modules",
+        f"{Name}Module{{Svc: ts.{name}, Auth: auth, RateLimit: rateLimit}},",
     )
     patched[fakes_rel] = (
         patched[fakes_rel].rstrip("\n") + "\n" + render_tpl(FAKE_TEMPLATE).rstrip("\n") + "\n"
@@ -2196,17 +2179,7 @@ def main():
         "backend/internal/repo/conformance/pgharness/conformance_test.go",
         "backend/internal/repo/conformance/mysqlharness/conformance_test.go",
     ):
-        run_todos_anchor = "\tconformance.RunTodos(t, env)\n"
-        patch(
-            harness_rel,
-            lambda t, rel_path=harness_rel: replace_once(
-                t,
-                run_todos_anchor,
-                run_todos_anchor + "\tconformance.Run" + Plural + "(t, env)\n",
-                rel_path,
-                "RunTodos",
-            ),
-        )
+        insert_at_marker(harness_rel, "conformance", f"conformance.Run{Plural}(t, env)")
 
     # 声明式 schema 追加
     for schema_rel, template in (

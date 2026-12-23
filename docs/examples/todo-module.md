@@ -90,14 +90,13 @@ curl -s -X POST http://localhost:8080/api/v1/user/todos \
 ## 如何删除示例
 
 > 本项目已决定保留并迁移本示例（[迁移记录](../archive/db-migration-todos.md) T0-3）；以下步骤仅适用于复制脚手架的下游项目。
->
-> **注意**：当前 `make new-module` 脚手架依赖 Todo 示例与历史迁移作为模板与接线锚点，删除后将无法再直接运行 `make new-module`（见 [final-03-review.md](../final-03-review.md) F03-06）。若后续仍计划用脚手架生成新模块，请先完成全部 `make new-module` 生成或保留 Todo 示例，再决定是否下线示例接口。
 
-若不需要 Todo 演示：
+`make new-module` 不再依赖 Todo。下游可以只移除示例 API 和代码，保留数据表与历史 SQL，之后仍可继续生成模块。不要删除[生成标记](../architecture.md#新增业务模块标准步骤)，也不要删除或重写任何已发布迁移。`todo` 仍为保留名。
 
-1. 在只应用到早期版本的全新库上按版本回滚（已有后续迁移时不要直接 `migrate down 1`，改用手写补偿迁移删表；`000002_*` 属于已发布历史迁移，复用 `Migrations` 不可变闸门时保留迁移文件本身，改用新增删表迁移）
-2. 删除上表所列 Todo 相关源码、`000002_*` 迁移与对应声明式 schema 条目
-3. 清理 `internal/app/app.go` 中的 Todo 注入、`internal/http/module.go` 的 `TodoModule`、HTTP 测试 fake/router 装配、conformance 入口/两套 harness、E2E 用例，以及 `docs/api/openapi.yaml` 中的 Todo 路径与 schema（`openapi_schema_test.go` 的 schemaCase 也要同步删）
+1. 移除 `app/app.go` 的 Todo 构造和注册、`http/module.go` 的 `TodoModule`，再移除 `http/user_todo.go`、`service/todo`、`repo/todo_repo.go` 和 `repo/bunstore/todo_repo.go`。清理相关 import、`Storage.Todos`、仓储访问器、模型及 `constraints_test.go` 的冻结清单。
+2. 清理 HTTP 的 fake、router、PATCH 用例，以及 `docs/api/openapi.yaml` 的 Todo schema、路径和 `openapi_schema_test.go` 的对应断言。移除 `repo/conformance/todos.go`、`RunTodos` 定义及两套调用、测试清表语句和 `e2e/api_test.go` 的 `TestTodoLifecycle`。保留两个 harness 的 `// scaffold:conformance`。
+3. 如使用性能基线，替换 `scripts/perf-baseline.sh` 和 `tests/performance/baseline.js` 的 Todo 场景。若还要删除表，确认数据处置方案后分别**新增**两种数据库的迁移，同步声明式 schema 及 `dbparity` 的表与级联删除断言；只移除 API 时无需改表。
+4. 执行 `make test`、`make openapi-check`。可在临时副本中依次运行 `make new-module NAME=order` 和 `make new-module NAME=invoice`，确认可继续扩展。
 
 ## 复制成真实业务模块
 

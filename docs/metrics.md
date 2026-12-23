@@ -120,16 +120,16 @@ request_id、操作者与目标）定位审计库故障，恢复后由调用方�
 
 | 指标 | 类型 | label | 说明 |
 |------|------|-------|------|
-| `session_revocation_pending` | gauge | — | 最近一轮补偿读到的到期任务数（outbox 积压量） |
-| `session_revocation_reconcile_total` | counter | `result` | 单条补偿任务的处置结果 |
+| `session_revocation_pending` | gauge | — | 最近成功采样的共享 outbox 总行数，含退避中的任务，不再受批次上限影响 |
+| `session_revocation_due` | gauge | — | 同一聚合查询中 `next_attempt_at <= 本轮起点` 的任务数 |
+| `session_revocation_batch_size` | gauge | — | 本实例最近成功提取的行数，默认最多 100，不代表已成功处理的行数 |
+| `session_revocation_snapshot_timestamp_seconds` | gauge | — | 最近一次成功统计总数与到期数的轮次起点（Unix 秒），0 表示尚无成功快照 |
+| `session_revocation_reconcile_total` | counter | `result` | 单条补偿处置次数：`revoked` 成功、`failed` 吊销失败、`clear_failed` 清理失败 |
 
-- `result`：`revoked`（吊销并清除成功）/ `failed`（吊销失败，已按退避重试）/
-  `clear_failed`（吊销成功但 outbox 行清除失败，已按退避重试）。
-- 补偿器每轮有独立超时（默认 30s），停机时 `App.Close` 会等待在途轮次退出再关 DB/Redis；
-  因此这两个指标的突然中断不一定是故障，也可能是进程正在退出。
-- 只在 `metrics.enabled=true` 时装配；关闭指标时 observer 为 nil，业务逻辑不受影响。
-- 积压持续非 0 时，用 `docs/session.md` 里的 SQL 直接查 `pending_session_revocations`
-  并按 `last_error` 定位（通常是 Redis 不可用）。
+**升级注意**：原来用 `session_revocation_pending` 看本轮取数的查询应改用 `session_revocation_batch_size`。若 150 条到期、20 条退避，三个读数分别为总数 170、到期 150、批次 100。全部退避时，后两者可以为 0，不能据此断言积压已清空。
+
+- 仅打开指标时，每个实例在每轮成功提取后、执行本批吊销前发起一次聚合查询（默认每 30 秒，统计超时上限 1 秒，受整轮剩余预算约束）。业务请求和 `/metrics` 抓取不触发统计。聚合失败不阻断补偿，总量、到期数和时间戳保留上次成功值；列表失败则批次也不更新。先核对快照时间再判断积压，实时排障可[直接查表](session.md)。
+- 多实例读取同一 outbox，**不要把各副本的总数或到期数相加**。优先选相同数据库中时间戳最新的有效副本；同一副本的 `pending - due` 是暂未到期量。列表与全表统计为两次独立读取，其他副本可能同时清理。批次与处置计数按实例解释，并非去重用户数。
 
 ### SQL 连接池（database/sql，两种驱动均为 bun 单池）
 

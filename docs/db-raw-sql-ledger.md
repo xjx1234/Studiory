@@ -1,4 +1,4 @@
-# raw SQL 台账（bunstore users/OAuth/Audit/Todos + test-only upsert）
+# raw SQL 台账（bunstore users/OAuth/Audit/Todos + 吊销统计 + test-only upsert）
 
 - 状态：现行维护（双引擎迁移已于 2026-12-10 收口）；方言片段由 `dialect_*.go` 提供，bun 承载 users/OAuth/Audit/Todos；sqlc、`repo/pg` 与手写 `repo/mysql` 均已删除——本台账为 bunstore 生产片段 + test-only upsert 探针，新增方言时同步扩展方言表
 - 相关：[ADR 0001](adr/0001-bun-step2-slice.md)、[ADR 0002](adr/0002-bun-step3-4-boundaries.md)、[多数据库支持方案](archive/db-strategy-proposal.md)
@@ -8,10 +8,10 @@
 - **整段 SQL 逃逸**：`NewRaw` 或绕过查询构造器直接 `Exec` 完整 SQL。生产 `bunstore` 不使用，
   复核命令见下。手写 MySQL legacy 已随 T3-7 删除（其历史行为由 conformance 与 T3-1 spike 固定，
   本表从未逐条登记）。
-- **SQL 片段**：传给 bun 查询构造器的 SQL 字符串（`Where`/`Set`/`Join`/`On`/`Order`/`For`/`Returning`/`Column`）。
+- **SQL 片段**：传给 bun 查询构造器的 SQL 字符串（`Where`/`Set`/`Join`/`On`/`Order`/`For`/`Returning`/`Column`/`ColumnExpr`）。
   本文件逐条登记，不把方言片段静默计入 0。T2-0 起生产 bunstore 不再使用 `Returning`；
   `updatedAtExpr`/`likeOp`/`likeEscapeClause`/`ciEqCond` 返回的片段与 `type:` tag 的 DML 编码由方言实现/审计，单列一节登记。
-- 范围：生产 [`bunstore`](../backend/internal/repo/bunstore)（users + OAuth + Audit + Todos）
+- 范围：生产 [`bunstore`](../backend/internal/repo/bunstore)（users + OAuth + Audit + Todos + 吊销统计）
   与 test-only upsert 探针。
 - `Set` 的动态参数由 `updateUser`/`updateUserOn` 的调用方提供，下表按**调用方**登记；
   `Set(set, args...)` 本身只是透传，不单独计行。
@@ -19,7 +19,7 @@
 复核命令（定位 builder 片段；链式调用的一行可能包含多个片段，下表按片段拆开登记）：
 
 ```bash
-grep -RnE '(\.|^[[:space:]]+)(Where|Set|Join|On|Order|For|Returning|Column)\(' \
+grep -RnE '(\.|^[[:space:]]+)(Where|Set|Join|On|Order|For|Returning|Column|ColumnExpr)\(' \
   backend/internal/repo/bunstore \
   backend/internal/repo/conformance/pgharness/upsert_test.go \
   backend/internal/repo/conformance/mysqlharness/upsert_test.go
@@ -117,6 +117,10 @@ T3-2 已实现 `factory.Open` MySQL 分支的 `verifyMySQLSessionMode`（DB 往�
 写入后果（与 users 节同类，但重试语义不同）：CREATE 回查失败后调用方重试会生成新的
 客户端 UUID → 产生重复行（todos 除主键外无业务唯一键，legacy MySQL 同语义），
 不是 `ErrAlreadyExists`；UPDATE 回查失败重试幂等。
+
+## 会话吊销补偿统计
+
+`pending_revocation.go` 的 `Counts` 使用 bun `ColumnExpr`：`COUNT(*), COUNT(CASE WHEN next_attempt_at <= ? THEN 1 END)`。PG 与 MySQL 共用一条语句，时间参数转 UTC。空表两项都返回 0；不得套用任务列表的 `WHERE` 或 `LIMIT`，否则会漏掉退避任务或超出批次的行。
 
 ## Test-only upsert 探针
 

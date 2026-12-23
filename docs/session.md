@@ -106,8 +106,8 @@ refresh token 是**一次性凭证**：每次 `Refresh` 用 `SET NX` 原子地�
 10. 每轮补偿有独立超时（默认 30s），避免 Redis 半死不活时一轮无限期挂住；
     停机时 `App.Close` 先取消循环、再等待在途轮次退出（5s 兜底）才关闭 DB/Redis，
     因此不会出现「关库瞬间补偿器仍在写」的 `is closed` 报错。
-    积压量与单条处置结果分别由 `session_revocation_pending` 与
-    `session_revocation_reconcile_total{result}` 暴露（见 [metrics.md](metrics.md)）。
+    `session_revocation_pending` 表示包含退避的总积压，`session_revocation_due` 表示到期数，
+    `session_revocation_batch_size` 表示本实例本批提取量。先核对采样时间，不要将副本积压相加。处置结果和采样口径见[指标说明](metrics.md#会话吊销补偿revocation)。
 
 **观测补偿积压**：
 

@@ -12,6 +12,7 @@ type Storage interface {
 	Todos() TodoRepo
 	Audit() AdminAuditRepo
 	PendingRevocations() PendingRevocationRepo
+	// scaffold:repositories
 	Ping(context.Context) error
 	Close()
 }

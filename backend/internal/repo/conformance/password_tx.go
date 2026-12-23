@@ -20,6 +20,7 @@ func RunUserRevocationTx(t *testing.T, env Env) {
 	runCases(t, env, []suiteCase{
 		{"PasswordRevocationCommit", testPasswordRevocationCommit},
 		{"RevocationTimestampsPreserveInstant", testRevocationTimestampsPreserveInstant},
+		{"RevocationBacklogCounts", testRevocationBacklogCounts},
 		{"PasswordRevocationOutboxFailureRollsBack", testPasswordRevocationOutboxFailureRollsBack},
 		{"PasswordRevocationCallbackFailureRollsBack", testPasswordRevocationCallbackFailureRollsBack},
 	})
@@ -121,4 +122,42 @@ func testRevocationTimestampsPreserveInstant(t *testing.T, env Env) {
 	if row.Attempts != 1 || row.LastAttemptAt == nil || !row.LastAttemptAt.Equal(at) || !row.NextAttemptAt.Equal(next) || !row.BoundaryAt.Equal(boundary) {
 		t.Fatalf("retry must preserve instants: %+v, want attempted at %v, next at %v", row, at, next)
 	}
+}
+
+// 同一份用例校验 PostgreSQL/MySQL 对空表、到期边界和退避任务的聚合口径。
+func testRevocationBacklogCounts(t *testing.T, env Env) {
+	ctx := t.Context()
+	pending := env.Storage.PendingRevocations()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+	assertCounts := func(total, due int64) {
+		t.Helper()
+		gotTotal, gotDue, err := pending.Counts(ctx, now)
+		if err != nil || gotTotal != total || gotDue != due {
+			t.Fatalf("Counts: got %d/%d err=%v, want %d/%d", gotTotal, gotDue, err, total, due)
+		}
+	}
+	assertCounts(0, 0)
+	for i := 0; i < 170; i++ {
+		in := newUserParams(repo.RoleUser)
+		in.Phone = nil // 只用 UUID 邮箱，避免批量创建时随机手机号偶然重复。
+		uid := mustCreateUser(t, env, in).ID
+		row, err := pending.Upsert(ctx, uid, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i >= 150 {
+			if err := pending.RecordAttempt(ctx, uid, row.RequestID, "retry", now, now.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rows, err := pending.List(ctx, now, 100)
+	if err != nil || len(rows) != 100 {
+		t.Fatalf("List: len=%d err=%v", len(rows), err)
+	}
+	assertCounts(170, 150)
+	now = now.Add(-time.Second)
+	assertCounts(170, 0)
+	now = now.Add(61 * time.Second)
+	assertCounts(170, 170)
 }

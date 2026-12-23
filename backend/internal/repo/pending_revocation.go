@@ -44,6 +44,8 @@ type PendingRevocation struct {
 type PendingRevocationRepo interface {
 	Upsert(ctx context.Context, userID uuid.UUID, boundary time.Time) (*PendingRevocation, error)
 	List(ctx context.Context, due time.Time, limit int) ([]*PendingRevocation, error)
+	// Counts 在同一快照统计总积压（含退避）和到期数，不受 List 的批量上限影响。
+	Counts(ctx context.Context, due time.Time) (total, dueCount int64, err error)
 	Delete(ctx context.Context, userID, requestID uuid.UUID) error
 	RecordAttempt(ctx context.Context, userID, requestID uuid.UUID, cause string, at, nextAttemptAt time.Time) error
 }

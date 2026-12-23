@@ -48,13 +48,10 @@ type UserRevoker interface {
 	RevokeUser(ctx context.Context, userID string, boundary time.Time) error
 }
 
-// Observer 接收补偿器的积压量与重试结果（由 metrics 实现）。
-//
-// 取值约定：ReconcileOnce 每轮都会上报一次 pending（本轮读到的到期积压行数），
-// 并对每条任务上报一次 result：revoked（成功）/ failed（吊销失败）/
-// clear_failed（吊销成功但 outbox 清理失败，下一轮重试）。
+// Observer 区分本实例本轮取到的行数和所有实例共享的数据库积压快照。
 type Observer interface {
-	ObservePendingRevocations(pending int)
+	ObserveRevocationBatchSize(size int)
+	ObserveRevocationBacklog(total, due int64, sampledAt time.Time)
 	ObserveRevocationReconcile(result string)
 }
 
@@ -149,7 +146,7 @@ func (c *Compensator) Done() <-chan struct{} {
 
 // Stats 是一轮补偿的结果，供测试与日志使用。
 type Stats struct {
-	// Pending 是本轮读到的到期任务数。
+	// Pending 是本轮读到的批次大小，受 batch 限制，不是全表积压。
 	Pending int
 	// Revoked 是吊销并成功清除 outbox 行的数量。
 	Revoked int
@@ -191,14 +188,14 @@ func (c *Compensator) reconcile(ctx context.Context) {
 		// 停机取消或单轮超时：不是补偿失败，降级为 debug，避免停机时刷 warn 误导排障。
 		c.debug("session revocation compensator: round interrupted",
 			zap.Error(stats.Err),
-			zap.Int("pending", stats.Pending),
+			zap.Int("batch_size", stats.Pending),
 			zap.Int("revoked", stats.Revoked),
 		)
 	case stats.Err != nil:
 		c.warn("session revocation compensator: list pending failed", zap.Error(stats.Err))
 	case stats.Failed > 0:
 		c.warn("session revocation compensator: some revocations still pending",
-			zap.Int("pending", stats.Pending),
+			zap.Int("batch_size", stats.Pending),
 			zap.Int("revoked", stats.Revoked),
 			zap.Int("failed", stats.Failed),
 		)
@@ -220,7 +217,7 @@ func (c *Compensator) ReconcileOnce(ctx context.Context) Stats {
 		return stats
 	}
 	stats.Pending = len(rows)
-	c.observePending(len(rows))
+	c.observeBacklog(ctx, now, len(rows))
 
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -271,10 +268,22 @@ const (
 	resultClearFailed = "clear_failed"
 )
 
-func (c *Compensator) observePending(pending int) {
-	if c.observer != nil {
-		c.observer.ObservePendingRevocations(pending)
+// 仅在启用指标时、处理本轮任务前做一次聚合。统计失败保留旧快照，不中止吊销。
+func (c *Compensator) observeBacklog(ctx context.Context, now time.Time, batchSize int) {
+	if c.observer == nil {
+		return
 	}
+	c.observer.ObserveRevocationBatchSize(batchSize)
+	countCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	total, due, err := c.pending.Counts(countCtx, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.warn("session revocation compensator: backlog snapshot failed", zap.Error(err))
+		}
+		return
+	}
+	c.observer.ObserveRevocationBacklog(total, due, now)
 }
 
 func (c *Compensator) observeReconcile(result string) {

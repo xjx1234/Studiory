@@ -28,6 +28,7 @@ func runConformance(t *testing.T, storage repo.Storage) {
 	}
 	conformance.RunUsers(t, env)
 	conformance.RunTodos(t, env)
+	// scaffold:conformance
 	conformance.RunAudit(t, env)
 	conformance.RunUserAuditTx(t, env)
 	conformance.RunUserRevocationTx(t, env)

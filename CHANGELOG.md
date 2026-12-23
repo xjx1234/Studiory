@@ -19,6 +19,8 @@
 
 ### 行为变化与修复
 
+- 模块生成改用[独立装配标记](docs/architecture.md#新增业务模块标准步骤)，删除 Todo 示例代码后仍可连续生成新模块。升级旧副本时请同时同步标记，历史 SQL 保持不变。
+- `session_revocation_pending` 改为含退避的总积压；原有按批次统计的查询请改用 `session_revocation_batch_size`，另增到期数和快照时间。自定义 `PendingRevocationRepo` 需实现 `Counts`。见[补偿指标说明](docs/metrics.md#会话吊销补偿revocation)。
 - Redis 读写和 TLS 握手遵守请求截止时间，连接不回包时 `/ready` 仍按 2 秒预算报告 503。
 - HTTP 停机排空窗口改为 `max(10s, SERVER_WRITE_TIMEOUT)`（默认 30s）；超时会强制断开剩余连接并报告失败。升级部署时同步调整[停机宽限期](docs/deploy.md#优雅下线prestop--terminationgraceperiodseconds)（K8s 50s、Compose 45s）。
 - PostgreSQL 和 MySQL 统一使用 bun 仓储，移除旧 sqlc 和手写 MySQL 实现。双引擎分别执行迁移回放与结构漂移检查，见[数据库支持范围](README.md#选择数据库db_driver)。

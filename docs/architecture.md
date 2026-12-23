@@ -96,6 +96,15 @@ make new-module NAME=order
 - **契约与文档**：`docs/api/openapi.yaml` 增补 schema 与 paths；`openapi_schema_test.go` 同步 schemaCase 与查询参数约束用例。
 - **测试**：service 单测、handler 测试、`internal/repo/conformance` 套件、`e2e` happy path；conformance 的 `reset`、`Run<Plural>` 入口与 PG/MySQL 两个 harness、HTTP 测试 fake 装配都会自动接线。
 
+生成器不依赖 Todo 的构造、路由或测试调用。`// scaffold:` 是独立的插入标记，新增代码插在标记前，标记保留供下次生成使用。下游若只升级生成脚本，须在下列位置补齐对应整行注释。每个标记在指定文件中必须恰好出现一次；缺失、重复都会在写文件前报错。
+
+| 文件（相对 `backend/internal`） | 标记与位置 |
+|---|---|
+| `app/app.go` | `// scaffold:services` 在服务构造区末尾；`// scaffold:modules` 在 `Modules` 切片内 |
+| `repo/store.go` | `// scaffold:repositories` 在 `Storage` 接口内 |
+| `http/fakes_test.go` | `// scaffold:test-modules` 在 `newTestModulesWithRateLimits` 返回的模块切片内 |
+| `repo/conformance/{pgharness,mysqlharness}/conformance_test.go` | 各放一个 `// scaffold:conformance`，在 `runConformance` 内的套件调用区 |
+
 生成后脚本会自检 `gofmt`、`go build ./...`、目标包 `go test` 与 `go vet -tags=integration`。模板字段当前是占位示例（`title` / `done`），按领域修改表结构、校验、文案与测试；修改表结构后再走 `backend/schema/README.md` 的声明与生成流程。
 
 > **迁移不可变**：已发布的迁移文件不得修改或删除，只允许新增版本。
@@ -339,7 +348,7 @@ CI 位于 `.github/workflows/ci.yml`，会校验 `go.mod`/`go.sum` 是否与 `go
 - 对照阅读完整竖切片（新模块骨架请用 `make new-module NAME=<name>` 生成）
 - 验证迁移、repo 访问、登录鉴权是否正常
 
-接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。复制脚手架的下游项目上线前可整段删除该示例的代码与迁移（见示例文档的删除说明）；本项目已决定保留并迁移示例（[迁移记录](archive/db-migration-todos.md) T0-3）。
+接口说明与 curl 示例见 [examples/todo-module.md](examples/todo-module.md)。下游项目可移除示例代码，保留历史迁移及上述生成标记（见示例文档的删除说明）；本项目已决定保留并迁移示例（[迁移记录](archive/db-migration-todos.md) T0-3）。
 
 ## 与具体项目的关系
 
