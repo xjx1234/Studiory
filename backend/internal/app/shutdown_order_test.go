@@ -53,10 +53,9 @@ func TestShutdownWaitsForInFlightCompensator(t *testing.T) {
 		a := &App{Store: db, Redis: rdb, cancelReconcile: cancel, reconcileDone: worker.Done()}
 		go worker.Run(ctx)
 		<-p.entered
-		done := make(chan struct{})
+		done := make(chan error, 1)
 		go func() {
-			defer close(done)
-			a.Shutdown(context.Background())
+			done <- a.Shutdown(context.Background())
 		}()
 		synctest.Wait()
 		select {
@@ -68,7 +67,9 @@ func TestShutdownWaitsForInFlightCompensator(t *testing.T) {
 			t.Error("DB/Redis closed before the compensator returned")
 		}
 		close(p.release)
-		<-done
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 		select {
 		case <-worker.Done():
 		default:
@@ -76,6 +77,19 @@ func TestShutdownWaitsForInFlightCompensator(t *testing.T) {
 		}
 		if !db.closed || !rdb.closed {
 			t.Error("resources not closed after compensator exit")
+		}
+	})
+}
+
+func TestShutdownReportsStalledCompensator(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, rdb := &closeProbeStore{}, &closeProbeRedis{}
+		a := &App{Store: db, Redis: rdb, reconcileDone: make(chan struct{})}
+		if err := a.Shutdown(t.Context()); err == nil {
+			t.Fatal("expected compensator timeout to propagate")
+		}
+		if !db.closed || !rdb.closed {
+			t.Fatal("timeout skipped resource cleanup")
 		}
 	})
 }

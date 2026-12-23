@@ -20,7 +20,7 @@
 | `SERVER_ADDR` | `:8080` | 否 | HTTP 监听地址 |
 | `SERVER_READ_HEADER_TIMEOUT` | `5s` | 否 | 读取请求头超时（防 Slowloris） |
 | `SERVER_READ_TIMEOUT` | `15s` | 否 | 读取完整请求（含 body） |
-| `SERVER_WRITE_TIMEOUT` | `30s` | 否 | 写入响应超时 |
+| `SERVER_WRITE_TIMEOUT` | `30s` | 否 | 写入响应超时；HTTP 停机排空预算取该值与 10s 的较大者，调整时同步核对[容器宽限期](deploy.md#优雅下线prestop--terminationgraceperiodseconds) |
 | `SERVER_IDLE_TIMEOUT` | `120s` | 否 | keep-alive 空闲连接超时 |
 | `SERVER_REQUEST_TIMEOUT` | `5s` | 否 | 单请求 context 超时（DB/Redis 调用共享该 ctx）。必须小于 `SERVER_WRITE_TIMEOUT`，超时后统一返回 503 |
 | `SERVER_SEND_CODE_REQUEST_TIMEOUT` | `20s` | 否 | 仅 `/api/v1/auth/send-code` 的请求预算（同步外呼短信/邮件网关）。`0` 或留空 = 沿用 `SERVER_REQUEST_TIMEOUT`。约束：`SERVER_REQUEST_TIMEOUT` ≤ 该值 ≤ `SERVER_WRITE_TIMEOUT`，且 > `SMTP_DIAL_TIMEOUT + SMTP_SEND_TIMEOUT`；不满足则**启动直接失败** |
@@ -94,8 +94,8 @@
 | `REDIS_PASSWORD` | — | 否 | 密码 |
 | `REDIS_DB` | `0` | 否 | 数据库编号 |
 | `REDIS_POOL_SIZE` | `10` | 否 | 连接池大小 |
-| `REDIS_READ_TIMEOUT` | `3s` | 是 | 单次 Redis 读超时，必须大于 0 |
-| `REDIS_WRITE_TIMEOUT` | `3s` | 是 | 单次 Redis 写超时，必须大于 0 |
+| `REDIS_READ_TIMEOUT` | `3s` | 是 | 单次 Redis 读超时，必须大于 0；若调用方截止时间更早，取较早者 |
+| `REDIS_WRITE_TIMEOUT` | `3s` | 是 | 单次 Redis 写超时，必须大于 0；若调用方截止时间更早，取较早者 |
 | `REDIS_KEY_PREFIX` | `app` | 是 | 业务键前缀，多项目共用 Redis 时避免冲突；不能为空，也不能含冒号或空白 |
 
 ---

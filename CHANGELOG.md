@@ -19,6 +19,8 @@
 
 ### 行为变化与修复
 
+- Redis 读写和 TLS 握手遵守请求截止时间，连接不回包时 `/ready` 仍按 2 秒预算报告 503。
+- HTTP 停机排空窗口改为 `max(10s, SERVER_WRITE_TIMEOUT)`（默认 30s）；超时会强制断开剩余连接并报告失败。升级部署时同步调整[停机宽限期](docs/deploy.md#优雅下线prestop--terminationgraceperiodseconds)（K8s 50s、Compose 45s）。
 - PostgreSQL 和 MySQL 统一使用 bun 仓储，移除旧 sqlc 和手写 MySQL 实现。双引擎分别执行迁移回放与结构漂移检查，见[数据库支持范围](README.md#选择数据库db_driver)。
 - 管理员角色和状态变更与审计记录同事务提交；改密、重置密码及权限变更在数据库中登记吊销任务。Redis 写入失败后可重试，重启时会扫描待办，且不会误删变更后的新会话。见[吊销补偿设计](docs/adr/0006-session-revocation-outbox.md)。
 - Refresh Token 严格单次使用。客户端应串行刷新，并发重复使用同一令牌会吊销该会话。验证码默认连续输错 3 次后失效。见[会话说明](docs/session.md)和[验证码说明](docs/code-sender.md)。

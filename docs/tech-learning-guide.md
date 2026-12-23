@@ -469,12 +469,13 @@ case runErr = <-serverErr:
     logger.Error("服务器异常退出", zap.Error(runErr))
 }
 
-// 4. 带超时优雅关闭（10 秒内等待请求完成）
-shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-a.Shutdown(shutdownCtx)  // 先停 HTTP Server，再关闭 PG + Redis
+// 4. 先排空 HTTP（默认 30s），再按独立预算清理后台任务及连接
+shutdownCtx, cancel := context.WithTimeout(context.Background(), max(10*time.Second, cfg.ServerWriteTimeout))
+shutdownErr := a.Shutdown(shutdownCtx)
+cancel()
 
 // 5. 清理完成后才以非零码退出（os.Exit 跳过 defer，故显式刷日志）
-if runErr != nil {
+if runErr != nil || shutdownErr != nil {
     _ = logger.Sync()
     os.Exit(1)
 }

@@ -69,17 +69,20 @@ func main() {
 		logger.Error("服务器异常退出", zap.Error(runErr))
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	a.Shutdown(shutdownCtx)
-
-	logger.Info("服务已安全退出")
+	// 配置校验保证普通/发码请求预算都不超过 write_timeout。保留原有 10s 下限。
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), max(10*time.Second, cfg.ServerWriteTimeout))
+	shutdownErr := a.Shutdown(shutdownCtx)
+	cancel()
+	if shutdownErr != nil {
+		logger.Error("服务未能优雅退出", zap.Error(shutdownErr))
+	}
 
 	// 清理完成后再以非零码退出（os.Exit 跳过 defer，故显式刷日志）
-	if runErr != nil {
+	if runErr != nil || shutdownErr != nil {
 		_ = logger.Sync()
 		os.Exit(1)
 	}
+	logger.Info("服务已安全退出")
 }
 
 // initLogger 根据配置初始化 Zap Logger。

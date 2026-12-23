@@ -93,7 +93,11 @@ func runReadyCheck(ctx context.Context, check ReadyCheck, logger *zap.Logger) re
 	case nil:
 		result.Error = "未初始化"
 	default:
-		if err := check.Check(ctx); err != nil {
+		err := check.Check(ctx)
+		if err == nil {
+			err = ctx.Err() // 依赖在预算耗尽后才返回成功，也不能接流量。
+		}
+		if err != nil {
 			result.Error = "不可用"
 			if logger != nil {
 				logger.Warn("readiness check failed", zap.String("check", check.Name), zap.Error(err))

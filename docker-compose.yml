@@ -54,6 +54,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     image: studiory-api:local
+    stop_grace_period: 45s  # HTTP 30s + 补偿器 5s + telemetry 5s + 余量
     container_name: app-api
     profiles: ["full"]
     environment:
@@ -111,6 +112,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     image: studiory-api:mysql-local
+    stop_grace_period: 45s
     profiles: ["mysql"]
     environment:
       APP_ENV: development

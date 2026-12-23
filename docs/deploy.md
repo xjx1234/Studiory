@@ -126,7 +126,7 @@ make run
 |--------|----------|------|------|
 | `app.read_header_timeout` | `SERVER_READ_HEADER_TIMEOUT` | `5s` | 防 Slowloris，限制读取请求头 |
 | `app.read_timeout` | `SERVER_READ_TIMEOUT` | `15s` | 限制读取完整请求（含 body） |
-| `app.write_timeout` | `SERVER_WRITE_TIMEOUT` | `30s` | 限制写入响应 |
+| `app.write_timeout` | `SERVER_WRITE_TIMEOUT` | `30s` | 限制写入响应，同时决定 HTTP 停机排空窗口（下限 10s） |
 | `app.idle_timeout` | `SERVER_IDLE_TIMEOUT` | `120s` | keep-alive 空闲连接存活时间 |
 | `app.request_timeout` | `SERVER_REQUEST_TIMEOUT` | `5s` | 单请求 context 超时（DB/Redis 共享），须小于 `write_timeout`；超时统一 503 |
 | `app.send_code_request_timeout` | `SERVER_SEND_CODE_REQUEST_TIMEOUT` | `20s` | 仅 `/api/v1/auth/send-code` 的请求预算（同步外呼短信/邮件网关）；`0`/留空 = 沿用 `app.request_timeout` |
@@ -452,6 +452,8 @@ bash scripts/test_migrations_immutable.sh
 任一失败即 503，但不会中断其他探针——运维能直接看出是哪个依赖挂了。失败原因只回显「不可用/未初始化」，
 底层错误（连接串、内网地址）只写日志，避免从无鉴权的探活端点泄露内部信息。
 
+Redis 的连接建立（含 TLS 握手）与命令读写遵守调用方截止时间。即使已有连接不回包，探针也不必等完默认 3s 的单次读超时。新增探针必须将传入的 context 透传至驱动；处理器会等待所有探针退出，不在后台遗留阻塞的工作。
+
 与 Docker 镜像内置 `HEALTHCHECK`（仅 `/health`）一致；K8s 额外用 `/ready` 做依赖就绪判断，避免数据库未连通时仍接收请求。
 
 推荐参数（已写入 `api-deployment.yaml`，可按集群调整）：
@@ -492,14 +494,13 @@ lifecycle:
       command: ["sh", "-c", "sleep 5"]
 ```
 
-时间线：`preStop`（5s，只 sleep 不处理业务）→ kubelet 发 SIGTERM → 应用内优雅关闭：
-HTTP `Shutdown`（`main.go` 里 shutdown ctx 10s）→ `App.Close` 先等补偿循环退出（≤5s 兜底）
-→ telemetry flush（≤5s）→ 关 DB/Redis。
-`terminationGracePeriodSeconds` 必须覆盖这整条链，否则会在关闭完成前被 kubelet 强杀（SIGKILL），
-所以清单里设为 `30`（5 + 10 + 5 + 5 + 余量）。若调整了 shutdown 超时、补偿等待或 preStop 时长，
-记得同步调整这个值。
+默认时间线：`preStop` 等待摘流 5s（进程仍可能接收请求）→ SIGTERM 关闭监听 → HTTP 在途请求排空（最多 30s）→ 停止补偿循环（最多等 5s）→ 追踪刷新（最多 5s）→ 关闭 DB/Redis。
 
-[SIGTERM 验收](../backend/e2e/shutdown_test.go) 在 Unix 上启动 API 子进程，用 `100 Continue` 确认登录请求已到达，再发送 SIGTERM。监听关闭后才发送请求正文，验证在途登录成功、进程正常退出，且另一个实例仍能使用这次登录创建的会话。该测试不模拟 Kubernetes 的摘流传播时间。
+- HTTP 等待上限为 `max(10s, SERVER_WRITE_TIMEOUT)`，默认 30s，覆盖普通请求 5s 和发码请求 20s。等待上限不是固定延迟；没有在途请求时会提前结束。它不延长请求本身的预算。
+- 超时或 HTTP 排空失败时，强制关闭剩余 HTTP 连接后继续清理。排空失败、补偿器停止超时、追踪刷新或 Redis 关闭失败时，进程记录错误并以状态码 1 退出，不再打印「服务已安全退出」。连接中断不表示已提交的业务操作被回滚。
+- K8s 的 `terminationGracePeriodSeconds` 设为 **50s**（5 + 30 + 5 + 5 + 5s 余量）。Compose 的两个 API 服务无 preStop，`stop_grace_period` 均为 **45s**。自定义写超时或清理时长时要同步调整部署配置，否则进程可能被强杀。
+
+[SIGTERM 验收](../backend/e2e/shutdown_test.go) 在 Unix 上启动 API 子进程，用 `100 Continue` 确认请求已到达。登录用例验证排空后另一实例仍可使用新会话；发码用例在监听关闭后继续等待 11s 才提交正文，验证超过旧 10s 窗口仍可正常响应。测试不模拟 Kubernetes 摘流传播时间。
 
 ### 反亲和（podAntiAffinity）与 PodDisruptionBudget
 

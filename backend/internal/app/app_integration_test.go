@@ -24,6 +24,7 @@ import (
 	"backend/internal/testutil/integration"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -65,6 +66,13 @@ func integrationTestConfig(driver, databaseURL, redisURL string) *config.Config 
 
 type readyResponse struct {
 	Code int `json:"code"`
+	Data struct {
+		Status string `json:"status"`
+		Checks []struct {
+			Name string `json:"name"`
+			OK   bool   `json:"ok"`
+		} `json:"checks"`
+	} `json:"data"`
 }
 
 func doReadyRequest(router *gin.Engine, path string) (*httptest.ResponseRecorder, readyResponse) {
@@ -130,6 +138,28 @@ func testAppStartupChain(t *testing.T, driver, databaseURL string) {
 		}
 	})
 
+	t.Run("silent Redis respects shared readiness deadline and recovers", func(t *testing.T) {
+		// 保留连接且吞掉 PING 的响应；直接断连不会走阻塞读路径。
+		mr.Server().SetPreHook(func(_ *server.Peer, cmd string, _ ...string) bool { return cmd == "PING" })
+		start := time.Now()
+		w, body := doReadyRequest(a.Router, "/ready")
+		elapsed := time.Since(start)
+		mr.Server().SetPreHook(nil)
+		if w.Code != http.StatusServiceUnavailable || body.Code != 50002 || body.Data.Status != "unready" {
+			t.Fatalf("unexpected /ready: %s", w.Body)
+		}
+		checks := body.Data.Checks
+		if len(checks) != 2 || checks[0].Name != driver || !checks[0].OK || checks[1].Name != "Redis" || checks[1].OK {
+			t.Fatalf("wrong readiness details: %+v", checks)
+		}
+		if elapsed > 2500*time.Millisecond {
+			t.Fatalf("/ready exceeded 2s budget + scheduling margin: %s", elapsed)
+		}
+		if w, body := doReadyRequest(a.Router, "/ready"); w.Code != http.StatusOK || body.Code != 0 {
+			t.Fatalf("redis did not recover: %s", w.Body)
+		}
+	})
+
 	t.Run("ready endpoint reports failure when redis is down", func(t *testing.T) {
 		mr.Close()
 
@@ -143,7 +173,9 @@ func testAppStartupChain(t *testing.T, driver, databaseURL string) {
 	t.Run("shutdown releases database and redis connections", func(t *testing.T) {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		a.Shutdown(shutdownCtx)
+		if err := a.Shutdown(shutdownCtx); err != nil {
+			t.Fatal(err)
+		}
 
 		if err := a.SQLDB.PingContext(context.Background()); err == nil {
 			t.Fatal("expected database pool to be closed after Shutdown")

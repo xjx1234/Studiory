@@ -23,6 +23,29 @@ func TestSIGTERMDrainsLogin(t *testing.T) {
 	binary := buildCommand(t, ".")
 	phone, password := uniquePhone(), "ShutdownTest123!"
 	user := registerAndLogin(t, phone, password)
+	result := drainRequest(t, binary, "/api/v1/auth/login", map[string]string{
+		"grant_type": "password", "phone": phone, "password": password,
+	}, 0)
+	var login loginData
+	if err := json.Unmarshal(result.Data, &login); err != nil || login.User.ID != user.User.ID || login.Tokens.AccessToken == "" {
+		t.Fatalf("missing drained login result: %v", err)
+	}
+	w, profile := doJSON(t, http.MethodGet, "/api/v1/user/profile", nil, bearer(login.Tokens.AccessToken)...)
+	if w.Code != http.StatusOK || profile.Code != 0 {
+		t.Fatalf("new session not usable after exit: HTTP %d/%d", w.Code, profile.Code)
+	}
+}
+
+// 模拟发码路由上的慢请求：停机后保持在途超过旧的 10s 窗口，再让 handler 继续。
+// 使用 mock 验证码，不访问外部服务，仍须走实际 Redis 写入与 HTTP 响应。
+func TestSIGTERMDrainsLongSendCode(t *testing.T) {
+	drainRequest(t, buildCommand(t, "."), "/api/v1/auth/send-code", map[string]string{
+		"type": "sms", "target": uniquePhone(),
+	}, 11*time.Second)
+}
+
+func drainRequest(t *testing.T, binary, path string, payload map[string]string, hold time.Duration) apiResponse {
+	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -77,14 +100,14 @@ func TestSIGTERMDrainsLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(12 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(hold + 12*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(map[string]string{"grant_type": "password", "phone": phone, "password": password})
+	body, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintf(conn, "POST /api/v1/auth/login HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n", addr, len(body)); err != nil {
+	if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n", path, addr, len(body)); err != nil {
 		t.Fatal(err)
 	}
 	reader := bufio.NewReader(conn)
@@ -94,7 +117,7 @@ func TestSIGTERMDrainsLogin(t *testing.T) {
 	}
 	_ = interim.Body.Close()
 	if interim.StatusCode != http.StatusContinue {
-		t.Fatalf("login not in flight: %s", interim.Status)
+		t.Fatalf("%s not in flight: %s", path, interim.Status)
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -117,6 +140,13 @@ func TestSIGTERMDrainsLogin(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if hold > 0 {
+		select {
+		case <-exited:
+			t.Fatalf("API exited while %s was in flight: %v", path, exitErr)
+		case <-time.After(hold):
+		}
+	}
 	if _, err := conn.Write(body); err != nil {
 		t.Fatal(err)
 	}
@@ -130,11 +160,7 @@ func TestSIGTERMDrainsLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resp.StatusCode != http.StatusOK || result.Code != 0 {
-		t.Fatalf("login interrupted: HTTP %d/%d", resp.StatusCode, result.Code)
-	}
-	var login loginData
-	if err := json.Unmarshal(result.Data, &login); err != nil || login.User.ID != user.User.ID || login.Tokens.AccessToken == "" {
-		t.Fatalf("missing drained login result: %v", err)
+		t.Fatalf("%s interrupted: HTTP %d/%d", path, resp.StatusCode, result.Code)
 	}
 	select {
 	case <-exited:
@@ -147,8 +173,5 @@ func TestSIGTERMDrainsLogin(t *testing.T) {
 	if bytes.Contains(logs.Bytes(), []byte("shutdown failed")) || bytes.Contains(logs.Bytes(), []byte("did not stop in time")) {
 		t.Fatal("shutdown used a timeout fallback")
 	}
-	w, profile := doJSON(t, http.MethodGet, "/api/v1/user/profile", nil, bearer(login.Tokens.AccessToken)...)
-	if w.Code != http.StatusOK || profile.Code != 0 {
-		t.Fatalf("new session not usable after exit: HTTP %d/%d", w.Code, profile.Code)
-	}
+	return result
 }

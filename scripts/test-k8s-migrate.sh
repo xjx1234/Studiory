@@ -37,6 +37,13 @@ for component in api migrate; do
         .capabilities.drop == ["ALL"])' "$work/$component.json" >/dev/null
 done
 
+# 默认排空窗口需要覆盖 5s preStop、30s HTTP、补偿器及追踪各 5s，再留 5s 余量。
+jq -e '.spec.template.spec | .terminationGracePeriodSeconds >= 50 and
+  (.containers[] | select(.name == "api") | .readinessProbe.timeoutSeconds > 2)' "$work/api.json" >/dev/null || {
+  echo 'API 的停机宽限期或就绪探针超时未覆盖应用默认预算' >&2
+  exit 1
+}
+
 # 用测试值演练首次轮换，避免示例误删 default 或提前改用新密钥签发。
 sed -E 's/^  # (JWT_(ACTIVE_KID|KEYS):)/  \1/; s/<原密钥>/old-test-key-material-for-ci-only/g; s/<新密钥>/new-test-key-material-for-ci-only/g' deploy/k8s/secret.example.yaml |
   render - > "$work/secret.json"

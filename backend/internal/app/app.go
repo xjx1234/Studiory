@@ -463,20 +463,30 @@ func buildOAuthVerifier(cfg *config.Config, logger *zap.Logger, tel *telemetry.T
 	return oauth.NewRouter(logger, cfg.OAuthDevMode, providers...)
 }
 
-// Shutdown 优雅关闭：先停 HTTP Server，再刷出追踪、关闭数据库与缓存。
-func (a *App) Shutdown(ctx context.Context) {
+// Shutdown 先等待在途请求完成。ctx 只限制 HTTP 排空，超时后主动断开剩余连接，
+// 再按独立预算清理后台任务与资源。调用方必须区分正常退出和强制收尾。
+func (a *App) Shutdown(ctx context.Context) error {
+	var drainErr error
 	if a.Server != nil {
 		if err := a.Server.Shutdown(ctx); err != nil {
-			a.Logger.Warn("HTTP server shutdown failed", zap.Error(err))
+			if a.Logger != nil {
+				a.Logger.Warn("HTTP server shutdown failed; forcing connections closed", zap.Error(err))
+			}
+			drainErr = errors.Join(fmt.Errorf("drain HTTP: %w", err), a.Server.Close())
 		}
 	}
-	a.Close()
+	return errors.Join(drainErr, a.closeResources())
 }
 
 // Close 关闭基础资源（PG、Redis）。
 // 数据库句柄由 Storage 持有并关闭（PG/MySQL 的 Store 都拥有句柄）；
 // nil 判断只兜底零值 App，不承担异常装配下的句柄清理。
 func (a *App) Close() {
+	_ = a.closeResources()
+}
+
+func (a *App) closeResources() error {
+	var closeErr error
 	// 先停后台补偿循环：它持有 DB/Redis 句柄，必须在关闭连接前退出。
 	if a.cancelReconcile != nil {
 		a.cancelReconcile()
@@ -489,6 +499,7 @@ func (a *App) Close() {
 		select {
 		case <-a.reconcileDone:
 		case <-time.After(compensatorShutdownWait):
+			closeErr = errors.New("session revocation compensator did not stop in time")
 			if a.Logger != nil {
 				a.Logger.Warn("session revocation compensator did not stop in time, closing DB/Redis anyway")
 			}
@@ -498,8 +509,11 @@ func (a *App) Close() {
 	// 先刷出在途 span：追踪导出依赖 batch goroutine，必须在进程退出前收尾（幂等）。
 	if a.Telemetry != nil {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := a.Telemetry.Shutdown(flushCtx); err != nil && a.Logger != nil {
-			a.Logger.Warn("telemetry shutdown failed", zap.Error(err))
+		if err := a.Telemetry.Shutdown(flushCtx); err != nil {
+			closeErr = errors.Join(closeErr, fmt.Errorf("flush telemetry: %w", err))
+			if a.Logger != nil {
+				a.Logger.Warn("telemetry shutdown failed", zap.Error(err))
+			}
 		}
 		cancel()
 	}
@@ -507,6 +521,9 @@ func (a *App) Close() {
 		a.Store.Close()
 	}
 	if a.Redis != nil {
-		_ = a.Redis.Close()
+		if err := a.Redis.Close(); err != nil {
+			closeErr = errors.Join(closeErr, fmt.Errorf("close Redis: %w", err))
+		}
 	}
+	return closeErr
 }

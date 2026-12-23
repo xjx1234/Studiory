@@ -65,7 +65,9 @@ func TestApp_Shutdown_NilServerStillClosesResources(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 
 	a := &App{Logger: zap.NewNop(), Redis: rdb}
-	a.Shutdown(context.Background())
+	if err := a.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := rdb.Ping(context.Background()).Err(); err == nil {
 		t.Fatal("expected redis client to be closed after Shutdown")
@@ -88,7 +90,9 @@ func TestApp_Shutdown_StopsServerAndClosesRedis(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	a.Shutdown(ctx)
+	if err := a.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	// Serve() 必须以 http.ErrServerClosed 返回，这是 Server 已真正停止监听的权威信号
 	// （直接探测端口是否可连接在时序上不稳定，容易产生偶发误报）。
@@ -113,12 +117,12 @@ func TestApp_Shutdown_StopsServerAndClosesRedis(t *testing.T) {
 // 不能因为 Server.Shutdown 出错而“卡住”资源不释放。
 func TestApp_Shutdown_LogsWarningButStillClosesResourcesOnTimeout(t *testing.T) {
 	reqStarted := make(chan struct{})
-	unblock := make(chan struct{})
+	canceled := make(chan struct{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		close(reqStarted)
-		<-unblock
-		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+		close(canceled)
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -127,7 +131,7 @@ func TestApp_Shutdown_LogsWarningButStillClosesResourcesOnTimeout(t *testing.T) 
 	}
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(ln) }()
-	defer close(unblock) // 保证测试结束时处理函数一定会退出，Serve 才能正常收尾
+	defer func() { _ = server.Close() }()
 
 	go func() {
 		resp, err := http.Get("http://" + ln.Addr().String() + "/")
@@ -147,11 +151,16 @@ func TestApp_Shutdown_LogsWarningButStillClosesResourcesOnTimeout(t *testing.T) 
 
 	// 传入一个已经过期的 ctx：由于还有一个 active 连接未结束，
 	// Server.Shutdown 会在 ctx.Done() 触发时返回 context.DeadlineExceeded。
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	shutdownCtx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	time.Sleep(5 * time.Millisecond)
-
-	a.Shutdown(shutdownCtx)
+	if err := a.Shutdown(shutdownCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown = %v, want deadline exceeded", err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("forced close did not cancel active request")
+	}
 
 	if logs.Len() == 0 {
 		t.Fatal("expected a warning log when Server.Shutdown times out")
