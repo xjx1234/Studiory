@@ -15,11 +15,15 @@ import (
 )
 
 const (
-	bunModule      = "github.com/uptrace/bun"
-	bunMigratePkg  = bunModule + "/migrate"
-	backendRepoPkg = "backend/internal/repo"
+	bunModule     = "github.com/uptrace/bun"
+	bunMigratePkg = bunModule + "/migrate"
+)
+
+// 按编译时的真实包路径校验分层，改名工具无需替换测试中的字符串。
+var (
+	backendRepoPkg = reflect.TypeFor[Storage]().PkgPath()
 	factoryPkg     = backendRepoPkg + "/factory"
-	infraStorePkg  = "backend/internal/store"
+	infraStorePkg  = strings.TrimSuffix(backendRepoPkg, "/repo") + "/store"
 )
 
 // TestImportLayering 固化 Step 1 的依赖约束：

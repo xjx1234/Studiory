@@ -36,7 +36,19 @@ unset MAKEFLAGS MFLAGS MAKEOVERRIDES GOWORK MIGRATIONS_DIR
 module=$(awk '/^module / {print $2}' backend/go.mod)
 if [[ $module == backend ]]; then
   module=github.com/acme/myapp
+  # 普通路径与 import 即使字面值相同，也只有 import 应被改名。
+  cat > backend/rename_probe_test.go <<'GO'
+//go:build integration
+
+package main
+
+import _ "backend/migrations"
+
+const migrationDir = "backend/migrations"
+GO
   make rename MODULE="$module"
+  grep -Fxq "import _ \"$module/migrations\"" backend/rename_probe_test.go
+  grep -Fxq 'const migrationDir = "backend/migrations"' backend/rename_probe_test.go
   make rename MODULE="$module" # 重跑相同命令不应再次改写路径
   if make rename MODULE=example.com/unexpected > "$work/rename.log" 2>&1; then
     echo '意外允许重复改名' >&2; exit 1

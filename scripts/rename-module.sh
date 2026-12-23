@@ -11,8 +11,7 @@
 #
 # 会修改：
 #   - backend/go.mod                 module 声明（用 `go mod edit`）
-#   - backend/**/*.go                import 路径中的 backend/internal、
-#                                    backend/pkg、backend/locales、backend/cmd、backend/migrations
+#   - backend/**/*.go                所有构建标签下的本模块 import；不改磁盘路径和普通字符串
 #   - Makefile、backend/Dockerfile   -ldflags 里硬编码的 backend/internal/buildinfo
 #   - backend/.golangci.yml          depguard 的项目包路径
 #
@@ -63,19 +62,12 @@ sed_inplace() {
 
 echo "→ module: \"$OLD_MODULE\" → \"$NEW_MODULE\""
 
-echo "→ 更新 backend/go.mod"
-( cd "$BACKEND_DIR" && go mod edit -module "$NEW_MODULE" )
-
-echo "→ 更新 .go 文件里的 import 路径"
-while IFS= read -r -d '' file; do
-  sed_inplace \
-    -e "s#\"${OLD_MODULE}/internal#\"${NEW_MODULE}/internal#g" \
-    -e "s#\"${OLD_MODULE}/pkg#\"${NEW_MODULE}/pkg#g" \
-    -e "s#\"${OLD_MODULE}/locales#\"${NEW_MODULE}/locales#g" \
-    -e "s#\"${OLD_MODULE}/cmd#\"${NEW_MODULE}/cmd#g" \
-    -e "s#\"${OLD_MODULE}/migrations#\"${NEW_MODULE}/migrations#g" \
-    "$file"
-done < <(find "$BACKEND_DIR" -name vendor -prune -o -type f -name '*.go' -print0)
+echo "→ 更新 Go import 与 backend/go.mod"
+(
+  cd "$BACKEND_DIR"
+  go run "$ROOT_DIR/scripts/rename-imports.go" "$OLD_MODULE" "$NEW_MODULE"
+  go mod edit -module "$NEW_MODULE"
+)
 
 echo "→ 更新 Makefile / Dockerfile 里的 -ldflags 包路径"
 sed_inplace -e "s#${OLD_MODULE}/internal/buildinfo#${NEW_MODULE}/internal/buildinfo#g" \

@@ -20,6 +20,7 @@ on:
       - 'backend/.golangci.yml'
       - 'backend/internal/scaffold/**'
       - 'scripts/rename-module.sh'
+      - 'scripts/rename-imports.go'
       - 'scripts/new-module.sh'
       - 'scripts/new_module.py'
       - 'scripts/scaffold-smoke.sh'
@@ -44,6 +45,7 @@ on:
       - 'backend/.golangci.yml'
       - 'backend/internal/scaffold/**'
       - 'scripts/rename-module.sh'
+      - 'scripts/rename-imports.go'
       - 'scripts/new-module.sh'
       - 'scripts/new_module.py'
       - 'scripts/scaffold-smoke.sh'
@@ -123,7 +125,7 @@ jobs:
             'SELECT NOT dirty FROM schema_migrations')
           test "$clean" = t
       - name: Verify rename, registration, generated module and CRUD
-        run: make scaffold-smoke
+        run: bash .github/scripts/run-and-annotate.sh scaffold-smoke make scaffold-smoke
       - name: Run short correctness check or manual full baseline
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
