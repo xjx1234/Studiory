@@ -12,8 +12,9 @@
 # 会修改：
 #   - backend/go.mod                 module 声明（用 `go mod edit`）
 #   - backend/**/*.go                import 路径中的 backend/internal、
-#                                    backend/pkg、backend/locales、backend/cmd
+#                                    backend/pkg、backend/locales、backend/cmd、backend/migrations
 #   - Makefile、backend/Dockerfile   -ldflags 里硬编码的 backend/internal/buildinfo
+#   - backend/.golangci.yml          depguard 的项目包路径
 #
 # 不会修改：
 #   - backend/ 目录名本身（module 名和目录名是两件事，无需重命名目录）
@@ -36,9 +37,14 @@ fi
 
 NEW_MODULE="$1"
 
-if [[ "$NEW_MODULE" == "$OLD_MODULE" ]]; then
-  echo "新模块名与当前模块名相同（\"$OLD_MODULE\"），无需改动。"
+current=$(cd "$BACKEND_DIR" && go list -m -f '{{.Path}}')
+if [[ "$NEW_MODULE" == "$current" ]]; then
+  echo "新模块名与当前模块名相同（\"$current\"），无需改动。"
   exit 0
+fi
+if [[ "$current" != "$OLD_MODULE" ]]; then
+  echo "错误：当前 module 已是 $current；本脚本仅用于首次从 $OLD_MODULE 改名。" >&2
+  exit 1
 fi
 
 if ! [[ "$NEW_MODULE" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
@@ -67,15 +73,17 @@ while IFS= read -r -d '' file; do
     -e "s#\"${OLD_MODULE}/pkg#\"${NEW_MODULE}/pkg#g" \
     -e "s#\"${OLD_MODULE}/locales#\"${NEW_MODULE}/locales#g" \
     -e "s#\"${OLD_MODULE}/cmd#\"${NEW_MODULE}/cmd#g" \
+    -e "s#\"${OLD_MODULE}/migrations#\"${NEW_MODULE}/migrations#g" \
     "$file"
-done < <(find "$BACKEND_DIR" -name '*.go' -print0)
+done < <(find "$BACKEND_DIR" -name vendor -prune -o -type f -name '*.go' -print0)
 
 echo "→ 更新 Makefile / Dockerfile 里的 -ldflags 包路径"
 sed_inplace -e "s#${OLD_MODULE}/internal/buildinfo#${NEW_MODULE}/internal/buildinfo#g" \
   "$ROOT_DIR/Makefile" "$BACKEND_DIR/Dockerfile"
+sed_inplace -e "s#\"${OLD_MODULE}/pkg/#\"${NEW_MODULE}/pkg/#g" "$BACKEND_DIR/.golangci.yml"
 
-echo "→ 编译自检（go build ./...）"
-if ( cd "$BACKEND_DIR" && go build ./... ); then
+echo "→ 编译自检（含 integration 测试依赖，不启动容器）"
+if ( cd "$BACKEND_DIR" && go build ./... && go list -deps -test -tags=integration ./... >/dev/null ); then
   echo "✓ 重命名完成，编译通过。"
 else
   echo "✗ 编译失败，请检查上面的报错（也可以 git diff 查看改动范围后手动修复）。" >&2

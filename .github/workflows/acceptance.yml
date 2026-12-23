@@ -15,6 +15,14 @@ on:
       - 'scripts/k8s-*.sh'
       - 'scripts/kind-smoke.sh'
       - 'scripts/perf-baseline.sh'
+      - 'docker-compose.yml'
+      - 'backend/.env.example'
+      - 'backend/.golangci.yml'
+      - 'backend/internal/scaffold/**'
+      - 'scripts/rename-module.sh'
+      - 'scripts/new-module.sh'
+      - 'scripts/new_module.py'
+      - 'scripts/scaffold-smoke.sh'
       - 'tests/k8s/**'
       - 'tests/performance/**'
       - '.github/workflows/acceptance.yml'
@@ -31,6 +39,14 @@ on:
       - 'scripts/k8s-*.sh'
       - 'scripts/kind-smoke.sh'
       - 'scripts/perf-baseline.sh'
+      - 'docker-compose.yml'
+      - 'backend/.env.example'
+      - 'backend/.golangci.yml'
+      - 'backend/internal/scaffold/**'
+      - 'scripts/rename-module.sh'
+      - 'scripts/new-module.sh'
+      - 'scripts/new_module.py'
+      - 'scripts/scaffold-smoke.sh'
       - 'tests/k8s/**'
       - 'tests/performance/**'
       - '.github/workflows/acceptance.yml'
@@ -64,7 +80,7 @@ jobs:
           make kind-smoke
 
   performance:
-    name: k6 isolated PostgreSQL baseline
+    name: New project onboarding and k6 baseline
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -97,6 +113,17 @@ jobs:
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
           go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.17.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Verify make setup with Compose on a fresh runner
+        env:
+          COMPOSE_PROJECT_NAME: onboarding
+        run: |
+          trap 'docker compose down --volumes' EXIT
+          make setup
+          clean=$(docker compose exec -T postgres psql -U postgres -d app -Atc \
+            'SELECT NOT dirty FROM schema_migrations')
+          test "$clean" = t
+      - name: Verify rename, registration, generated module and CRUD
+        run: make scaffold-smoke
       - name: Run short correctness check or manual full baseline
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then

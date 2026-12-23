@@ -8,14 +8,16 @@ MIGRATIONS_DIR := $(BACKEND_DIR)/migrations/mysql
 MIGRATE_DATABASE_URL := mysql://root:password@tcp(localhost:3306)/app?multiStatements=true
 endif
 VERSION ?= dev
+API_OUT ?= /tmp/app-api
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X backend/internal/buildinfo.Version=$(VERSION) -X backend/internal/buildinfo.Commit=$(COMMIT) -X backend/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
-.PHONY: help setup up down logs run build test cover test-integration test-e2e kind-smoke perf-baseline lint vuln docs-check openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
+.PHONY: help init-env setup up down logs run build test cover test-integration test-e2e scaffold-smoke kind-smoke perf-baseline lint vuln docs-check openapi-check migrate-up migrate-down schema-drift schema-gen compose-up compose-down fmt tidy seed rename new-module
 
 help:
 	@echo "Available targets:"
+	@echo "  make init-env      Create backend/.env if missing (no Docker required)"
 	@echo "  make setup         一键初始化本地开发环境（复制 .env + 起依赖 + 迁移）"
 	@echo "  make up            Start full stack (API + PostgreSQL + Redis + auto migrate)"
 	@echo "  make down          Stop full stack"
@@ -35,6 +37,7 @@ help:
 	@echo "  make cover         Run tests with coverage summary"
 	@echo "  make test-integration  Run repo/app integration tests (needs Docker)"
 	@echo "  make test-e2e          Run HTTP E2E tests (needs Docker)"
+	@echo "  make scaffold-smoke    Verify new project onboarding with isolated PostgreSQL and Redis"
 	@echo "  make kind-smoke        Verify two releases and failure handling in a disposable kind cluster"
 	@echo "  make perf-baseline     Run k6 against isolated local PostgreSQL and Redis (docs/performance.md)"
 	@echo "  make lint          Run golangci-lint (install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest)"
@@ -44,17 +47,17 @@ help:
 	@echo "  make rename MODULE=<path>  Rename Go module from 'backend' to <path> (new project bootstrap)"
 	@echo "  make new-module NAME=order  Generate a new vertical module (migration/schema/repo/service/http/OpenAPI/tests)"
 
-# 一键初始化本地开发环境：复制 .env → 起依赖 → 迁移
-setup:
+init-env:
 	@if [ ! -f $(BACKEND_DIR)/.env ]; then \
-		cp $(BACKEND_DIR)/.env.example $(BACKEND_DIR)/.env; \
+		cp $(BACKEND_DIR)/.env.example $(BACKEND_DIR)/.env || exit 1; \
 		echo "✅ 已创建 $(BACKEND_DIR)/.env，请按需修改 DATABASE_URL / REDIS_URL / JWT_SECRET"; \
 	else \
 		echo "ℹ️  $(BACKEND_DIR)/.env 已存在，跳过复制"; \
 	fi
+
+# 顺序执行，依赖健康检查通过后再迁移。
+setup: init-env
 	$(MAKE) compose-up
-	@echo "⏳ 等待 PostgreSQL 就绪..."
-	@sleep 3
 	$(MAKE) migrate-up
 	@echo "✅ 初始化完成，运行 'make run' 启动后端"
 
@@ -69,7 +72,7 @@ logs:
 	docker compose logs -f api
 
 compose-up:
-	docker compose up -d postgres redis
+	docker compose up -d --wait postgres redis
 
 compose-down:
 	docker compose down
@@ -100,7 +103,7 @@ run:
 	cd $(BACKEND_DIR) && go run .
 
 build:
-	cd $(BACKEND_DIR) && go build -trimpath -ldflags "$(LDFLAGS)" -o /tmp/app-api .
+	cd $(BACKEND_DIR) && go build -trimpath -ldflags "$(LDFLAGS)" -o "$(API_OUT)" .
 
 test:
 	cd $(BACKEND_DIR) && go test ./...
@@ -113,6 +116,9 @@ test-integration:
 
 test-e2e:
 	cd $(BACKEND_DIR) && go test -tags=integration -count=1 ./e2e/...
+
+scaffold-smoke:
+	bash scripts/scaffold-smoke.sh
 
 kind-smoke:
 	bash scripts/kind-smoke.sh
@@ -146,7 +152,7 @@ rename:
 		echo "用法: make rename MODULE=github.com/acme/myapp"; \
 		exit 1; \
 	fi
-	@bash scripts/rename-module.sh $(MODULE)
+	@bash scripts/rename-module.sh "$(MODULE)"
 
 # 新业务模块脚手架：生成 migration/声明式 schema/repo/bunstore/service/http/OpenAPI
 # 契约与单测/集成/E2E 测试，并自动接线到 app、测试装配与 conformance 套件。

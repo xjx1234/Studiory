@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-// TestNewModuleScaffold 在仓库的临时副本上真实执行 `make new-module NAME=order`：
+// TestNewModuleScaffold 在仓库的临时副本上使用专用模块名，避免与 README 示例 order 冲突：
 // 验证脚本能生成完整竖切片并自检通过（gofmt/build/go test/vet），
 // 同时验证非法名称与重复生成会响亮失败且不改动任何文件。
 func TestNewModuleScaffold(t *testing.T) {
@@ -84,24 +84,24 @@ func TestNewModuleScaffold(t *testing.T) {
 		})
 	}
 
-	out, err := runMake(t, "new-module", "NAME=order")
+	out, err := runMake(t, "new-module", "NAME=scaffoldprobe")
 	if err != nil {
-		t.Fatalf("make new-module NAME=order failed: %v\n%s", err, out)
+		t.Fatalf("make new-module NAME=scaffoldprobe failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "OK: 模块 order 已生成并通过自检") {
+	if !strings.Contains(out, "OK: 模块 scaffoldprobe 已生成并通过自检") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 
 	backend := filepath.Join(dst, "backend")
 	for _, rel := range []string{
-		"internal/repo/order_repo.go",
-		"internal/repo/bunstore/order_repo.go",
-		"internal/service/order/service.go",
-		"internal/service/order/service_test.go",
-		"internal/http/user_order.go",
-		"internal/http/user_order_test.go",
-		"internal/repo/conformance/orders.go",
-		"e2e/order_test.go",
+		"internal/repo/scaffoldprobe_repo.go",
+		"internal/repo/bunstore/scaffoldprobe_repo.go",
+		"internal/service/scaffoldprobe/service.go",
+		"internal/service/scaffoldprobe/service_test.go",
+		"internal/http/user_scaffoldprobe.go",
+		"internal/http/user_scaffoldprobe_test.go",
+		"internal/repo/conformance/scaffoldprobes.go",
+		"e2e/scaffoldprobe_test.go",
 	} {
 		if _, err := os.Stat(filepath.Join(backend, rel)); err != nil {
 			t.Errorf("expected generated file %s: %v", rel, err)
@@ -111,12 +111,12 @@ func TestNewModuleScaffold(t *testing.T) {
 	// 迁移序号由现有最大前缀推导，这里按模式匹配，避免在测试里硬编码下一个序号。
 	for _, dir := range []string{"migrations", filepath.Join("migrations", "mysql")} {
 		for _, suffix := range []string{".up.sql", ".down.sql"} {
-			matches, err := filepath.Glob(filepath.Join(backend, dir, "[0-9][0-9][0-9][0-9][0-9][0-9]_orders"+suffix))
+			matches, err := filepath.Glob(filepath.Join(backend, dir, "[0-9][0-9][0-9][0-9][0-9][0-9]_scaffoldprobes"+suffix))
 			if err != nil {
 				t.Fatalf("glob %s: %v", dir, err)
 			}
 			if len(matches) != 1 {
-				t.Errorf("%s: expected exactly 1 orders%s migration, got %v", dir, suffix, matches)
+				t.Errorf("%s: expected exactly 1 scaffoldprobes%s migration, got %v", dir, suffix, matches)
 			}
 		}
 	}
@@ -127,9 +127,9 @@ func TestNewModuleScaffold(t *testing.T) {
 	}
 	openapi := string(openapiBytes)
 	for _, want := range []string{
-		"    OrderItem:",
-		"  /api/v1/user/orders:",
-		"  /api/v1/user/orders/{id}:",
+		"    ScaffoldprobeItem:",
+		"  /api/v1/user/scaffoldprobes:",
+		"  /api/v1/user/scaffoldprobes/{id}:",
 	} {
 		if !strings.Contains(openapi, want) {
 			t.Errorf("openapi.yaml missing %q", want)
@@ -140,21 +140,21 @@ func TestNewModuleScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read store.go: %v", err)
 	}
-	if !strings.Contains(string(storeGo), "Orders() OrderRepo") {
-		t.Error("repo.Storage missing Orders() OrderRepo")
+	if !strings.Contains(string(storeGo), "Scaffoldprobes() ScaffoldprobeRepo") {
+		t.Error("repo.Storage missing Scaffoldprobes() ScaffoldprobeRepo")
 	}
 	moduleGo, err := os.ReadFile(filepath.Join(backend, "internal", "http", "module.go"))
 	if err != nil {
 		t.Fatalf("read module.go: %v", err)
 	}
-	if !strings.Contains(string(moduleGo), "type OrderModule struct") {
-		t.Error("module.go missing OrderModule")
+	if !strings.Contains(string(moduleGo), "type ScaffoldprobeModule struct") {
+		t.Error("module.go missing ScaffoldprobeModule")
 	}
 
 	afterFirst := snapshotTree(t, dst)
 
 	// 同一名称再次生成必须在预检阶段失败，且不产生任何文件改动。
-	out, err = runMake(t, "new-module", "NAME=order")
+	out, err = runMake(t, "new-module", "NAME=scaffoldprobe")
 	if err == nil {
 		t.Fatalf("second generation should fail, got success:\n%s", out)
 	}

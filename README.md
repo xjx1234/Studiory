@@ -45,11 +45,12 @@
 | 工具 | 版本 | 用途 | 安装 |
 |------|------|------|------|
 | Go | 1.26+ | 编译/测试 | [go.dev/dl](https://go.dev/dl/) |
-| Docker | 20.10+ | 起 PG/Redis、全栈体验 | [docker.com](https://www.docker.com/) |
+| Docker | 20.10+，含 Compose v2（支持 `up --wait`） | 起 PG/Redis、全栈体验 | [docker.com](https://www.docker.com/) |
+| Python | 3.9+ | `make new-module`、`make test`、文档检查 | 使用 `python3` |
 | golang-migrate | 4.17+ | 数据库迁移 | `go install -tags 'postgres mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.17.0` |
 | golangci-lint | 2.15+ | 代码检查 | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest` |
 
-> 仅 `make up`（Docker 全栈）时不需要本地安装 Go/migrate；本地开发（`make run`）需要全部安装。
+> 在仓库根目录运行以下命令，需要 Make 和 Bash。`make up` 不需要本机 Go/migrate；`make setup` 需要 Docker Compose 和 migrate，`make run` 需要 Go。使用已有 PostgreSQL 和 Redis 可跳过 Docker。
 > Go 版本说明：`golang.org/x/net ≥ v0.60.0`（HTTP/2 漏洞修复版）要求 go.mod 声明 `go 1.26.0`，
 > 精确补丁版本由 `backend/go.mod` 的 `toolchain` 行钉扎并与 CI 对齐（以该行为准）；golangci-lint 也必须是随 go1.26 构建的 2.15+，
 > 旧版会直接拒绝分析 1.26 模块。
@@ -58,6 +59,8 @@
 > （或升级到 Go 1.26+）即可恢复。
 
 ## 快速开始
+
+复制为新项目时，先在副本根目录运行 `make rename MODULE=github.com/acme/myapp`（替换成自己的 Go module 路径）。仅体验脚手架可跳过改名。
 
 ### 方式一：Docker 一键全栈（推荐快速体验）
 
@@ -85,11 +88,11 @@ make run
 或手动分步执行：
 
 ```bash
-# 1. 配置（config.Load 会自动加载 backend/.env）
-cp backend/.env.example backend/.env
+# 1. 初始化 backend/.env（已有文件不会被覆盖）
+make init-env
 # 编辑 DATABASE_URL、REDIS_URL、JWT_SECRET
 
-# 2. 启动本地依赖（仅 PostgreSQL + Redis）
+# 2. 启动并等待 PostgreSQL + Redis 就绪（已有依赖则跳过）
 make compose-up
 
 # 3. 数据库迁移（需本地安装 golang-migrate CLI）
@@ -99,26 +102,35 @@ make migrate-up
 make run
 ```
 
+`make migrate-up` 不读取 `backend/.env`。默认连接 Compose 的本地开发库；自备 PostgreSQL 时，请把同一连接串写到 `backend/.env` 的 `DATABASE_URL`，并在迁移时显式传入 `make migrate-up MIGRATE_DATABASE_URL="$DATABASE_URL"`（先在终端设置该变量）。MySQL 的应用和迁移连接串格式不同，见 [MySQL 部署](docs/deploy.md#mysql-部署db_drivermysql)。
+
 ### 首次启动验证
+
+另开终端执行。新库必须先注册，验证码登录不会自动创建账号。以下示例仅供本机开发；相同号码已经按示例注册过时，直接从第 4 步登录。
 
 ```bash
 # 1. 健康检查
 curl http://localhost:8080/health
 # {"code":0,"message":"ok","data":{"status":"ok","service":"api","version":"unknown","commit":"unknown","build_time":"unknown"}}
 # 三个构建信息由 -ldflags 注入，未注入时均为 unknown（本地开发正常）
+curl http://localhost:8080/ready
 
-# 2. 发送验证码（开发环境固定返回 123456）
+# 2. 请求验证码（开发环境默认使用固定码 123456）
 curl -X POST http://localhost:8080/api/v1/auth/send-code \
   -H "Content-Type: application/json" \
   -d '{"type":"sms","target":"13800138000"}'
 
-# 3. 验证码登录
+# 3. 用验证码注册，设置本地测试密码
+curl -X POST http://localhost:8080/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"grant_type":"password","phone":"13800138000","code":"123456","password":"DemoPass123"}'
+
+# 4. 密码登录
 curl -X POST http://localhost:8080/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"grant_type":"sms_code","phone":"13800138000","code":"123456"}'
-# 返回 access_token + refresh_token
+  -d '{"grant_type":"password","phone":"13800138000","password":"DemoPass123"}'
 
-# 4. 用 access_token 访问受保护接口
+# 5. 将登录响应中的 data.tokens.access_token 替换到下方
 curl http://localhost:8080/api/v1/user/profile \
   -H "Authorization: Bearer <access_token>"
 ```
@@ -202,12 +214,19 @@ MySQL 已知限制：
 
 ## 新项目 checklist
 
-1. 改 module 名与 import 路径：`make rename MODULE=github.com/acme/myapp`（自动改 `go.mod` + 全部 import 路径 + `-ldflags` 包路径，跑完会自检编译）。
-2. 改 `config/base.yaml`、`backend/.env` 中的库名、JWT 密钥。
+1. 从默认 `backend` 模块首次改名：`make rename MODULE=github.com/acme/myapp`。同步 Go import、构建参数和 lint 规则，并检查 integration 测试依赖。目录名仍为 `backend`。
+2. `make init-env` 后在 `backend/.env` 设置开发库、Redis 和 JWT 密钥；共享的非敏感默认值在 `backend/config/base.yaml`。
 3. 改 `REDIS_KEY_PREFIX`、`CORS_ALLOW_ORIGINS`，避免多项目互相影响。
 4. 按需调整 `users.role` 枚举（migration）。
-5. 按 [docs/architecture.md](docs/architecture.md) 增加 migration → repo → service → http。
+5. 停止旧 API，运行 `make new-module NAME=order`，然后 `make migrate-up`、`make test`、`make run`。使用登录令牌向 `/api/v1/user/orders` 发送 `POST {"title":"first"}`，再 GET 同一路径确认写入。详见[新增业务模块](docs/architecture.md#新增业务模块标准步骤)。
 6. 评估示例 Todo 模块：保留作参考，或按 [docs/examples/todo-module.md](docs/examples/todo-module.md) 删除。
+7. 复用原仓库的 `Migrations` CI 时，保留提交历史及 `migrations-baseline-*` 标签。仅复制源码不会带上历史升级基线，首次推送前请核对[迁移不可变闸门](docs/deploy.md#迁移不可变闸门github-侧)。
+
+### 新项目验收
+
+`make scaffold-smoke` 在临时目录复制 Git 已跟踪文件的工作区内容，验证改名、`.env` 初始化、空库迁移、发码注册、登录和资料查询，再生成 `order`、运行全量单测、增量迁移、重启并用原令牌验证 CRUD。不会在当前项目生成业务代码。已改名项目跳过改名，已有 `order` 模块时改用 `samplepurchase`。
+
+以非 root 用户运行，需要 Go、Make、Bash、Git、tar、Python 3、curl、jq、支持 PostgreSQL 的 migrate，以及 PATH 中的 `initdb`、`pg_ctl`、`redis-server`。不需要 Docker；数据库与 Redis 仅使用临时 Unix 套接字，API 只监听本机回环地址，退出时清理。脚本见 [scaffold-smoke.sh](scripts/scaffold-smoke.sh)。
 
 ## License
 

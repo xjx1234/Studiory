@@ -68,18 +68,20 @@ make down
 只用 Docker 起依赖，API 在本地用 Go 运行，便于热改与调试：
 
 ```bash
-# 1. 启动 PostgreSQL + Redis
+# 1. 创建 backend/.env（不会覆盖已有配置）
+make init-env
+
+# 2. 启动并等待 PostgreSQL + Redis 就绪（需要支持 up --wait 的 Compose v2）
 make compose-up
 
-# 2. 执行数据库迁移（需本地安装 golang-migrate CLI）
+# 3. 执行数据库迁移（需本地安装 golang-migrate CLI）
 make migrate-up
-
-# 3. 准备配置
-cp backend/.env.example backend/.env   # 按需修改
 
 # 4. 运行 API
 make run
 ```
+
+默认 Compose 开发库可直接用 `make setup` 合并前三步。自备数据库时跳过第二步；迁移命令不读取 `backend/.env`，请显式传入与应用匹配的 `MIGRATE_DATABASE_URL`。见[快速开始](../README.md#快速开始)。
 
 ## 三、生产部署要点
 
