@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// checkOwnedCursor 由示例和生成模块共用：调用方已为新用户创建一条记录。
-func checkOwnedCursor(t *testing.T, path, token, existingID string) {
+// CheckOwnedCursor 由示例和生成模块共用：调用方已为新用户创建一条记录。
+func CheckOwnedCursor(t *testing.T, path, token, existingID string) {
 	t.Helper()
 	w, body := doJSON(t, http.MethodPost, path, map[string]any{"title": "cursor probe"}, bearer(token)...)
 	var created struct {

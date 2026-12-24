@@ -2,8 +2,10 @@
 # 与 compose、升级回放使用同一版本。仅复制 SQL，两个方言各自维护版本序列。
 FROM migrate/migrate:v4.17.0
 
+ARG VERSION=dev
 ARG COMMIT=unknown
-LABEL org.opencontainers.image.revision=$COMMIT
+LABEL org.opencontainers.image.version=$VERSION \
+      org.opencontainers.image.revision=$COMMIT
 
 # COPY --chmod=0444 可能同时作用于新建的目标目录，导致非 root 无法进入目录。
 # 复制后分别设置目录和文件权限：目录允许遍历，SQL 只读。

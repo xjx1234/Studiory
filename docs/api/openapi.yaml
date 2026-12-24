@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Go API Scaffold
-  version: 0.1.0
+  version: 1.0.0
   description: 本仓库提供的通用 Go API 脚手架（认证/用户资料/示例 Todo 模块）。
 servers:
   - url: http://localhost:8080

@@ -18,7 +18,8 @@ type ownedListRepo[T any] interface {
 	ListByUserIDPaginated(context.Context, uuid.UUID, int32, int32) ([]T, error)
 }
 
-func checkOwnedListSQL[T any](t *testing.T, s *Store, r *recorder, items ownedListRepo[T]) {
+// CheckOwnedListSQL 是生成模块使用的测试入口。仅在 _test.go 导出，移除所有示例后仍可复用。
+func CheckOwnedListSQL[T any](t *testing.T, s *Store, r *recorder, items ownedListRepo[T]) {
 	t.Helper()
 	ctx := t.Context()
 	guard := "WHERE (user_id = '" + otherID.String() + "')"

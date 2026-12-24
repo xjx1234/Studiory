@@ -854,11 +854,12 @@ func pageQuerySpecs() []queryParamSpec {
 	}
 }
 
-func cursorQuerySpecs() []queryParamSpec {
+// 后台沿用 page_size，用户模块使用 limit，二者共用游标和条数约束。
+func cursorQuerySpecs(sizeParam string) []queryParamSpec {
 	num := func(v float64) *float64 { return &v }
 	return []queryParamSpec{
 		{name: "cursor", typ: "string"},
-		{name: "limit", typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
+		{name: sizeParam, typ: "integer", min: num(1), max: num(float64(pagination.MaxPageSize)), def: num(float64(pagination.DefaultPageSize))},
 	}
 }
 
@@ -878,7 +879,7 @@ func TestOpenAPIQueryParamConstraints(t *testing.T) {
 		// scaffold:query-cases
 		{
 			key:    "GET /api/v1/user/todos/cursor",
-			params: cursorQuerySpecs(),
+			params: cursorQuerySpecs("limit"),
 		},
 		{
 			key:    "GET /api/v1/user/todos",
@@ -886,8 +887,7 @@ func TestOpenAPIQueryParamConstraints(t *testing.T) {
 		},
 		{
 			key: "GET /api/v1/admin/users/cursor",
-			params: append(pageQuerySpecs()[1:],
-				queryParamSpec{name: "cursor", typ: "string"},
+			params: append(cursorQuerySpecs("page_size"),
 				queryParamSpec{name: "keyword", typ: "string"},
 				queryParamSpec{name: "status", typ: "string", enum: []string{repo.StatusActive, repo.StatusDisabled}},
 			),

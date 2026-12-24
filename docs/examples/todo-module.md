@@ -116,7 +116,8 @@ curl -s -X POST http://localhost:8080/api/v1/user/todos \
 1. 移除 `app/app.go` 的 Todo 构造和注册、`http/module.go` 的 `TodoModule`，再移除 `http/user_todo.go`、`service/todo`、`repo/todo_repo.go`、`repo/bunstore/todo_repo.go` 和 `repo/bunstore/todo_repo_test.go`。清理相关 import、`Storage.Todos`、仓储访问器、模型及 `constraints_test.go` 的冻结清单。
 2. 清理 HTTP 的 fake、router、PATCH 用例，以及 `docs/api/openapi.yaml` 的 Todo schema、路径和 `openapi_schema_test.go` 的对应断言。移除 `repo/conformance/todos.go`、`RunTodos` 定义及两套调用、测试清表语句和 `e2e/api_test.go` 的 `TestTodoLifecycle`。保留两个 harness 的 `// scaffold:conformance`，以及生成模块共用的 `repo/bunstore/owned_list_test.go`、`e2e/owned_cursor_test.go` 和 `cursorQuerySpecs`。
 3. 如使用性能基线，替换 `scripts/perf-baseline.sh` 和 `tests/performance/baseline.js` 的 Todo 场景。若还要删除表，确认数据处置方案后分别**新增**两种数据库的迁移，同步声明式 schema 及 `dbparity` 的表与级联删除断言；只移除 API 时无需改表。
-4. 执行 `make test`、`make openapi-check`。可在临时副本中依次运行 `make new-module NAME=order` 和 `make new-module NAME=invoice`，确认可继续扩展。
+4. **先验证空项目**：在生成任何模块前运行 `make lint`、`make test`、`make openapi-check` 和 `make docs-check`。`router_test.go` 中若不再使用 `pagination`，移除它的 import；`user_patch_test.go` 要保留资料测试，并清理不再使用的 `encoding/json`。不要删除通用的 `CheckOwnedListSQL`、`CheckOwnedCursor`，也不要删除后台游标仍在使用的 `cursorQuerySpecs`。
+5. **再验证扩展**：在临时副本依次运行 `make new-module NAME=order` 和 `make new-module NAME=invoice`，复跑上述检查与 `make cover`。按所选数据库迁移到最新版本后，验证 `/ready`、两种分页及 CRUD；原 `/api/v1/user/todos` 应返回 404。
 
 ## 复制成真实业务模块
 

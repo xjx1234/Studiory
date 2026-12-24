@@ -1,7 +1,7 @@
 package buildinfo
 
 // 这些变量通过 go build -ldflags 注入。
-// 未注入时保留 unknown，方便本地开发和测试。
+// 直接 go run 时保留 unknown；Makefile 和 Docker 默认注入 dev，发布时显式传入版本。
 var (
 	Version   = "unknown"
 	Commit    = "unknown"

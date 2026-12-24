@@ -84,13 +84,15 @@ request() {
 }
 start_api() {
   make migrate-up DB_DRIVER=postgres MIGRATE_DATABASE_URL="$pg_url"
-  make build API_OUT="$work/api" VERSION="$1"
+  make build API_OUT="$work/api" VERSION="$1" COMMIT=onboarding
   (cd backend && exec env -i "PATH=$PATH" "$work/api") > "$work/api.log" 2>&1 &
   api_pid=$!
   for _ in {1..100}; do
     kill -0 "$api_pid" || { tail -10 "$work/api.log" >&2; return 1; }
     if request /ready 2>/dev/null | jq -e '.code==0 and .data.status=="ready" and (.data.checks | length==2 and all(.[]; .ok))' >/dev/null; then
-      request /health | jq -e --arg ver "$1" '.code==0 and .data.version==$ver' >/dev/null
+      request /health | jq -e --arg ver "$1" '
+        .code==0 and .data.version==$ver and .data.commit=="onboarding" and
+        (.data.build_time | fromdateiso8601 > 0)' >/dev/null
       return 0
     fi
     sleep 0.1
@@ -117,8 +119,17 @@ start_api extended
 path="/api/v1/user/${name}s"
 id=$(request "$path" "${auth[@]}" -d '{"title":"first"}' | jq -er 'select(.code==0 and .data.title=="first") | .data.id | select(length>0)')
 request "$path" "${auth[@]}" | jq -e --arg id "$id" '.code==0 and .data.total==1 and .data.items[0].id==$id' >/dev/null
+# 在真实生成的模块上续读，游标应来自最后一条返回的记录，不是多取的探测行。
+second=$(request "$path" "${auth[@]}" -d '{"title":"second"}' | jq -er 'select(.code==0) | .data.id | select(length>0)')
+first_page=$(request "$path/cursor?limit=1" "${auth[@]}")
+cursor=$(jq -er 'select(.code==0 and (.data.items | length)==1 and (.data | has("total") | not)) | .data.next_cursor | select(length>0)' <<<"$first_page")
+request "$path/cursor?limit=1&cursor=$cursor" "${auth[@]}" |
+  jq -e --argjson first "$first_page" --arg a "$id" --arg b "$second" '
+    .code==0 and .data.next_cursor=="" and (.data.items | length)==1 and
+    ([$first.data.items[0].id, .data.items[0].id] | sort) == ([$a, $b] | sort)' >/dev/null
+request "$path/$second" "${auth[@]}" -X DELETE | jq -e '.code==0' >/dev/null
 request "$path/$id" "${auth[@]}" -X PATCH -d '{"done":true}' | jq -e '.code==0 and .data.done' >/dev/null
 request "$path/$id" "${auth[@]}" | jq -e '.code==0 and .data.done and .data.title=="first"' >/dev/null
 request "$path/$id" "${auth[@]}" -X DELETE | jq -e '.code==0' >/dev/null
 request "$path" "${auth[@]}" | jq -e '.code==0 and .data.total==0' >/dev/null
-echo "新项目验收通过：${module}、初始化、两轮迁移与启动、注册登录、跨重启鉴权、$name CRUD"
+echo "新项目验收通过：${module}、初始化、两轮迁移与启动、注册登录、构建元数据、跨重启鉴权、$name CRUD 与双分页"

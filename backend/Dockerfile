@@ -38,6 +38,11 @@ RUN build_time="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
 # 若后续切到 distroless，需要改为外部健康检查或单独提供探针工具。
 FROM alpine:3.22 AS runtime
 
+ARG VERSION
+ARG COMMIT
+LABEL org.opencontainers.image.version=$VERSION \
+      org.opencontainers.image.revision=$COMMIT
+
 WORKDIR /app
 
 RUN apk add --no-cache ca-certificates tzdata wget \

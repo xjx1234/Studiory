@@ -70,6 +70,6 @@ func TestTodoDeleteSQL(t *testing.T) {
 
 func TestTodoListSQL(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *Store, r *recorder) {
-		checkOwnedListSQL(t, s, r, s.Todos())
+		CheckOwnedListSQL(t, s, r, s.Todos())
 	})
 }

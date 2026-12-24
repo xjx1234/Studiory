@@ -271,7 +271,7 @@ import "testing"
 
 func Test@Name@ListSQL(t *testing.T) {
     eachDialect(t, func(t *testing.T, s *Store, r *recorder) {
-        checkOwnedListSQL(t, s, r, s.@Plural@())
+        CheckOwnedListSQL(t, s, r, s.@Plural@())
     })
 }
 """
@@ -1603,7 +1603,7 @@ QUERY_CONSTRAINT_CASE_TEMPLATE = r"""        {
         },
         {
             key: "GET /api/v1/user/@plural@/cursor",
-            params: cursorQuerySpecs(),
+            params: cursorQuerySpecs("limit"),
         },
 """
 
@@ -1950,7 +1950,7 @@ func Test@Name@Lifecycle(t *testing.T) {
         t.Fatalf("expected at least 1 @name@, got %+v", list)
     }
 
-    checkOwnedCursor(t, "/api/v1/user/@plural@", token, created.ID)
+    CheckOwnedCursor(t, "/api/v1/user/@plural@", token, created.ID)
 
     w, body = doJSON(t, http.MethodPatch, "/api/v1/user/@plural@/"+created.ID, map[string]any{
         "title": "updated",

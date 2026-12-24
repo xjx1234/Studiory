@@ -4,12 +4,15 @@
 
 ## 未发布（Unreleased）
 
+目标版本 **v1.0.0**。本节仍是候选变更，未创建正式版本标签。参见[发行说明草稿](docs/releases/v1.0.0.md)和[验收记录](docs/final-04-review.md)。
+
 ### 升级前必读
 
 1. **先迁移数据库，再部署 API。** PostgreSQL 和 MySQL 维护独立的版本序列。存量库先按[迁移前置检查](docs/deploy.md#阻塞性迁移的前置检查)处理手机号、邮箱归一化冲突，再运行对应的迁移。会话吊销补偿依赖 [PostgreSQL 000009](backend/migrations/000009_pending_session_revocations.up.sql) 或 [MySQL 000006](backend/migrations/mysql/000006_pending_session_revocations.up.sql) 创建的表。
 2. **核对生产配置。** 密码注册要求验证码；生产环境默认在 Redis 限流存储初始化失败时终止启动。请检查 [生产环境必改清单](docs/env-vars.md#生产环境必改清单)，并确认验证码渠道已配置。
 3. **切换 JWT 密钥前先部署验签配置。** 从单密钥首次轮换时保留 `default`，所有副本加载新旧密钥后再切换签发。`JWT_SECRET` 在密钥环模式下只兼容无 `kid` 历史令牌，详见 [JWT 滚动轮换](docs/env-vars.md#jwt-滚动轮换)。
 4. **Kubernetes 发布流程有变。** SQL 不再挂载到迁移 ConfigMap。用同一提交构建 API 和迁移镜像，每次发布创建独立 Job，成功后才更新 API。旧 Secret 中的非敏感开关应迁到 ConfigMap，见[部署手册](docs/deploy.md#迁移与发布约束)。
+5. **同步自定义实现。** `UserRepo.UpdateProfile` 以指针区分省略与清空；新增仓储、服务和补偿观察者方法见[升级清单](docs/releases/v1.0.0.md#升级清单)。已生成模块不会被自动改写。
 
 ### 新增
 
@@ -36,6 +39,8 @@
 
 ### 测试与维护
 
+- OpenAPI 契约版本更新为 `1.0.0`，路由仍使用 `/api/v1`。API 与迁移镜像均支持 OCI 版本、提交号标签；发布构建需传入 `VERSION` 与 `COMMIT`。
+- 修复移除 Todo 但尚未新增业务模块时的测试辅助声明未使用告警和历史文档断链。`make scaffold-smoke` 增加构建信息和生成模块的游标续读断言。取消跟踪本机 IDE 项目配置。
 - 新增 `bunstore` 双方言无容器单测，覆盖 PATCH、搜索转义、游标边界、吊销补偿和错误映射。`make cover` 与 CI 共用[覆盖率检查](docs/architecture.md#工程化命令)，整体下限从 55% 提到 70%，另对 8 个核心包独立设限。
 - CI 新增独立的 ShellCheck 与 actionlint 任务，对每次 push 和 PR 检查脚本、工作流及内联 shell。
 - `make rename` 改用 Go 解析器定位 import，不再误改以 `backend/` 开头的磁盘路径、注释和普通字符串。分层测试按当前包路径检查依赖。

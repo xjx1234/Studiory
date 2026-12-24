@@ -1,6 +1,8 @@
 # Go API 脚手架
 
-一套可复用的 Go 后端 API 脚手架：统一 HTTP API 入口，技术栈固定，**不包含具体业务**，新项目克隆后按模块扩展即可。
+一套可复用的 Go 后端 API 脚手架，提供认证、用户管理和可移除的 Todo 示例，支持 PostgreSQL 与 MySQL。用 `make new-module NAME=order` 生成新模块及对应的迁移、API 契约与测试。
+
+**发布准备：** `v1.0.0` 尚未发布。查看[发行说明草稿](docs/releases/v1.0.0.md)和[候选版本复核](docs/final-04-review.md)。新项目请从[启动手册](docs/getting-started.md)开始。
 
 升级已有项目时，先查看[变更记录与升级提示](CHANGELOG.md)。
 
@@ -152,7 +154,7 @@ make test-e2e    # HTTP、吊销补偿与进程验收（需 Docker：PostgreSQL 
 E2E_DB_DRIVER=mysql make test-e2e  # 同一套用例切换到 MySQL + Redis
 make kind-smoke     # 临时 kind 集群：迁移、双副本滚动发布、失败阻断及网络隔离
 make perf-baseline  # k6 本机隔离压测：临时 PostgreSQL + Redis，见下方运行条件
-make build       # 构建后端
+make build       # 本地构建（版本默认为 dev），正式构建显式传 VERSION 和 COMMIT
 make migrate-up  # 执行迁移
 ```
 
@@ -222,6 +224,7 @@ MySQL 已知限制：
 
 以下文档保留评审、迁移与选型过程，**不代表现行开发规范**，引用前先对照现行文档：
 
+- [候选版本复核（FINAL-04）](docs/final-04-review.md)：发布准备、双库新项目验收及待完成的远端检查。
 - [发布前质量复核（FINAL-03）](docs/final-03-review.md)：`d997f51` 最终评分 94/100（初评 86），8 项验收通过；含发布前核对清单与初评复现记录。
 - [历史代码评审](docs/archive/CODE_REVIEW.md)：2026-11 的评审依据与处理结论，不作为当前待办。
 - [迁移记录](docs/archive/db-migration-todos.md)：PG/MySQL 双引擎迁移的完成记录、门禁与 CI 证据。
@@ -239,7 +242,7 @@ MySQL 已知限制：
 
 ### 新项目验收
 
-`make scaffold-smoke` 在临时目录复制 Git 已跟踪文件的工作区内容，验证改名、`.env` 初始化、空库迁移、发码注册、登录和资料查询，再生成 `order`、运行全量单测、增量迁移、重启并用原令牌验证 CRUD。不会在当前项目生成业务代码。已改名项目跳过改名，已有 `order` 模块时改用 `samplepurchase`。
+`make scaffold-smoke` 在临时目录复制 Git 已跟踪文件的工作区内容，验证改名、`.env` 初始化、空库迁移、发码注册、登录和资料查询，再生成 `order`、运行全量单测、增量迁移、重启并用原令牌验证 CRUD、页码分页和游标续读；两次启动均检查 `/health` 中注入的构建信息。不会在当前项目生成业务代码。已改名项目跳过改名，已有 `order` 模块时改用 `samplepurchase`。
 
 以非 root 用户运行，需要 Go、Make、Bash、Git、tar、Python 3、curl、jq、支持 PostgreSQL 的 migrate，以及 PATH 中的 `initdb`、`pg_ctl`、`redis-server`。不需要 Docker；数据库与 Redis 仅使用临时 Unix 套接字，API 只监听本机回环地址，退出时清理。脚本见 [scaffold-smoke.sh](scripts/scaffold-smoke.sh)。
 

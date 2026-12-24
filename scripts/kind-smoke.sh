@@ -35,10 +35,22 @@ trap 'exit 130' INT TERM
 
 # 同一个提交构建两版，版本号进入 /health，避免只测到旧 ReplicaSet。
 commit=$(git rev-parse HEAD)
+check_image() {
+  local image=$1 version=$2
+  docker image inspect "$image" | jq -e --arg ver "$version" --arg sha "$commit" '
+    .[0].Config.Labels |
+    .["org.opencontainers.image.version"] == $ver and
+    .["org.opencontainers.image.revision"] == $sha' >/dev/null || {
+      echo "镜像 $image 的 OCI 版本或提交号不匹配：预期 $version / $commit" >&2
+      return 1
+    }
+}
 for version in a b; do
   docker build --build-arg VERSION="smoke-$version" --build-arg COMMIT="$commit" -t "$api-$version" -f backend/Dockerfile backend
+  check_image "$api-$version" "smoke-$version"
 done
-docker build --build-arg COMMIT="$commit" -t "$migration" -f backend/Dockerfile.migrate backend
+docker build --build-arg VERSION=smoke-migrate --build-arg COMMIT="$commit" -t "$migration" -f backend/Dockerfile.migrate backend
+check_image "$migration" smoke-migrate
 kind create cluster --name "$cluster" --image "$node" --kubeconfig "$KUBECONFIG" --wait 150s
 created=true
 [[ $(kubectl config current-context) == "kind-$cluster" ]] || exit 1
@@ -105,7 +117,7 @@ check_api() {
   # 使用集群内 Service，并等待旧端点从 kube-proxy 摘除。
   for _ in {1..20}; do
     if kubectl exec smoke-probe -- wget -q -T 3 -O- http://studiory-api/health | \
-      jq -e --arg ver "smoke-$version" '.code == 0 and .data.version == $ver' >/dev/null &&
+      jq -e --arg ver "smoke-$version" --arg sha "$commit" '.code == 0 and .data.version == $ver and .data.commit == $sha' >/dev/null &&
       kubectl exec smoke-probe -- wget -q -T 3 -O- http://studiory-api/ready | \
       jq -e '.code == 0 and .data.status == "ready" and (.data.checks | length == 2 and all(.[]; .ok))' >/dev/null; then
       return 0

@@ -100,7 +100,7 @@ make new-module NAME=order
 
 生成器只在独立的 `// scaffold:<名称>` 标记前插入 Go 代码；OpenAPI 使用 `# scaffold:<名称>`。不再按 Todo、Admin、Audit 的类型名、接口路径、清表 SQL 或用例描述定位。生成后保留标记，供后续模块复用。实体、行模型、fake 实现和数据库声明直接追加到文件末尾。
 
-**升级旧副本时**，请同步下面的标记及 `http/openapi_schema_test.go` 中的 `pageQuerySpecs` / `cursorQuerySpecs`、`repo/constraints_test.go` 中的 `sort.Strings(want)`。游标模板还依赖 `pagination.CursorPage`、`ParseCursorQuery`、`service.OwnedCursorScope`、`repo.ListPosition`、`seekCreatedAtID` 以及 `bunstore/owned_list_test.go`、`e2e/owned_cursor_test.go` 中的共用测试。每个标记在指定文件内只能出现一次，需保留正确的作用域和缩进。缺失或重复会在任何文件写入前报错，不会回退到旧式文本匹配。
+**升级旧副本时**，请同步下面的标记及 `http/openapi_schema_test.go` 中的 `pageQuerySpecs` / `cursorQuerySpecs(sizeParam)`、`repo/constraints_test.go` 中的 `sort.Strings(want)`。游标模板还依赖 `pagination.CursorPage`、`ParseCursorQuery`、`service.OwnedCursorScope`、`repo.ListPosition`、`seekCreatedAtID` 以及 `repo/bunstore/owned_list_test.go` 中的 `CheckOwnedListSQL`、`backend/e2e/owned_cursor_test.go` 中的 `CheckOwnedCursor`。每个标记在指定文件内只能出现一次，需保留正确的作用域和缩进。缺失或重复会在任何文件写入前报错，不会回退到旧式文本匹配。
 
 | 文件（相对 `backend/internal`） | 标记名与位置 |
 |---|---|

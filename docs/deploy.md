@@ -202,12 +202,15 @@ AUTH_MULTI_DEVICE_ENABLED=false
 
 > 改密、后台禁用账号会吊销**全部** session（与单/多设备模式无关）。Redis 键说明见 [redis-keys.md](redis-keys.md) 第 7 节。
 
-构建生产镜像（注入版本信息）：
+构建生产镜像（以下用 `v1.0.0` 举例，不表示该版本已发布）：
+
+- `VERSION` 为应用版本（带 `v`），`COMMIT` 是构建来源的完整提交号，二者不能混用。API 和迁移镜像都声明 OCI `version`、`revision` 标签。构建前确认工作区干净，两个镜像必须使用同一份源码。
+- `make build` 和 Docker 未指定 `VERSION` 时保留 `dev`；直接 `go run .` 未注入构建信息时返回 `unknown`。`/health` 的 `version`、`commit`、`build_time` 用于核对实际运行版本。OpenAPI `info.version` 是不带 `v` 的契约版本，不改变 `/api/v1` 路由。
 
 ```bash
 docker build \
   --build-arg VERSION=v1.0.0 \
-  --build-arg COMMIT=$(git rev-parse --short HEAD) \
+  --build-arg COMMIT="$(git rev-parse HEAD)" \
   -t studiory-api:v1.0.0 \
   -f backend/Dockerfile backend
 ```
@@ -650,14 +653,21 @@ ingress-nginx 默认会把真实客户端追加进 `X-Forwarded-For`，Gin 从�
 ```bash
 # 1. 从同一份干净的代码构建并推送 API 和迁移镜像
 set -euo pipefail
-VERSION=$(git rev-parse HEAD)
+VERSION=v1.0.0  # 示例：发布时替换为实际版本；每个版本只发布一次
+test -z "$(git status --porcelain)" || { echo '请先清理工作区' >&2; exit 1; }
+COMMIT=$(git rev-parse HEAD)
 API_IMAGE="registry.example.com/studiory-api:$VERSION"
 MIGRATE_IMAGE="registry.example.com/studiory-migrate:$VERSION"
 docker build \
-  --build-arg VERSION="$VERSION" --build-arg COMMIT="$VERSION" \
+  --build-arg VERSION="$VERSION" --build-arg COMMIT="$COMMIT" \
   -t "$API_IMAGE" \
   -f backend/Dockerfile backend
-docker build --build-arg COMMIT="$VERSION" -t "$MIGRATE_IMAGE" -f backend/Dockerfile.migrate backend
+docker build --build-arg VERSION="$VERSION" --build-arg COMMIT="$COMMIT" \
+  -t "$MIGRATE_IMAGE" -f backend/Dockerfile.migrate backend
+for image in "$API_IMAGE" "$MIGRATE_IMAGE"; do
+  test "$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$image")" = "$VERSION"
+  test "$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")" = "$COMMIT"
+done
 docker push "$API_IMAGE"
 docker push "$MIGRATE_IMAGE"
 
