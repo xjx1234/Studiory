@@ -2,7 +2,7 @@
 
 一套可复用的 Go 后端 API 脚手架，提供认证、用户管理和可移除的 Todo 示例，支持 PostgreSQL 与 MySQL。用 `make new-module NAME=order` 生成新模块及对应的迁移、API 契约与测试。
 
-**发布准备：** `v1.0.0` 尚未发布。查看[发行说明草稿](docs/releases/v1.0.0.md)和[候选版本复核](docs/final-04-review.md)。新项目请从[启动手册](docs/getting-started.md)开始。
+**[Studiory v1.0.0](https://github.com/xjx1234/Studiory/releases/tag/v1.0.0)** · [发行说明与升级清单](docs/releases/v1.0.0.md) · [从零启动](docs/getting-started.md)
 
 升级已有项目时，先查看[变更记录与升级提示](CHANGELOG.md)。
 
@@ -224,7 +224,7 @@ MySQL 已知限制：
 
 以下文档保留评审、迁移与选型过程，**不代表现行开发规范**，引用前先对照现行文档：
 
-- [候选版本复核（FINAL-04）](docs/final-04-review.md)：发布准备、双库新项目验收及待完成的远端检查。
+- [候选版本复核（FINAL-04）](docs/final-04-review.md)：发布准备、双库新项目验收与候选提交的远端检查。
 - [发布前质量复核（FINAL-03）](docs/final-03-review.md)：`d997f51` 最终评分 94/100（初评 86），8 项验收通过；含发布前核对清单与初评复现记录。
 - [历史代码评审](docs/archive/CODE_REVIEW.md)：2026-11 的评审依据与处理结论，不作为当前待办。
 - [迁移记录](docs/archive/db-migration-todos.md)：PG/MySQL 双引擎迁移的完成记录、门禁与 CI 证据。

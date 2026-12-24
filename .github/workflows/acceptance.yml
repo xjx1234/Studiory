@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'docs/releases/**'
       - 'Makefile'
       - 'backend/main.go'
       - 'deploy/k8s/**'
@@ -29,6 +30,7 @@ on:
       - '.github/workflows/acceptance.yml'
   pull_request:
     paths:
+      - 'docs/releases/**'
       - 'Makefile'
       - 'backend/main.go'
       - 'deploy/k8s/**'

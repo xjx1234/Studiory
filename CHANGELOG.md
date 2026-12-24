@@ -4,7 +4,11 @@
 
 ## 未发布（Unreleased）
 
-目标版本 **v1.0.0**。本节仍是候选变更，未创建正式版本标签。参见[发行说明草稿](docs/releases/v1.0.0.md)和[验收记录](docs/final-04-review.md)。
+暂无新增变更。
+
+## v1.0.0 - 2026-12-24
+
+首个正式版本。参见[发行说明](docs/releases/v1.0.0.md)和[候选版本验收记录](docs/final-04-review.md)。迁移快照为 `migrations-baseline-20261224`；保留 `migrations-baseline-20261126` 用于历史升级回放。
 
 ### 升级前必读
 
@@ -50,5 +54,3 @@
 - 双数据库 E2E 增加多副本吊销补偿、JWT 滚动轮换、Seed CLI 和 Unix 下的 SIGTERM 优雅停机验收。
 - 新增 `make docs-check`，在 CI 中离线检查 Markdown 仓库内链接、标题锚点、源码行号和本机路径。
 - 新增[从零启动手册](docs/getting-started.md)：干净机器上的工具准备、纯手动起 PostgreSQL/Redis、脚本与 Docker 全栈三条路径、验收清单与排错表。历史选型与迁移文档移入 `docs/archive/` 并标注状态，README 文档索引同步分层（现行 / 归档）。
-
-<!-- 发布时将上述条目移至新的「## 版本号 - YYYY-MM-DD」下，保留未发布区。新版本在前，使用实际发布日。 -->

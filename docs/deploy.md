@@ -202,7 +202,7 @@ AUTH_MULTI_DEVICE_ENABLED=false
 
 > 改密、后台禁用账号会吊销**全部** session（与单/多设备模式无关）。Redis 键说明见 [redis-keys.md](redis-keys.md) 第 7 节。
 
-构建生产镜像（以下用 `v1.0.0` 举例，不表示该版本已发布）：
+构建生产镜像（以下用 `v1.0.0` 举例）：
 
 - `VERSION` 为应用版本（带 `v`），`COMMIT` 是构建来源的完整提交号，二者不能混用。API 和迁移镜像都声明 OCI `version`、`revision` 标签。构建前确认工作区干净，两个镜像必须使用同一份源码。
 - `make build` 和 Docker 未指定 `VERSION` 时保留 `dev`；直接 `go run .` 未注入构建信息时返回 `unknown`。`/health` 的 `version`、`commit`、`build_time` 用于核对实际运行版本。OpenAPI `info.version` 是不带 `v` 的契约版本，不改变 `/api/v1` 路由。
@@ -388,6 +388,8 @@ bash scripts/test_migrations_immutable.sh
 浅克隆、仅存在不可达标签、指定的事件基准无效或不可达均会失败。仅当仓库还没有基线标签时，首次接入可用 `MIGRATIONS_BASELINE_BOOTSTRAP=1` 临时跳过标签检查；该开关不跳过事件基准检查或升级回放。复制脚手架时请保留历史升级起点，不能用最新库快照代替旧库。
 
 每次发布在已验收的提交上建立并推送新的 `migrations-baseline-*` 标签，保留旧标签。用仓库规则限制这些标签的创建、移动和删除，避免保护范围被意外改变。
+
+`v1.0.0` 对应 `migrations-baseline-20261224`，覆盖 PostgreSQL 000001–000011 和 MySQL 000001–000008 的双向 SQL。发行说明 `docs/releases/**` 的变更也会触发迁移与部署验收。[首次发行工作流](../.github/workflows/release.yml)只在原仓库创建 `v1.0.0` 标签时生效；发布前核对主分支、两个标签和三个工作流，不会替派生项目发布。
 
 **历史边界**：初始标签 `migrations-baseline-20261126` 指向恢复提交 `54038cd`。`2540e9b` 曾原地修改 `000005`，到 `54038cd` 才恢复为已发布内容，这段窗口不在闸门
 可审计范围内（`schema_migrations` 也不记录 checksum，无从事后核对）。恢复靠的是人工比对，存量数据里

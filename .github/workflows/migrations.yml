@@ -1,9 +1,10 @@
 name: Migrations
 
-# 只在迁移相关文件变化时触发，避免与主 CI 重复消耗。
+# 迁移或发行说明变更时触发，发布提交也必须重新验收。
 on:
   push:
     paths:
+      - 'docs/releases/**'
       - 'backend/migrations/**'
       - 'backend/Dockerfile.migrate'
       - 'backend/migrate-up.sh'
@@ -24,6 +25,7 @@ on:
       - '.github/workflows/migrations.yml'
   pull_request:
     paths:
+      - 'docs/releases/**'
       - 'backend/migrations/**'
       - 'backend/Dockerfile.migrate'
       - 'backend/migrate-up.sh'

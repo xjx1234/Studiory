@@ -1,6 +1,6 @@
 # FINAL-04 第一阶段：v1.0.0 候选版本复核
 
-**结论：95/100，可以进入最终提交的远端验收，尚未发布。** 2026-12-23 复核以 `5852fde` 和本轮工作区改动为对象。评分针对可复用 Go 脚手架，不是生产容量、可用性或合规认证。原 [FINAL-03](final-03-review.md) 的 94 分仍只对应当时的 `d997f51`。
+**结论：95/100，第一阶段通过，进入远端验收。** 2026-12-23 复核以 `5852fde` 和本轮工作区改动为对象。评分针对可复用 Go 脚手架，不是生产容量、可用性或合规认证。原 [FINAL-03](final-03-review.md) 的 94 分仍只对应当时的 `d997f51`。
 
 ## 01 · 独立评分
 
@@ -19,7 +19,7 @@
 ## 02–04 · 版本、发行说明及仓库检查
 
 - [OpenAPI](api/openapi.yaml) 的 `info.version` 为 `1.0.0`，不改 `/api/v1` 路径。发布构建传 `VERSION=v1.0.0` 和实际 `COMMIT`；日常构建不冒用正式版本。API 与迁移镜像均声明 OCI 版本和提交标签，见[构建与部署](deploy.md#部署步骤示例)。
-- [发行说明草稿](releases/v1.0.0.md)列出迁移顺序、配置、接口、监控语义和回退边界。[CHANGELOG](../CHANGELOG.md) 保持 Unreleased；不提前填写发布日期。
+- [发行说明](releases/v1.0.0.md)列出迁移顺序、配置、接口、监控语义和回退边界。第一阶段的 [CHANGELOG](../CHANGELOG.md) 保持 Unreleased；正式记录在发布阶段整理。
 - 检查已跟踪的环境文件、构建产物、IDE 配置、任务标记和调试输出。6 个 `.idea` 文件已从版本控制移除；未改动本机 IDE 配置。Seed CLI 的结果输出是预期行为。配置包测试覆盖生产配置校验及显式环境变量与示例、文档的一致性。
 - Go 1.26.12：`go mod tidy -diff` 无差异，`go test -count=1 -race -covermode=atomic -coverprofile=coverage.out ./...`、`make coverage-check`、双标签 `make lint`、`go vet -tags=integration ./...`、改名工具 vet、`make openapi-check` 通过。调整测试辅助函数后重新运行受影响包的 race 测试。覆盖率不合并容器测试。
 - 17 个 Shell 脚本及 3 个工作流的静态检查、历史迁移基线比对、多版本迁移保护回归和 K8s 离线发布分支测试通过。默认 HTTP 排空上限 30s，Compose 停止宽限期 45s，K8s 终止宽限期 50s（含 5s preStop）。
@@ -38,9 +38,12 @@
 
 **复核中发现并修复。** 生成首个模块前曾出现 4 条未使用声明告警，归档材料还有 2 条指向已删除示例文件的链接。共用测试入口现在仅在测试文件中导出，后台也使用游标参数约束函数；历史引用固定到相关提交。未关闭 lint 或跳过文档检查。标准 [scaffold-smoke](../scripts/scaffold-smoke.sh) 也已增加构建信息和跨页断言并单独运行通过；它仍是保留 Todo 的 PostgreSQL 路径，不等同于上述双库验收。
 
-## 尚未执行的发布步骤
+## 第二阶段 · 候选提交远端验收
 
-本机无 Docker。`5852fde` 的 [CI #182](https://github.com/xjx1234/Studiory/actions/runs/51271735069)、[Migrations #21](https://github.com/xjx1234/Studiory/actions/runs/51271735138) 和 [Acceptance #9](https://github.com/xjx1234/Studiory/actions/runs/51271735204) 已通过，但不覆盖本次本地改动。
+`1e40c0f` 的 [CI #183](https://github.com/xjx1234/Studiory/actions/runs/51507603110)（8 项）、[Migrations #22](https://github.com/xjx1234/Studiory/actions/runs/51507603157)（3 项）和 [Acceptance #10](https://github.com/xjx1234/Studiory/actions/runs/51507603184)（2 项）全部通过。kind 验收同时检查 API、迁移镜像的 OCI 标签和已部署服务返回的提交号。
 
-1. **FINAL-04-06**：对实际候选提交核对三条工作流、镜像构建及版本标签。不得沿用上一个提交的结果。
-2. **FINAL-04-07～09**：正式发布前确认仓库与标签保护；按实际发布日整理发行记录。若有新提交，重新验收。只为同一已验收提交创建应用版本及新的 `migrations-baseline-*` 标签，保留旧基线，再发布 GitHub Release。
+## 第三阶段 · 发布核对
+
+正式发行记录见 [v1.0.0](releases/v1.0.0.md)。候选提交结果不代替正式提交的验收。正式发布前，按 `main` 的实际提交号核对三条工作流，再将 `v1.0.0` 与 `migrations-baseline-20261224` 指向同一提交，保留旧迁移基线。
+
+2026-12-24 核对时，GitHub 报告 `main` 未启用分支保护，无必需状态检查，未列出启用的规则集。迁移文件的 CI 校验不能阻止移动或删除远端标签。维护者如需强制合并前检查，应先配置主分支规则，避免将按路径跳过的任务直接设为必需；同时限制 `v*` 和 `migrations-baseline-*` 的更新与删除。详见[迁移保护说明](deploy.md#迁移不可变闸门github-侧)。
